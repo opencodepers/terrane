@@ -1,0 +1,35 @@
+name: tmp-apply-src
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Apply source
+        run: |
+          set -euo pipefail
+          git fetch origin tmp-v030-src
+          mkdir -p /tmp/chunks
+          for c in c-aa c-ab c-ac c-ad c-ae c-af c-agah c-aiaj c-ak c-al c-am c-an c-ao; do
+            git cat-file blob "origin/tmp-v030-src:.tmp-src/$c" > "/tmp/chunks/$c"
+          done
+          cat /tmp/chunks/c-aa /tmp/chunks/c-ab /tmp/chunks/c-ac /tmp/chunks/c-ad /tmp/chunks/c-ae /tmp/chunks/c-af /tmp/chunks/c-agah /tmp/chunks/c-aiaj /tmp/chunks/c-ak /tmp/chunks/c-al /tmp/chunks/c-am /tmp/chunks/c-an /tmp/chunks/c-ao | base64 -d > /tmp/src.tar.xz
+          echo "887c8fa8c5d353a86e0b77109bc281b6deef59ac96250f36ded994025b0e3362  /tmp/src.tar.xz" | sha256sum -c -
+          tar -xJf /tmp/src.tar.xz -C .
+          chmod +x scripts/bench-masks.sh scripts/build-showcase.sh scripts/bench-all.sh 2>/dev/null || true
+          rm -f .github/workflows/tmp-apply-src.yml
+          git config user.name "cudic"
+          git config user.email "opencodepers@proton.me"
+          git add -A
+          git status --short
+          git commit -m "Terrane v0.3.0: masks and splat maps"
+          git push origin main
