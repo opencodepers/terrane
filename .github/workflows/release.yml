@@ -25,7 +25,7 @@ jobs:
             target: x86_64-unknown-linux-gnu
             asset: linux-x86_64
             kind: tar
-          - os: macos-14
+          - os: macos-latest
             target: aarch64-apple-darwin
             asset: macos-arm64
             kind: tar
