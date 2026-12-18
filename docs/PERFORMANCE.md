@@ -1,0 +1,125 @@
+# Performance
+
+Every number here was measured on the machine named in the table heading with
+the release binary and the scripts in `scripts/`. Nothing is estimated or copied
+from another machine. No speed is claimed for hardware that was not measured.
+
+## Test machine
+
+| Item | Value |
+| --- | --- |
+| VM | Freebuff cloud VM, host `tl9amwnysw` |
+| CPU | AMD Ryzen 7 3800X 8-Core Processor, 2 online vCPUs (container limit) |
+| RAM | 3.8 GiB |
+| Kernel | Linux 7.0.0-38-generic x86_64 |
+| Display | none (headless) |
+| GPU | none; Mesa lavapipe software Vulkan |
+| Renderer reported by wgpu | `llvmpipe (LLVM 20.1.2, 256 bits)`, backend Vulkan |
+| Toolchain | Rust 1.88.0, release profile (thin LTO, codegen-units 1, panic abort) |
+| Binary | `terrane 0.1.0` built on this VM |
+
+This is a shared cloud VM. Results are single runs from one session on
+2026-12-18, not averages, and they vary with host load: an earlier full run in
+the same session gave 8.7 s for the 1024 hydraulic erosion row and 906 ms for
+the 1280x800 colour render, and the tables below report the later run with the
+final binary (about 10 to 30 percent slower on those rows). `scripts/bench-all.sh`
+reproduces them; timings are wall clock from the shell, and render and command
+JSON times come from the binary's own timer.
+
+## Generation
+
+VM: **Freebuff cloud VM `tl9amwnysw` - 2 vCPU AMD Ryzen 7 3800X, 3.8 GiB RAM,
+Linux x86_64, no GPU**. Command: `scripts/bench-core.sh`.
+
+| Task | Time | Notes |
+| --- | --- | --- |
+| Generate `domain_warp` 1024x1024 | 196 ms | includes save |
+| Generate `domain_warp` 2048x2048 | 788 ms | includes save |
+| `new` flat 4096x4096 | 116 ms | includes save |
+| Generate `fbm` 4096x4096 | 1,797 ms | peak RSS 132 MB, file 67,109,051 bytes |
+
+The 4096x4096 generation used `--generator fbm --frequency 3 --octaves 8`.
+Memory was sampled from `/proc/<pid>/status` (`VmHWM`) every 50 ms. The file is
+64 MiB of heights plus header and checksum. Generated with 2 threads.
+
+## Hydraulic erosion
+
+VM: **Freebuff cloud VM `tl9amwnysw` - 2 vCPU AMD Ryzen 7 3800X, 3.8 GiB RAM,
+Linux x86_64, no GPU**. Command: `scripts/bench-core.sh`. Base terrain is fBm
+1024 or 2048; erosion uses all other parameters at their defaults except the
+seed (`3`) and the droplet counts below. Each row includes loading the input
+and saving the output with its four maps.
+
+| Task | Time |
+| --- | --- |
+| Hydraulic erosion 1024x1024, 150,000 droplets | 11,407 ms |
+| Hydraulic erosion 2048x2048, 300,000 droplets | 54,731 ms |
+
+## Thermal erosion
+
+VM: **Freebuff cloud VM `tl9amwnysw` - 2 vCPU AMD Ryzen 7 3800X, 3.8 GiB RAM,
+Linux x86_64, no GPU**. Command: `scripts/bench-core.sh`. Talus 35 degrees,
+40 iterations, 9 procedural strata layers, on the eroded terrains above.
+
+| Task | Time |
+| --- | --- |
+| Thermal erosion 1024x1024, 40 iterations, strata | 1,330 ms |
+| Thermal erosion 2048x2048, 40 iterations, strata | 5,191 ms |
+
+## Save and load
+
+VM: **Freebuff cloud VM `tl9amwnysw` - 2 vCPU AMD Ryzen 7 3800X, 3.8 GiB RAM,
+Linux x86_64, no GPU**. Command: `scripts/bench-core.sh`. Files contain height,
+erosion, deposition, flow and wetness (five f32 channels). Load was measured
+with `terrane info --json`; save with `terrane thermal --iterations 0` (load,
+no thermal change, CRC32, save).
+
+| Task | Load | Save |
+| --- | --- | --- |
+| 1024x1024 with 4 maps | 31 ms | 56 ms |
+| 2048x2048 with 4 maps | 122 ms | 232 ms |
+
+A 2048x2048 file with maps is 83,886,220 bytes on disk (5 channels of f32 plus
+header); loading validates the CRC32 over the whole file.
+
+## Maps and meshes
+
+VM: **Freebuff cloud VM `tl9amwnysw` - 2 vCPU AMD Ryzen 7 3800X, 3.8 GiB RAM,
+Linux x86_64, no GPU**. Command: `scripts/bench-core.sh`.
+
+| Task | Time | Output |
+| --- | --- | --- |
+| Maps export 1024x1024, 7 PNG maps | 2,142 ms | 7 PNGs |
+| Maps export 2048x2048, 7 PNG maps | 8,308 ms | 7 PNGs |
+| OBJ export 1024x1024, `--max-vertices 512` (stride 3) | 223 ms | 16,444,345 bytes |
+| STL export 1024x1024, `--max-vertices 512` (stride 3) | 45 ms | 11,628,184 bytes |
+
+## Offscreen render
+
+VM: **Freebuff cloud VM `tl9amwnysw` - 2 vCPU AMD Ryzen 7 3800X, 3.8 GiB RAM,
+Linux x86_64, no hardware GPU**. Command: `scripts/bench-render.sh`. Adapter
+reported by wgpu: `llvmpipe (LLVM 20.1.2, 256 bits)`, Vulkan backend (Mesa
+lavapipe software rasteriser). Input: `island` preset, 1024x1024, default
+camera and sun. Time is the binary's `elapsed_ms` for the whole render
+(adapter/device setup, draw, readback and PNG encode).
+
+| Mode | Resolution | Time | Adapter |
+| --- | --- | --- | --- |
+| colour | 1280x800 | 1,132.5 ms | llvmpipe (LLVM 20.1.2, 256 bits), Vulkan |
+| shaded | 1280x800 | 1,209.8 ms | llvmpipe (LLVM 20.1.2, 256 bits), Vulkan |
+| wireframe | 1280x800 | 122.5 ms | llvmpipe (LLVM 20.1.2, 256 bits), Vulkan |
+| colour | 1920x1080 | 1,676.0 ms | llvmpipe (LLVM 20.1.2, 256 bits), Vulkan |
+
+**Hardware GPU timing is unverified.** These are CPU software-rasteriser
+numbers and must not be read as GPU performance. The full-colour shader marches
+self-shadow rays, horizon ambient occlusion (12 directions) and water per pixel,
+so it costs more than the wireframe path on a CPU rasteriser.
+
+## What is not measured
+
+- Any hardware GPU (NVIDIA, AMD, Intel, Apple) render time.
+- macOS arm64 and Windows x86_64 run time; those binaries were built in CI but
+  not executed on this VM.
+- 8192x8192 grids (accepted by format and code, not benchmarked).
+- Erosion on 4096x4096 (generation and memory were measured at 4096, erosion
+  was measured at 1024 and 2048 only).

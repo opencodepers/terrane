@@ -1,0 +1,86 @@
+# Roadmap
+
+Terrane ships in small, honest releases. Each release is cut only when its list
+is implemented, tested, measured and documented. Dates are not promised.
+
+## v0.1.0 - Heightfield core and erosion (shipped 2026-12-18)
+
+- [x] Dense float32 heightfields, 16x16 to 8192x8192, metadata, deterministic seeds
+- [x] `.terrane` v1 file format: magic, version, JSON header, f32 payload, CRC32
+- [x] Generators: fBm, ridged, billow, domain warp, island (radial / noise), terraces, gradient
+- [x] Operations: add, multiply, blend, min, max, clamp, curve, levels, invert, autolevel
+- [x] Hydraulic erosion with erosion, deposition, flow and wetness maps
+- [x] Thermal erosion with talus angle and optional rock hardness / strata
+- [x] PNG16, PNG8, RAW16, RAW32, OBJ and STL exports with vertex stride
+- [x] Offscreen wgpu renderer: hillshade, self-shadow, horizon AO, materials, water, wireframe
+- [x] CLI with JSON output, presets and batch jobs
+- [x] MCP server with JSON schemas and protocol tests
+- [x] 157 tests, fmt and clippy clean, benchmarks, showcase renders, docs
+- [x] CI and release workflows with Linux, macOS arm64 and Windows archives
+
+## v0.2.0 - Interactive editor and node graph
+
+The first release with a window. A new `terrane-app` crate sits beside the
+existing crates and uses `terrane-core` and `terrane-render`.
+
+- [ ] `terrane-app`: native window (winit + wgpu), orbit camera, live preview
+- [ ] Node graph: generator, operation, erosion and output nodes with typed ports
+- [ ] Node graph evaluation through the same deterministic core; undo and redo
+- [ ] Save and open `.terrane` projects with the node graph embedded as JSON
+- [ ] Brush tools: raise, lower, smooth, flatten, with strength and radius
+- [ ] Node graph and brush edits exposed to the CLI, batch plans and MCP
+- [ ] Realtime preview at reduced resolution, progressive refine when idle
+
+## v0.3.0 - Masks and splat maps
+
+- [ ] Mask generators: slope, height, curvature, flow, wetness, noise, painted
+- [ ] Mask operations: combine, invert, blur, erode/dilate, levels
+- [ ] Mask inputs on generators, operations, erosion and thermal erosion
+- [ ] Splat maps that weight materials per cell and export as 8-bit PNGs
+- [ ] Mask and splat editing in the editor and via MCP
+
+## v0.4.0 - Texture and colour splatting
+
+- [ ] Layer stack for albedo: colour, slope, height, noise and splat masks
+- [ ] Texture import (PNG) with tiling, scale, rotation and triplanar projection
+- [ ] Material channels: albedo, roughness, normal; blended in the renderer
+- [ ] Colour-map bake and export at grid resolution
+- [ ] Deterministic bake pipeline usable from CLI, batch and MCP
+
+## v0.5.0 - Mesh, road and river carving
+
+- [ ] Road tool: polyline with width, cut and fill, smoothing and guard slopes
+- [ ] River tool: polyline with width, depth, bank angle and flow-aligned carving
+- [ ] Mesh objects: place, scale and subtract/union imported OBJ or STL shapes
+- [ ] Erosion masking so roads and rivers resist erosion predictably
+- [ ] Export meshes with road and river geometry baked in
+
+## v0.6.0 - Prompt to heightmap
+
+- [ ] Optional local model support: turn a text description into a node graph or parameters
+- [ ] Offline fallback: keyword rules that build a preset pipeline without a model
+- [ ] Preview, accept or edit the proposed graph; nothing is applied silently
+- [ ] Clear disclosure when a model is used and no network call unless enabled
+
+## v1.0.0 - Parity with the big tools
+
+The parity target against World Machine, Gaea and World Creator:
+
+- [ ] Stable `.terrane` format v2 with backwards-compatible loading of v1
+- [ ] Editor: full node graph, masks, splats, textures, road/river/mesh tools
+- [ ] Erosion suite beyond hydraulic and thermal: fluvial variants, coastal/wave,
+  wind, glaciers, snow accumulation, debris flow
+- [ ] Tiled builds for very large worlds with seamless borders
+- [ ] 16-bit and 32-bit float EXR/TIFF and GeoTIFF-style georeferenced exports
+- [ ] Split/combine tiles, batch render farm through CLI and MCP
+- [ ] Plugin or script interface (WASM) for custom nodes
+- [ ] Signed installers for Linux, macOS and Windows, plus a Homebrew and Scoop formula
+- [ ] Public performance suite with hardware GPU runs on named machines
+- [ ] API stability guarantees and a compatibility policy
+
+## Ideas not yet scheduled
+
+- GPU compute path for erosion and generation
+- Heightfield import (PNG16, RAW, OBJ height extraction)
+- Multiplayer or cloud build service (only with a clear privacy story)
+- Direct export to game engines and DCC tools
