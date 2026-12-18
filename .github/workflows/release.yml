@@ -1,0 +1,172 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: "1.88.0"
+  TAG: ${{ github.event.release.tag_name || github.ref_name }}
+
+jobs:
+  build:
+    name: Build ${{ matrix.asset }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            asset: linux-x86_64
+            kind: tar
+          - os: macos-14
+            target: aarch64-apple-darwin
+            asset: macos-arm64
+            kind: tar
+          - os: windows-2022
+            target: x86_64-pc-windows-msvc
+            asset: windows-x86_64
+            kind: zip
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: Install Rust ${{ env.RUST_TOOLCHAIN }}
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: ${{ matrix.target }}
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binaries
+        shell: bash
+        run: |
+          cargo build --release --locked --target "${{ matrix.target }}" -p terrane-cli -p terrane-mcp
+          ls -la "target/${{ matrix.target }}/release"
+
+      - name: Package archive
+        shell: bash
+        run: |
+          VERSION="${TAG#v}"
+          NAME="terrane-v${VERSION}-${{ matrix.asset }}"
+          mkdir -p "dist/$NAME"
+          EXT=""
+          if [ "${{ runner.os }}" = "Windows" ]; then EXT=".exe"; fi
+          cp "target/${{ matrix.target }}/release/terrane${EXT}" "dist/$NAME/"
+          cp "target/${{ matrix.target }}/release/terrane-mcp${EXT}" "dist/$NAME/"
+          cp LICENSE README.md "dist/$NAME/"
+          if [ "${{ matrix.kind }}" = "tar" ]; then
+            tar -czf "dist/${NAME}.tar.gz" -C dist "$NAME"
+          else
+            (cd dist && tar.exe -a -c -f "${NAME}.zip" "$NAME")
+          fi
+          ls -la dist
+
+      - name: Upload archive artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: archive-${{ matrix.asset }}
+          path: |
+            dist/terrane-v*-${{ matrix.asset }}.tar.gz
+            dist/terrane-v*-${{ matrix.asset }}.zip
+          if-no-files-found: error
+
+  release:
+    name: Checksums, notes and release assets
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: Download archives
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: archive-*
+          merge-multiple: true
+
+      - name: Build source archive
+        run: |
+          VERSION="${TAG#v}"
+          NAME="terrane-v${VERSION}"
+          git archive --format=tar.gz --prefix="${NAME}/" -o "dist/${NAME}-source.tar.gz" "${TAG}"
+
+      - name: Write .sha256 files and SHA256SUMS.txt
+        run: |
+          VERSION="${TAG#v}"
+          NAME="terrane-v${VERSION}"
+          cd dist
+          ls -la
+          for f in \
+            "${NAME}-linux-x86_64.tar.gz" \
+            "${NAME}-macos-arm64.tar.gz" \
+            "${NAME}-windows-x86_64.zip" \
+            "${NAME}-source.tar.gz"; do
+            test -f "$f"
+            sha256sum "$f" > "$f.sha256"
+          done
+          sha256sum \
+            "${NAME}-linux-x86_64.tar.gz" \
+            "${NAME}-macos-arm64.tar.gz" \
+            "${NAME}-windows-x86_64.zip" \
+            "${NAME}-source.tar.gz" > "${NAME}-SHA256SUMS.txt"
+          cat "${NAME}-SHA256SUMS.txt"
+          ls -la
+
+      - name: Extract release notes from docs/CHANGELOG.md
+        run: |
+          VERSION="${TAG#v}"
+          awk -v ver="[$VERSION]" '
+            index($0, "## " ver) == 1 { flag = 1 }
+            flag && seen && (/^## \[/ || /^\[/) { exit }
+            flag { print; if (index($0, "## " ver) == 1) seen = 1 }
+          ' docs/CHANGELOG.md > release-notes.md
+          test -s release-notes.md
+          echo "--- release notes ---"
+          cat release-notes.md
+
+      - name: Create or update release and upload all assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION="${TAG#v}"
+          NAME="terrane-v${VERSION}"
+          TITLE="Terrane v${VERSION} \"Heightfield core and erosion\""
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release edit "${TAG}" --title "${TITLE}" --notes-file release-notes.md
+          else
+            gh release create "${TAG}" --title "${TITLE}" --notes-file release-notes.md --verify-tag
+          fi
+          gh release upload "${TAG}" \
+            "dist/${NAME}-linux-x86_64.tar.gz" \
+            "dist/${NAME}-linux-x86_64.tar.gz.sha256" \
+            "dist/${NAME}-macos-arm64.tar.gz" \
+            "dist/${NAME}-macos-arm64.tar.gz.sha256" \
+            "dist/${NAME}-windows-x86_64.zip" \
+            "dist/${NAME}-windows-x86_64.zip.sha256" \
+            "dist/${NAME}-source.tar.gz" \
+            "dist/${NAME}-source.tar.gz.sha256" \
+            "dist/${NAME}-SHA256SUMS.txt" \
+            --clobber
+          gh release view "${TAG}" --json assets --jq '.assets[].name' | sort
+
+      - name: Smoke-test the Linux archive
+        run: |
+          VERSION="${TAG#v}"
+          NAME="terrane-v${VERSION}"
+          mkdir -p smoke
+          tar -xzf "dist/${NAME}-linux-x86_64.tar.gz" -C smoke
+          "./smoke/${NAME}/terrane" --version
+          "./smoke/${NAME}/terrane-mcp" --help >/dev/null 2>&1 || true
