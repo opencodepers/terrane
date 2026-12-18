@@ -144,7 +144,9 @@ jobs:
         run: |
           VERSION="${TAG#v}"
           NAME="terrane-v${VERSION}"
-          TITLE="Terrane v${VERSION} \"Heightfield core and erosion\""
+          ROADMAP_NAME="$(sed -n "s/^## v${VERSION} - //p" docs/ROADMAP.md | head -1 | sed 's/ (.*//')"
+          if [ -z "${ROADMAP_NAME}" ]; then ROADMAP_NAME="Release"; fi
+          TITLE="Terrane v${VERSION} \"${ROADMAP_NAME}\""
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release edit "${TAG}" --title "${TITLE}" --notes-file release-notes.md
           else
@@ -163,13 +165,17 @@ jobs:
             --clobber
           gh release view "${TAG}" --json assets --jq '.assets[].name' | sort
 
-      - name: Smoke-test the Linux archive
+      - name: Smoke-test the release archives
         run: |
           VERSION="${TAG#v}"
-          NAME="terrane-v${VERSION}"
+          BASE="terrane-v${VERSION}"
+          (cd dist && sha256sum -c "${BASE}-SHA256SUMS.txt")
+          NAME="${BASE}-linux-x86_64"
           mkdir -p smoke
-          tar -xzf "dist/${NAME}-linux-x86_64.tar.gz" -C smoke
+          tar -xzf "dist/${NAME}.tar.gz" -C smoke
           ls -la "smoke/${NAME}"
           file "smoke/${NAME}/terrane" || true
           "./smoke/${NAME}/terrane" --version
           "./smoke/${NAME}/terrane-mcp" --help >/dev/null 2>&1 || true
+          tar -tzf "dist/${BASE}-macos-arm64.tar.gz"
+          python3 -c "import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); print(z.namelist()); assert z.testzip() is None; assert any(n.endswith('terrane.exe') for n in z.namelist()); assert any(n.endswith('terrane-mcp.exe') for n in z.namelist())" "dist/${BASE}-windows-x86_64.zip"
