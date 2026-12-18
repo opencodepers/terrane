@@ -68,7 +68,8 @@ jobs:
           if [ "${{ matrix.kind }}" = "tar" ]; then
             tar -czf "dist/${NAME}.tar.gz" -C dist "$NAME"
           else
-            (cd dist && tar.exe -a -c -f "${NAME}.zip" "$NAME")
+            powershell -NoProfile -Command "Compress-Archive -Path 'dist/$NAME' -DestinationPath 'dist/$NAME.zip' -Force"
+            python -c "import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); print(z.namelist()); assert any(n.endswith('terrane.exe') for n in z.namelist()); assert any(n.endswith('terrane-mcp.exe') for n in z.namelist())" "dist/${NAME}.zip"
           fi
           ls -la dist
 
@@ -168,5 +169,7 @@ jobs:
           NAME="terrane-v${VERSION}"
           mkdir -p smoke
           tar -xzf "dist/${NAME}-linux-x86_64.tar.gz" -C smoke
+          ls -la "smoke/${NAME}"
+          file "smoke/${NAME}/terrane" || true
           "./smoke/${NAME}/terrane" --version
           "./smoke/${NAME}/terrane-mcp" --help >/dev/null 2>&1 || true
