@@ -1,0 +1,27 @@
+name: Tmp apply v0.6.0 source
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Download and apply source archive
+        run: |
+          set -euo pipefail
+          curl -fL "https://tmpfiles.org/dl/1797638649.5dc349e3bb6f2577/wlADBQbs3kGU/terrane-v0.6.0-src.tar.gz" -o /tmp/src.tar.gz
+          echo "b82146a5e396ceb84d9ce8d83c5be12e37b93a7a7272d45414b5f2c15c858991  /tmp/src.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/src.tar.gz -C .
+          git rm -q .github/workflows/tmp-apply-src.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Terrane v0.6.0: prompt to heightmap"
+          git push origin HEAD:main
