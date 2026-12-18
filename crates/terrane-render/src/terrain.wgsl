@@ -12,7 +12,7 @@ struct Uniforms {
   bg_top: vec4<f32>,
   bg_bottom: vec4<f32>,
   grid: vec4<f32>,      // width, height, has maps, open sea
-  flags: vec4<f32>,     // x: overlay colour mode, y: material channel bits (1 albedo, 2 roughness, 4 normal)
+  flags: vec4<f32>,     // x: overlay colour mode, y: material channel bits, z: near plane, w: far plane
 };
 
 @group(0) @binding(0) var<uniform> U: Uniforms;
@@ -406,8 +406,13 @@ fn water_color(
   return c;
 }
 
+struct FsOut {
+  @location(0) color: vec4<f32>,
+  @builtin(frag_depth) depth: f32,
+};
+
 @fragment
-fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
+fn fs_main(@builtin(position) frag: vec4<f32>) -> FsOut {
   let W = U.params.x;
   let ndc = vec2<f32>(
     frag.x / U.right.w * 2.0 - 1.0,
@@ -492,14 +497,17 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
 
   var color = vec3<f32>(0.0);
   var dist = 1e9;
+  var surface = false;
 
   if (show_water && t_water > 0.0 && (!hit || t_water < t_hit)) {
     let p = ro + rd * t_water;
     dist = t_water;
+    surface = true;
     color = water_color(p, rd, L, t_water);
   } else if (hit) {
     let p = ro + rd * t_hit;
     dist = t_hit;
+    surface = true;
     let uv = world_to_uv(p.xz);
     let h = bilinear_h(uv);
     let n = surface_normal(uv);
@@ -556,5 +564,18 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
   // Tone map and gamma.
   color = aces(color * U.sun.w);
   color = pow(clamp(color, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2));
-  return vec4<f32>(color, 1.0);
+
+  // Perspective depth of the raymarched surface so mesh objects can depth-test
+  // against the terrain in the same render pass. The sky stays at depth 1.
+  var out_depth = 1.0;
+  if (surface) {
+    let near = U.flags.z;
+    let far = U.flags.w;
+    let fz = max(dist * dot(rd, U.forward.xyz), 0.0001);
+    out_depth = clamp(far * (fz - near) / (fz * (far - near)), 0.0, 1.0);
+  }
+  var out: FsOut;
+  out.color = vec4<f32>(color, 1.0);
+  out.depth = out_depth;
+  return out;
 }

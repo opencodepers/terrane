@@ -21,8 +21,10 @@ use terrane_core::mask::{
     apply_mask_op_sized, paint_mask, MaskCombine, MaskGenerator, MaskLayer, MaskOp, SplatMap,
 };
 use terrane_core::{
-    apply_brush, erode_hydraulic, erode_thermal, format, generate, mesh, presets, strata_hardness,
-    BrushStroke, BrushTool, ErosionParams, Heightfield, Meta, NodeGraph, ThermalParams, VERSION,
+    apply_brush, carve_rivers, carve_roads, erode_hydraulic, erode_thermal, format, generate,
+    load_obj_file, mesh, presets, strata_hardness, validate_objects, validate_rivers,
+    validate_roads, BrushStroke, BrushTool, CutFillMode, ErosionParams, Heightfield, MeshObject,
+    MeshObjectKind, Meta, NodeGraph, RiverSpec, RoadSpec, ThermalParams, VERSION,
 };
 
 /// MCP protocol version implemented by this server.
@@ -468,6 +470,7 @@ fn tool_info(args: &Value) -> Result<ToolOutput, String> {
         "roughness": project.albedo.roughness,
         "normal": project.albedo.normal,
     });
+    let objects: Vec<Value> = project.objects.iter().map(mesh_object_summary).collect();
     let value = json!({
         "input": input,
         "format_version": format_version,
@@ -489,6 +492,12 @@ fn tool_info(args: &Value) -> Result<ToolOutput, String> {
         "textures": textures,
         "albedo": albedo,
         "graph": graph,
+        "rivers": project.rivers,
+        "river_count": project.rivers.len(),
+        "roads": project.roads,
+        "road_count": project.roads.len(),
+        "objects": objects,
+        "object_count": project.objects.len(),
     });
     Ok(ToolOutput { value, image: None })
 }
@@ -592,28 +601,32 @@ fn tool_export(args: &Value) -> Result<ToolOutput, String> {
     let input = req_str(args, "input")?;
     let output = req_str(args, "output")?;
     let fmt = req_str(args, "format")?.to_ascii_lowercase();
-    let hf = format::load(Path::new(&input)).map_err(|e| e.to_string())?;
+    let project = format::load_project(Path::new(&input)).map_err(|e| e.to_string())?;
+    let hf = &project.heightfield;
+    let object_count = project.objects.len();
     let out_path = Path::new(&output);
     let mut stride_used: Option<usize> = None;
     match fmt.as_str() {
-        "png16" => maps::save_heightmap_png(&hf, out_path).map_err(|e| e.to_string())?,
+        "png16" => maps::save_heightmap_png(hf, out_path).map_err(|e| e.to_string())?,
         "png8" => {
             let map = MapKind::parse(&opt_str(args, "map")?.unwrap_or_else(|| "shaded".into()))
                 .map_err(|e| e.to_string())?;
             let grey = opt_bool(args, "grey")?.unwrap_or(false);
-            maps::save_map_png(&hf, map, out_path, !grey).map_err(|e| e.to_string())?;
+            maps::save_map_png(hf, map, out_path, !grey).map_err(|e| e.to_string())?;
         }
-        "raw16" => maps::save_raw16(out_path, &hf).map_err(|e| e.to_string())?,
-        "raw32" => maps::save_raw32(out_path, &hf).map_err(|e| e.to_string())?,
+        "raw16" => maps::save_raw16(out_path, hf).map_err(|e| e.to_string())?,
+        "raw32" => maps::save_raw32(out_path, hf).map_err(|e| e.to_string())?,
         "obj" | "stl" => {
             let max_vertices = opt_usize(args, "max_vertices")?.unwrap_or(512);
             let stride = opt_usize(args, "stride")?
                 .unwrap_or_else(|| mesh::mesh_stride(hf.width, hf.height, max_vertices));
             stride_used = Some(stride);
             if fmt == "obj" {
-                mesh::export_obj(&hf, out_path, stride).map_err(|e| e.to_string())?;
+                mesh::export_obj_scene(hf, &project.objects, out_path, stride)
+                    .map_err(|e| e.to_string())?;
             } else {
-                mesh::export_stl(&hf, out_path, stride).map_err(|e| e.to_string())?;
+                mesh::export_stl_scene(hf, &project.objects, out_path, stride)
+                    .map_err(|e| e.to_string())?;
             }
         }
         other => {
@@ -626,7 +639,7 @@ fn tool_export(args: &Value) -> Result<ToolOutput, String> {
         .map(|m| m.len())
         .map_err(|e| e.to_string())?;
     Ok(ToolOutput {
-        value: json!({ "output": output, "format": fmt, "bytes": bytes, "stride": stride_used }),
+        value: json!({ "output": output, "format": fmt, "bytes": bytes, "stride": stride_used, "objects": object_count }),
         image: None,
     })
 }
@@ -634,8 +647,11 @@ fn tool_export(args: &Value) -> Result<ToolOutput, String> {
 fn tool_render(args: &Value) -> Result<ToolOutput, String> {
     let input = req_str(args, "input")?;
     let output = req_str(args, "output")?;
-    let hf = format::load(Path::new(&input)).map_err(|e| e.to_string())?;
+    let project = format::load_project(Path::new(&input)).map_err(|e| e.to_string())?;
+    let hf = &project.heightfield;
     let mut opts = terrane_render::RenderOptions::default();
+    opts.objects =
+        terrane_render::objects_from_meshes(hf, &project.objects).map_err(|e| e.to_string())?;
     opts.width = opt_u32(args, "width")?.unwrap_or(opts.width);
     opts.height = opt_u32(args, "height")?.unwrap_or(opts.height);
     if let Some(m) = opt_str(args, "mode")? {
@@ -677,7 +693,7 @@ fn tool_render(args: &Value) -> Result<ToolOutput, String> {
         };
     }
     opts.validate().map_err(|e| e.to_string())?;
-    let image = terrane_render::render_heightfield(&hf, &opts).map_err(|e| e.to_string())?;
+    let image = terrane_render::render_heightfield(hf, &opts).map_err(|e| e.to_string())?;
     image
         .save_png(Path::new(&output))
         .map_err(|e| e.to_string())?;
@@ -689,6 +705,7 @@ fn tool_render(args: &Value) -> Result<ToolOutput, String> {
         "mode": format!("{:?}", opts.mode).to_lowercase(),
         "adapter": image.adapter,
         "backend": image.backend,
+        "objects": project.objects.len(),
     });
     Ok(ToolOutput {
         value,
@@ -780,6 +797,18 @@ fn tool_graph_run(args: &Value) -> Result<ToolOutput, String> {
         .as_ref()
         .map(|p| p.albedo.clone())
         .unwrap_or_default();
+    let rivers = project
+        .as_ref()
+        .map(|p| p.rivers.clone())
+        .unwrap_or_default();
+    let roads = project
+        .as_ref()
+        .map(|p| p.roads.clone())
+        .unwrap_or_default();
+    let objects = project
+        .as_ref()
+        .map(|p| p.objects.clone())
+        .unwrap_or_default();
     let result = graph
         .run_with_masks(w, h, meta, &masks)
         .map_err(|e| e.to_string())?;
@@ -790,6 +819,9 @@ fn tool_graph_run(args: &Value) -> Result<ToolOutput, String> {
         splat,
         textures,
         albedo,
+        rivers,
+        roads,
+        objects,
     };
     let value = save_full_project_report(
         &out_project,
@@ -1632,6 +1664,466 @@ fn tool_bake(args: &Value) -> Result<ToolOutput, String> {
     Ok(ToolOutput { value, image: None })
 }
 
+fn parse_points_value(v: &Value, what: &str) -> Result<Vec<[f32; 2]>, String> {
+    if let Some(s) = v.as_str() {
+        let mut pts: Vec<[f32; 2]> = Vec::new();
+        for tok in s.split([';', '\n']) {
+            let tok = tok.trim();
+            if tok.is_empty() {
+                continue;
+            }
+            let mut it = tok.split(',');
+            let x = it
+                .next()
+                .ok_or_else(|| format!("{what}: expected 'x,y' in '{tok}'"))?
+                .trim()
+                .parse::<f32>()
+                .map_err(|_| format!("{what}: bad x coordinate in '{tok}'"))?;
+            let y = it
+                .next()
+                .ok_or_else(|| format!("{what}: expected 'x,y' in '{tok}'"))?
+                .trim()
+                .parse::<f32>()
+                .map_err(|_| format!("{what}: bad y coordinate in '{tok}'"))?;
+            if it.next().is_some() || !x.is_finite() || !y.is_finite() {
+                return Err(format!("{what}: expected finite 'x,y' pairs"));
+            }
+            pts.push([x, y]);
+        }
+        if pts.is_empty() {
+            return Err(format!("{what}: give at least one 'x,y' point"));
+        }
+        return Ok(pts);
+    }
+    let arr = v
+        .as_array()
+        .ok_or_else(|| format!("{what} must be an array of [x, y] pairs or a string 'x,y;x,y'"))?;
+    let mut pts: Vec<[f32; 2]> = Vec::new();
+    for (i, item) in arr.iter().enumerate() {
+        let pair = item
+            .as_array()
+            .ok_or_else(|| format!("{what}[{i}] must be a pair [x, y]"))?;
+        if pair.len() != 2 {
+            return Err(format!("{what}[{i}] must have exactly two numbers"));
+        }
+        let mut c = [0.0f32; 2];
+        for (j, slot) in c.iter_mut().enumerate() {
+            let n = pair[j]
+                .as_f64()
+                .ok_or_else(|| format!("{what}[{i}][{j}] must be a number"))?;
+            *slot = n as f32;
+            if !slot.is_finite() {
+                return Err(format!("{what}[{i}][{j}] must be finite"));
+            }
+        }
+        pts.push(c);
+    }
+    if pts.is_empty() {
+        return Err(format!("{what}: give at least one [x, y] pair"));
+    }
+    Ok(pts)
+}
+
+fn points_arg(args: &Value, key: &str) -> Result<Vec<[f32; 2]>, String> {
+    let v = arg(args, key).ok_or_else(|| {
+        format!("missing required argument '{key}' (array of [x, y] pairs or string 'x,y;x,y')")
+    })?;
+    parse_points_value(v, key)
+}
+
+fn position_arg(args: &Value) -> Result<[f32; 2], String> {
+    let Some(v) = arg(args, "position") else {
+        return Err(
+            "missing required argument 'position' (an [x, y] pair or 'x,y' in 0..=1)".to_string(),
+        );
+    };
+    if let Some(arr) = v.as_array() {
+        if arr.len() == 2 && arr.iter().all(|c| c.is_number()) {
+            let mut out = [0.0f32; 2];
+            for (j, slot) in out.iter_mut().enumerate() {
+                let n = arr[j]
+                    .as_f64()
+                    .ok_or_else(|| format!("position[{j}] must be a number"))?;
+                *slot = n as f32;
+                if !slot.is_finite() {
+                    return Err(format!("position[{j}] must be finite"));
+                }
+            }
+            return Ok(out);
+        }
+        if arr.len() == 1 {
+            let pts = parse_points_value(v, "position")?;
+            return Ok(pts[0]);
+        }
+        return Err("argument 'position' must be one [x, y] pair".to_string());
+    }
+    let pts = parse_points_value(v, "position")?;
+    if pts.len() != 1 {
+        return Err("argument 'position' must be one [x, y] pair".to_string());
+    }
+    Ok(pts[0])
+}
+
+fn parse_cut_fill_mode(s: &str) -> Result<CutFillMode, String> {
+    match s.to_ascii_lowercase().as_str() {
+        "cut" => Ok(CutFillMode::Cut),
+        "fill" => Ok(CutFillMode::Fill),
+        "both" => Ok(CutFillMode::Both),
+        other => Err(format!(
+            "unknown road mode '{other}' (choose cut, fill or both)"
+        )),
+    }
+}
+
+fn mesh_object_summary(o: &MeshObject) -> Value {
+    let (verts, tris) = o.kind.local_mesh();
+    let kind = match &o.kind {
+        MeshObjectKind::Box {
+            width,
+            depth,
+            height,
+        } => json!({"type": "box", "width": width, "depth": depth, "height": height}),
+        MeshObjectKind::Cylinder {
+            radius,
+            height,
+            segments,
+        } => json!({"type": "cylinder", "radius": radius, "height": height, "segments": segments}),
+        MeshObjectKind::Cone {
+            radius,
+            height,
+            segments,
+        } => json!({"type": "cone", "radius": radius, "height": height, "segments": segments}),
+        MeshObjectKind::Obj { .. } => json!({
+            "type": "obj",
+            "vertices": verts.len(),
+            "triangles": tris.len(),
+        }),
+    };
+    json!({
+        "name": o.name,
+        "kind": kind,
+        "position": o.position,
+        "rotation_deg": o.rotation_deg,
+        "scale": o.scale,
+        "snap_to_terrain": o.snap_to_terrain,
+        "offset_m": o.offset_m,
+        "vertices": verts.len(),
+        "triangles": tris.len(),
+    })
+}
+
+fn tool_river_carve(args: &Value) -> Result<ToolOutput, String> {
+    let (mut project, _input, out) = load_project_args(args)?;
+    let name = req_str(args, "name")?;
+    let points = points_arg(args, "points")?;
+    let width =
+        opt_f32(args, "width")?.ok_or_else(|| "missing required argument 'width'".to_string())?;
+    let depth =
+        opt_f32(args, "depth")?.ok_or_else(|| "missing required argument 'depth'".to_string())?;
+    let spec = RiverSpec {
+        name: name.clone(),
+        points,
+        width,
+        depth,
+        bed_slope: opt_f32(args, "bed_slope")?.unwrap_or(0.01),
+        meander: opt_f32(args, "meander")?.unwrap_or(0.0),
+        meander_frequency: opt_f32(args, "meander_frequency")?.unwrap_or(2.0),
+        meander_seed: opt_u64(args, "meander_seed")?.unwrap_or(1),
+        bank_falloff: opt_f32(args, "bank_falloff")?.unwrap_or(25.0),
+        flow_detail: opt_f32(args, "flow_detail")?.unwrap_or(0.5),
+        enabled: opt_bool(args, "enabled")?.unwrap_or(true),
+    };
+    validate_rivers(&[spec.clone()]).map_err(|e| e.to_string())?;
+    let mask_name = opt_str(args, "mask")?.or(opt_str(args, "mask_name")?);
+    let result = carve_rivers(
+        &mut project.heightfield,
+        &[spec.clone()],
+        mask_name.as_deref(),
+    )
+    .map_err(|e| e.to_string())?;
+    if let Some(i) = project.rivers.iter().position(|r| r.name == name) {
+        project.rivers[i] = spec.clone();
+    } else {
+        project.rivers.push(spec.clone());
+    }
+    if let Some(mask) = result.mask {
+        if let Some(existing) = project.masks.iter_mut().find(|m| m.name == mask.name) {
+            *existing = mask;
+        } else {
+            project.masks.push(mask);
+        }
+    }
+    let report = result.reports.first().cloned();
+    let river_count = project.rivers.len();
+    let mask_count = project.masks.len();
+    let value = save_edit_project(
+        &project,
+        &out,
+        json!({
+            "river": spec.name,
+            "report": report,
+            "mask": mask_name,
+            "river_count": river_count,
+            "mask_count": mask_count,
+            "rivers": project.rivers.iter().map(|r| r.name.clone()).collect::<Vec<_>>(),
+        }),
+    )?;
+    Ok(ToolOutput { value, image: None })
+}
+
+fn tool_river_list(args: &Value) -> Result<ToolOutput, String> {
+    let (project, input, _out) = load_project_args(args)?;
+    let masks: Vec<String> = project.masks.iter().map(|m| m.name.clone()).collect();
+    let value = json!({
+        "input": input,
+        "rivers": project.rivers,
+        "count": project.rivers.len(),
+        "masks": masks,
+    });
+    Ok(ToolOutput { value, image: None })
+}
+
+fn tool_river_remove(args: &Value) -> Result<ToolOutput, String> {
+    let (mut project, _input, out) = load_project_args(args)?;
+    let name = req_str(args, "name")?;
+    let Some(i) = project.rivers.iter().position(|r| r.name == name) else {
+        return Err(format!("river '{name}' not found in project"));
+    };
+    project.rivers.remove(i);
+    let count = project.rivers.len();
+    let value = save_edit_project(
+        &project,
+        &out,
+        json!({ "removed": name, "river_count": count }),
+    )?;
+    Ok(ToolOutput { value, image: None })
+}
+
+fn tool_road_carve(args: &Value) -> Result<ToolOutput, String> {
+    let (mut project, _input, out) = load_project_args(args)?;
+    let name = req_str(args, "name")?;
+    let points = points_arg(args, "points")?;
+    let width =
+        opt_f32(args, "width")?.ok_or_else(|| "missing required argument 'width'".to_string())?;
+    let mode = match opt_str(args, "mode")? {
+        Some(m) => parse_cut_fill_mode(&m)?,
+        None => CutFillMode::Both,
+    };
+    let spec = RoadSpec {
+        name: name.clone(),
+        points,
+        width,
+        shoulder: opt_f32(args, "shoulder")?.unwrap_or(6.0),
+        mode,
+        max_cut_slope: opt_f32(args, "max_cut_slope")?.unwrap_or(1.0),
+        max_fill_slope: opt_f32(args, "max_fill_slope")?.unwrap_or(1.0),
+        crown: opt_f32(args, "crown")?.unwrap_or(0.08),
+        smoothing: opt_f32(args, "smoothing")?.unwrap_or(30.0),
+        enabled: opt_bool(args, "enabled")?.unwrap_or(true),
+    };
+    validate_roads(&[spec.clone()]).map_err(|e| e.to_string())?;
+    let mask_name = opt_str(args, "mask")?.or(opt_str(args, "mask_name")?);
+    let result = carve_roads(
+        &mut project.heightfield,
+        &[spec.clone()],
+        mask_name.as_deref(),
+    )
+    .map_err(|e| e.to_string())?;
+    if let Some(i) = project.roads.iter().position(|r| r.name == name) {
+        project.roads[i] = spec.clone();
+    } else {
+        project.roads.push(spec.clone());
+    }
+    if let Some(mask) = result.mask {
+        if let Some(existing) = project.masks.iter_mut().find(|m| m.name == mask.name) {
+            *existing = mask;
+        } else {
+            project.masks.push(mask);
+        }
+    }
+    let report = result.reports.first().cloned();
+    let road_count = project.roads.len();
+    let mask_count = project.masks.len();
+    let value = save_edit_project(
+        &project,
+        &out,
+        json!({
+            "road": spec.name,
+            "mode": spec.mode.as_str(),
+            "report": report,
+            "mask": mask_name,
+            "road_count": road_count,
+            "mask_count": mask_count,
+            "roads": project.roads.iter().map(|r| r.name.clone()).collect::<Vec<_>>(),
+        }),
+    )?;
+    Ok(ToolOutput { value, image: None })
+}
+
+fn tool_road_list(args: &Value) -> Result<ToolOutput, String> {
+    let (project, input, _out) = load_project_args(args)?;
+    let masks: Vec<String> = project.masks.iter().map(|m| m.name.clone()).collect();
+    let value = json!({
+        "input": input,
+        "roads": project.roads,
+        "count": project.roads.len(),
+        "masks": masks,
+    });
+    Ok(ToolOutput { value, image: None })
+}
+
+fn tool_road_remove(args: &Value) -> Result<ToolOutput, String> {
+    let (mut project, _input, out) = load_project_args(args)?;
+    let name = req_str(args, "name")?;
+    let Some(i) = project.roads.iter().position(|r| r.name == name) else {
+        return Err(format!("road '{name}' not found in project"));
+    };
+    project.roads.remove(i);
+    let count = project.roads.len();
+    let value = save_edit_project(
+        &project,
+        &out,
+        json!({ "removed": name, "road_count": count }),
+    )?;
+    Ok(ToolOutput { value, image: None })
+}
+
+fn tool_object_add(args: &Value) -> Result<ToolOutput, String> {
+    let (mut project, _input, out) = load_project_args(args)?;
+    let name = req_str(args, "name")?;
+    if project.objects.iter().any(|o| o.name == name) {
+        return Err(format!(
+            "object '{name}' already exists (remove it or move it with terrane_object_move)"
+        ));
+    }
+    let position = position_arg(args)?;
+    let kind_name = req_str(args, "kind")?.to_ascii_lowercase();
+    let segments = opt_u32(args, "segments")?.unwrap_or(16);
+    let kind = match kind_name.as_str() {
+        "box" => MeshObjectKind::Box {
+            width: opt_f32(args, "width")?.unwrap_or(10.0),
+            depth: opt_f32(args, "depth")?.unwrap_or(10.0),
+            height: opt_f32(args, "height")?.unwrap_or(10.0),
+        },
+        "cylinder" => MeshObjectKind::Cylinder {
+            radius: opt_f32(args, "radius")?.unwrap_or(5.0),
+            height: opt_f32(args, "height")?.unwrap_or(12.0),
+            segments,
+        },
+        "cone" => MeshObjectKind::Cone {
+            radius: opt_f32(args, "radius")?.unwrap_or(5.0),
+            height: opt_f32(args, "height")?.unwrap_or(12.0),
+            segments,
+        },
+        "obj" => {
+            let path = opt_str(args, "obj_path")?
+                .or(opt_str(args, "obj")?)
+                .ok_or_else(|| {
+                    "kind 'obj' needs 'obj_path' pointing to a Wavefront OBJ file".to_string()
+                })?;
+            load_obj_file(Path::new(&path)).map_err(|e| e.to_string())?
+        }
+        other => {
+            return Err(format!(
+                "unknown object kind '{other}' (choose box, cylinder, cone or obj)"
+            ))
+        }
+    };
+    let obj = MeshObject {
+        name: name.clone(),
+        kind,
+        position,
+        rotation_deg: opt_f32(args, "rotation")?
+            .or(opt_f32(args, "rotation_deg")?)
+            .unwrap_or(0.0),
+        scale: opt_f32(args, "scale")?.unwrap_or(1.0),
+        snap_to_terrain: opt_bool(args, "snap_to_terrain")?.unwrap_or(true),
+        offset_m: opt_f32(args, "offset")?
+            .or(opt_f32(args, "offset_m")?)
+            .unwrap_or(0.0),
+    };
+    obj.validate().map_err(|e| e.to_string())?;
+    let summary = mesh_object_summary(&obj);
+    project.objects.push(obj);
+    let count = project.objects.len();
+    let value = save_edit_project(
+        &project,
+        &out,
+        json!({ "object": summary, "object_count": count }),
+    )?;
+    Ok(ToolOutput { value, image: None })
+}
+
+fn tool_object_list(args: &Value) -> Result<ToolOutput, String> {
+    let (project, input, _out) = load_project_args(args)?;
+    let objects: Vec<Value> = project.objects.iter().map(mesh_object_summary).collect();
+    let value = json!({
+        "input": input,
+        "objects": objects,
+        "count": project.objects.len(),
+    });
+    Ok(ToolOutput { value, image: None })
+}
+
+fn tool_object_move(args: &Value) -> Result<ToolOutput, String> {
+    let (mut project, _input, out) = load_project_args(args)?;
+    let name = req_str(args, "name")?;
+    let Some(i) = project.objects.iter().position(|o| o.name == name) else {
+        return Err(format!("object '{name}' not found in project"));
+    };
+    let has_pos = arg(args, "position").is_some();
+    let has_rot = arg(args, "rotation").is_some() || arg(args, "rotation_deg").is_some();
+    let has_scale = arg(args, "scale").is_some();
+    let has_offset = arg(args, "offset").is_some() || arg(args, "offset_m").is_some();
+    let has_snap = arg(args, "snap_to_terrain").is_some();
+    if !(has_pos || has_rot || has_scale || has_offset || has_snap) {
+        return Err(
+            "give at least one of position, rotation, scale, offset or snap_to_terrain".to_string(),
+        );
+    }
+    let obj = &mut project.objects[i];
+    if has_pos {
+        obj.position = position_arg(args)?;
+    }
+    if let Some(r) = opt_f32(args, "rotation")?.or(opt_f32(args, "rotation_deg")?) {
+        obj.rotation_deg = r;
+    }
+    if let Some(s) = opt_f32(args, "scale")? {
+        obj.scale = s;
+    }
+    if let Some(o) = opt_f32(args, "offset")?.or(opt_f32(args, "offset_m")?) {
+        obj.offset_m = o;
+    }
+    if let Some(snap) = opt_bool(args, "snap_to_terrain")? {
+        obj.snap_to_terrain = snap;
+    }
+    validate_objects(&project.objects).map_err(|e| e.to_string())?;
+    let summary = mesh_object_summary(&project.objects[i]);
+    let count = project.objects.len();
+    let value = save_edit_project(
+        &project,
+        &out,
+        json!({ "object": summary, "object_count": count }),
+    )?;
+    Ok(ToolOutput { value, image: None })
+}
+
+fn tool_object_remove(args: &Value) -> Result<ToolOutput, String> {
+    let (mut project, _input, out) = load_project_args(args)?;
+    let name = req_str(args, "name")?;
+    let Some(i) = project.objects.iter().position(|o| o.name == name) else {
+        return Err(format!("object '{name}' not found in project"));
+    };
+    project.objects.remove(i);
+    let count = project.objects.len();
+    let value = save_edit_project(
+        &project,
+        &out,
+        json!({ "removed": name, "object_count": count }),
+    )?;
+    Ok(ToolOutput { value, image: None })
+}
+
 fn tool_list_presets() -> Result<ToolOutput, String> {
     let list: Vec<Value> = presets::list()
         .into_iter()
@@ -1715,7 +2207,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "terrane_info",
-            "description": "Read a .terrane file and report format version, size, range, metadata, masks, splat map, textures and albedo layers.",
+            "description": "Read a .terrane file and report format version, size, range, metadata, masks, splat map, textures, albedo layers, rivers, roads and mesh objects.",
             "inputSchema": obj_schema(json!({"input": string}), &["input"]),
         }),
         json!({
@@ -1737,7 +2229,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "terrane_export",
-            "description": "Export a .terrane file as png16 heightmap, png8 map, raw16, raw32, OBJ or binary STL mesh.",
+            "description": "Export a .terrane file as png16 heightmap, png8 map, raw16, raw32, OBJ or binary STL mesh. OBJ and STL include stored mesh objects as one scene.",
             "inputSchema": obj_schema(json!({
                 "input": string, "output": string,
                 "format": {"type": "string", "enum": ["png16", "png8", "raw16", "raw32", "obj", "stl"]},
@@ -1747,7 +2239,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "terrane_render",
-            "description": "Render a .terrane file offscreen with wgpu (colour, shaded or wireframe) and save a PNG. Works headless on llvmpipe.",
+            "description": "Render a .terrane file offscreen with wgpu (colour, shaded or wireframe) and save a PNG, including stored mesh objects. Works headless on llvmpipe.",
             "inputSchema": obj_schema(json!({
                 "input": string, "output": string,
                 "width": int, "height": int,
@@ -1820,7 +2312,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "terrane_mask_paint",
-            "description": "Paint a soft round dab into a stored mask layer (creates the mask if missing) and save the .terrane v4 project.",
+            "description": "Paint a soft round dab into a stored mask layer (creates the mask if missing) and save the .terrane v5 project.",
             "inputSchema": obj_schema(json!({
                 "in": string, "out": string,
                 "name": {"type": "string", "description": "Mask layer name"},
@@ -1830,7 +2322,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "terrane_splat_assign",
-            "description": "Assign a material weight plane in the project splat map from a stored mask (or a constant), normalize weights and save the .terrane v4 project.",
+            "description": "Assign a material weight plane in the project splat map from a stored mask (or a constant), normalize weights and save the .terrane v5 project.",
             "inputSchema": obj_schema(json!({
                 "in": string, "out": string,
                 "material": {"type": "string"},
@@ -1840,7 +2332,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "terrane_splat_paint",
-            "description": "Paint a soft splat dab for a material into the project splat map, normalize weights and save the .terrane v4 project.",
+            "description": "Paint a soft splat dab for a material into the project splat map, normalize weights and save the .terrane v5 project.",
             "inputSchema": obj_schema(json!({
                 "in": string, "out": string,
                 "material": {"type": "string"},
@@ -1858,7 +2350,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "terrane_texture_import",
-            "description": "Import a PNG texture (albedo, roughness or normal) into a .terrane v4 project.",
+            "description": "Import a PNG texture (albedo, roughness or normal) into a .terrane v5 project.",
             "inputSchema": obj_schema(json!({
                 "project": string, "png": string,
                 "name": {"type": "string", "description": "Unique texture name (no ':')"},
@@ -1873,7 +2365,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "terrane_albedo_layer",
-            "description": "Add, replace or remove a layer in the albedo stack (colour, slope, height, noise, splat_mask or texture) with opacity, blend mode and optional mask or splat mask. Saves the .terrane v4 project.",
+            "description": "Add, replace or remove a layer in the albedo stack (colour, slope, height, noise, splat_mask or texture) with opacity, blend mode and optional mask or splat mask. Saves the .terrane v5 project.",
             "inputSchema": obj_schema(json!({
                 "project": string, "out": string, "name": string,
                 "kind": {"type": "string", "enum": ["colour", "slope", "height", "noise", "splat_mask", "texture"]},
@@ -1897,7 +2389,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "terrane_albedo_roughness",
-            "description": "Set the roughness channel (base value, optional roughness texture, strength) of a .terrane v4 project.",
+            "description": "Set the roughness channel (base value, optional roughness texture, strength) of a .terrane v5 project.",
             "inputSchema": obj_schema(json!({
                 "project": string, "out": string,
                 "base": num, "texture": string, "tiling": num, "scale": num, "rotation_deg": num, "triplanar": boolean,
@@ -1906,7 +2398,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "terrane_albedo_normal",
-            "description": "Set the normal map channel (optional normal texture, strength) of a .terrane v4 project.",
+            "description": "Set the normal map channel (optional normal texture, strength) of a .terrane v5 project.",
             "inputSchema": obj_schema(json!({
                 "project": string, "out": string,
                 "texture": string, "tiling": num, "scale": num, "rotation_deg": num, "triplanar": boolean,
@@ -1915,7 +2407,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "terrane_albedo_clear",
-            "description": "Clear the albedo layer stack; with all=true also reset roughness and normal settings. Saves the .terrane v4 project.",
+            "description": "Clear the albedo layer stack; with all=true also reset roughness and normal settings. Saves the .terrane v5 project.",
             "inputSchema": obj_schema(json!({ "project": string, "out": string, "all": boolean }), &["project"]),
         }),
         json!({
@@ -1927,6 +2419,118 @@ pub fn tool_definitions() -> Vec<Value> {
                 "roughness": {"type": "string", "description": "Optional roughness PNG output path"},
                 "normal": {"type": "string", "description": "Optional normal map output path"},
             }), &["project", "out"]),
+        }),
+        json!({
+            "name": "terrane_river_carve",
+            "description": "Carve a river channel into the project heightfield, store or replace the river spec in the .terrane v5 project and optionally save a carved-river mask layer. Rivers only cut: a flat-bottomed bed starts at the terrain height at the first point, drops downstream by bed_slope per metre, gets flow-aligned bed ripples and smooth bank falloff. Deterministic and repeatable. Writes in place unless output is given.",
+            "inputSchema": obj_schema(json!({
+                "input": string, "output": string,
+                "name": {"type": "string", "description": "Unique river name (replaces an existing river with the same name)"},
+                "points": {"oneOf": [
+                    {"type": "array", "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}, "description": "Polyline points in normalized tile coordinates 0..=1 (x east, y south)"},
+                    {"type": "string", "description": "Polyline as 'x,y;x,y' in normalized 0..=1 coordinates"}
+                ]},
+                "width": {"type": "number", "description": "Channel width in metres at the bank top"},
+                "depth": {"type": "number", "description": "Carve depth in metres below the bed start line"},
+                "bed_slope": {"type": "number", "description": "Downstream bed grade in metres per metre (default 0.01)"},
+                "meander": {"type": "number", "description": "Meander lateral amplitude in metres (default 0, off)"},
+                "meander_frequency": {"type": "number", "description": "Meander cycles per 1000 m (default 2)"},
+                "meander_seed": int,
+                "bank_falloff": {"type": "number", "description": "Bank blend width outside the channel in metres (default 25)"},
+                "flow_detail": {"type": "number", "description": "Flow-aligned bed ripple strength 0..=1 (default 0.5)"},
+                "mask": {"type": "string", "description": "Optional mask layer name to store the carved corridor mask (creates or replaces it)"},
+                "enabled": {"type": "boolean", "description": "Store the river disabled without carving when false (default true)"},
+            }), &["input", "name", "points", "width", "depth"]),
+        }),
+        json!({
+            "name": "terrane_river_list",
+            "description": "List river specs stored in a .terrane v5 project and the names of mask layers in the project.",
+            "inputSchema": obj_schema(json!({ "input": string }), &["input"]),
+        }),
+        json!({
+            "name": "terrane_river_remove",
+            "description": "Remove a stored river spec by name from a .terrane v5 project. The heightfield is not changed. Writes in place unless output is given.",
+            "inputSchema": obj_schema(json!({ "input": string, "output": string, "name": string }), &["input", "name"]),
+        }),
+        json!({
+            "name": "terrane_road_carve",
+            "description": "Carve a road along a polyline into the project heightfield, store or replace the road spec in the .terrane v5 project and optionally save a road mask layer. Follows a smoothed centreline profile, lays a crowned road surface across width, blends shoulders and applies cut and/or fill side slopes limited by max_cut_slope and max_fill_slope. Deterministic and repeatable. Writes in place unless output is given.",
+            "inputSchema": obj_schema(json!({
+                "input": string, "output": string,
+                "name": {"type": "string", "description": "Unique road name (replaces an existing road with the same name)"},
+                "points": {"oneOf": [
+                    {"type": "array", "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}, "description": "Polyline points in normalized tile coordinates 0..=1 (x east, y south)"},
+                    {"type": "string", "description": "Polyline as 'x,y;x,y' in normalized 0..=1 coordinates"}
+                ]},
+                "width": {"type": "number", "description": "Road surface width in metres"},
+                "shoulder": {"type": "number", "description": "Shoulder blend width in metres (default 6)"},
+                "mode": {"type": "string", "enum": ["cut", "fill", "both"], "description": "Cut and fill mode (default both)"},
+                "max_cut_slope": {"type": "number", "description": "Maximum cut slope in metres of rise per metre of run (default 1)"},
+                "max_fill_slope": {"type": "number", "description": "Maximum fill slope in metres of rise per metre of run (default 1)"},
+                "crown": {"type": "number", "description": "Road crown height at the centre in metres (default 0.08)"},
+                "smoothing": {"type": "number", "description": "Centreline profile smoothing distance in metres (default 30, 0 disables)"},
+                "mask": {"type": "string", "description": "Optional mask layer name to store the road corridor mask (creates or replaces it)"},
+                "enabled": {"type": "boolean", "description": "Store the road disabled without carving when false (default true)"},
+            }), &["input", "name", "points", "width"]),
+        }),
+        json!({
+            "name": "terrane_road_list",
+            "description": "List road specs stored in a .terrane v5 project and the names of mask layers in the project.",
+            "inputSchema": obj_schema(json!({ "input": string }), &["input"]),
+        }),
+        json!({
+            "name": "terrane_road_remove",
+            "description": "Remove a stored road spec by name from a .terrane v5 project. The heightfield is not changed. Writes in place unless output is given.",
+            "inputSchema": obj_schema(json!({ "input": string, "output": string, "name": string }), &["input", "name"]),
+        }),
+        json!({
+            "name": "terrane_object_add",
+            "description": "Place a mesh object on the terrain and store it in the .terrane v5 project. Kinds: box, cylinder, cone or obj (imported Wavefront OBJ embedded in the project). Position is normalized 0..=1 tile coordinates; the base snaps to the terrain surface at that position by default. Objects are rendered by terrane_render and included in OBJ/STL exports. Writes in place unless output is given.",
+            "inputSchema": obj_schema(json!({
+                "input": string, "output": string,
+                "name": {"type": "string", "description": "Unique object name (must not contain ':')"},
+                "kind": {"type": "string", "enum": ["box", "cylinder", "cone", "obj"]},
+                "position": {"oneOf": [
+                    {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2, "description": "Normalized 0..=1 tile coordinates [x, y] (x east, y south)"},
+                    {"type": "string", "description": "'x,y' normalized coordinates"}
+                ]},
+                "width": {"type": "number", "description": "Box width along local X in metres (default 10)"},
+                "depth": {"type": "number", "description": "Box depth along local Z in metres (default 10)"},
+                "height": {"type": "number", "description": "Box/cylinder/cone height along Y in metres (default 10 for box, 12 for cylinder/cone)"},
+                "radius": {"type": "number", "description": "Cylinder/cone radius in metres (default 5)"},
+                "segments": {"type": "integer", "minimum": 3, "maximum": 256, "description": "Cylinder/cone radial segments (default 16)"},
+                "obj_path": {"type": "string", "description": "Wavefront OBJ file path for kind 'obj'"},
+                "rotation": {"type": "number", "description": "Yaw rotation around Y in degrees (default 0)"},
+                "scale": {"type": "number", "description": "Uniform scale multiplier (default 1)"},
+                "offset": {"type": "number", "description": "Extra vertical offset in metres after snapping (default 0)"},
+                "snap_to_terrain": {"type": "boolean", "description": "Snap the base to terrain height at position (default true)"},
+            }), &["input", "name", "kind", "position"]),
+        }),
+        json!({
+            "name": "terrane_object_list",
+            "description": "List mesh objects stored in a .terrane v5 project with kind, placement, vertex and triangle counts.",
+            "inputSchema": obj_schema(json!({ "input": string }), &["input"]),
+        }),
+        json!({
+            "name": "terrane_object_move",
+            "description": "Update placement of a stored mesh object in a .terrane v5 project. Only the given fields (position, rotation, scale, offset, snap_to_terrain) change. Writes in place unless output is given.",
+            "inputSchema": obj_schema(json!({
+                "input": string, "output": string,
+                "name": {"type": "string", "description": "Name of the stored object to update"},
+                "position": {"oneOf": [
+                    {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2, "description": "Normalized 0..=1 tile coordinates [x, y]"},
+                    {"type": "string", "description": "'x,y' normalized coordinates"}
+                ]},
+                "rotation": {"type": "number", "description": "Yaw rotation around Y in degrees"},
+                "scale": {"type": "number", "description": "Uniform scale multiplier (positive)"},
+                "offset": {"type": "number", "description": "Extra vertical offset in metres"},
+                "snap_to_terrain": {"type": "boolean", "description": "Snap the base to terrain height at position"},
+            }), &["input", "name"]),
+        }),
+        json!({
+            "name": "terrane_object_remove",
+            "description": "Remove a stored mesh object by name from a .terrane v5 project. Writes in place unless output is given.",
+            "inputSchema": obj_schema(json!({ "input": string, "output": string, "name": string }), &["input", "name"]),
         }),
     ]
 }
@@ -1969,6 +2573,16 @@ pub fn call_tool(name: &str, args: &Value) -> Result<ToolOutput, RpcError> {
         "terrane_albedo_normal" => tool_albedo_normal(&args).map_err(map_err),
         "terrane_albedo_clear" => tool_albedo_clear(&args).map_err(map_err),
         "terrane_bake" => tool_bake(&args).map_err(map_err),
+        "terrane_river_carve" => tool_river_carve(&args).map_err(map_err),
+        "terrane_river_list" => tool_river_list(&args).map_err(map_err),
+        "terrane_river_remove" => tool_river_remove(&args).map_err(map_err),
+        "terrane_road_carve" => tool_road_carve(&args).map_err(map_err),
+        "terrane_road_list" => tool_road_list(&args).map_err(map_err),
+        "terrane_road_remove" => tool_road_remove(&args).map_err(map_err),
+        "terrane_object_add" => tool_object_add(&args).map_err(map_err),
+        "terrane_object_list" => tool_object_list(&args).map_err(map_err),
+        "terrane_object_move" => tool_object_move(&args).map_err(map_err),
+        "terrane_object_remove" => tool_object_remove(&args).map_err(map_err),
         other => Err(RpcError::new(-32602, format!("unknown tool '{other}'"))),
     }
 }

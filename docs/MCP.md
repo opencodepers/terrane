@@ -2,8 +2,8 @@
 
 Terrane includes a Model Context Protocol server so AI clients and editors can
 drive terrain generation, erosion, node graphs, brush edits, masks, splats,
-textures, the albedo layer stack, colour-map baking, export and rendering
-without the CLI. There are 26 tools.
+textures, the albedo layer stack, colour-map baking, river and road carving,
+mesh objects, export and rendering without the CLI. There are 36 tools.
 
 Start it with either binary:
 
@@ -17,13 +17,12 @@ Both speak **newline-delimited JSON-RPC 2.0 over stdio**: one JSON object per
 line on stdin, one JSON object per line on stdout. Nothing else is written to
 stdout. The protocol version reported by `initialize` is `2024-11-05`.
 
-- `initialize` returns server info (`terrane-mcp`, version `0.4.0`), protocol
+- `initialize` returns server info (`terrane-mcp`, version `0.5.0`), protocol
   version and capabilities (`tools` only).
 - `notifications/initialized` is accepted silently (no response for a
   notification without an `id`).
 - `ping` returns an empty result object.
-- `tools/list` returns twenty-six tools, each with a JSON input schema and
-  `additionalProperties: false`.
+- `tools/list` returns thirty-six tools, each with a JSON input schema.
 - `tools/call` takes `{"name": "...", "arguments": {...}}` and returns
   `content`: a `text` block with pretty JSON, plus for `terrane_render` an
   `image` block with base64 PNG. Tool failures return `isError: true` with a
@@ -90,11 +89,13 @@ Run thermal erosion (talus relaxation) with optional hardness.
 ### terrane_info
 
 Report dimensions, metadata, height statistics, available maps, the format
-version, masks, splat map, stored textures and albedo layers. Arguments:
-`input` (string, required). The result includes `format_version`, `textures`
-(`name`, `kind`, `width`, `height`), `albedo` (`layers`, `layer_count`,
-`roughness`, `normal`), and `graph` (`nodes`, `connections`, `output`) or
-`null` when no graph is embedded.
+version, masks, splat map, stored textures, albedo layers, rivers, roads and
+mesh objects. Arguments: `input` (string, required). The result includes
+`format_version`, `textures` (`name`, `kind`, `width`, `height`), `albedo`
+(`layers`, `layer_count`, `roughness`, `normal`), `graph` (`nodes`,
+`connections`, `output`) or `null`, `rivers` with `river_count`, `roads` with
+`road_count`, and `objects` (kind, placement and mesh counts) with
+`object_count`.
 
 ### terrane_set_meta
 
@@ -120,7 +121,10 @@ Write 2D PNG maps.
 
 ### terrane_export
 
-Export PNG16, PNG8, RAW16, RAW32, OBJ or binary STL.
+Export PNG16, PNG8, RAW16, RAW32, OBJ or binary STL. OBJ and STL exports
+include stored mesh objects in the same file: the terrain comes first as
+`o terrain`, then one `o <name>` group per object in world coordinates. The
+result includes `objects` (number of stored objects included).
 
 | Argument | Type | Meaning |
 | --- | --- | --- |
@@ -133,7 +137,9 @@ Export PNG16, PNG8, RAW16, RAW32, OBJ or binary STL.
 
 ### terrane_render
 
-Render offscreen with wgpu and save a PNG. Works headless on llvmpipe.
+Render offscreen with wgpu and save a PNG, including stored mesh objects with
+depth-correct compositing against the terrain. Works headless on llvmpipe. The
+result includes `objects` (number of stored objects drawn).
 
 | Argument | Type | Meaning |
 | --- | --- | --- |
@@ -170,7 +176,7 @@ tool error. No source gives a tool error asking for `graph`, `graph_path` or
 
 ### terrane_graph_run
 
-Evaluate a node graph and save a `.terrane` v4 project with the graph embedded.
+Evaluate a node graph and save a `.terrane` v5 project with the graph embedded.
 Takes `graph`, `graph_path` or `input` as above, plus:
 
 | Argument | Type | Meaning |
@@ -204,7 +210,7 @@ and `elapsed_ms`.
 ### terrane_mask_generate
 
 Generate a mask layer from the project terrain, noise or a stored painted mask
-and save it in the project (format v4; older v1, v2 and v3 files are upgraded).
+and save it in the project (format v5; older v1 to v4 files are upgraded).
 
 | Argument | Type | Meaning |
 | --- | --- | --- |
@@ -290,7 +296,7 @@ The result lists `files` (`<prefix>-<material>.png` for each plane and
 ### terrane_texture_import
 
 Import a PNG texture into the project as RGBA8 pixels. The PNG is decoded once
-and stored in the `.terrane` v4 payload, so no external file is needed later.
+and stored in the `.terrane` v5 payload, so no external file is needed later.
 
 | Argument | Type | Meaning |
 | --- | --- | --- |
@@ -395,6 +401,133 @@ resolution. The same project always produces byte-identical PNGs.
 The result has `project`, `width`, `height`, `albedo`, `roughness`, `normal`
 and `layers`. The project file is not modified.
 
+### terrane_river_carve
+
+Carve a river channel into the project heightfield and store the river spec in
+`.terrane` v5. Rivers only cut: a flat-bottomed bed starts at the terrain height
+at the first point, drops downstream by `bed_slope` per metre, gets
+flow-aligned bed detail and blends out through smooth banks. Deterministic and
+repeatable. `input` and `output` follow the edit-tool convention (`output`
+defaults to `input`).
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `input` | string, required | Input `.terrane` project |
+| `output` | string | Output path (default: in place) |
+| `name` | string, required | Unique river name; replaces an existing river with the same name |
+| `points` | array of `[x, y]` or string `"x,y;x,y"` | Polyline in normalized tile coordinates `0..=1` |
+| `width` | number, required | Channel width in metres at the bank top |
+| `depth` | number, required | Carve depth in metres below the bed start line |
+| `bed_slope` | number | Downstream grade in metres per metre (default 0.01) |
+| `meander` | number | Meander lateral amplitude in metres (default 0, off) |
+| `meander_frequency` | number | Meander cycles per 1000 m (default 2) |
+| `meander_seed` | integer | Meander noise seed (default 1) |
+| `bank_falloff` | number | Bank blend width outside the channel in metres (default 25) |
+| `flow_detail` | number | Flow-aligned bed ripple strength `0..=1` (default 0.5) |
+| `mask` | string | Optional mask layer name for the carved corridor (stored in project masks, replaces same name) |
+| `enabled` | boolean | Store the river disabled without carving when `false` (default `true`) |
+
+The result has `output`, `width`, `height`, `river`, `report` (`name`,
+`carved_cells`, `max_cut_m`, `mean_cut_m`), `mask`, `river_count`,
+`mask_count` and `rivers`.
+
+### terrane_river_list
+
+List rivers and mask names. Arguments: `input` (required). The result has
+`input`, `rivers` (full specs), `count` and `masks`.
+
+### terrane_river_remove
+
+Remove a stored river spec by name without changing the heightfield. Arguments:
+`input` (required), `name` (required), `output` (optional, default in place).
+The result has `removed` and `river_count`.
+
+### terrane_road_carve
+
+Carve a road along a polyline into the project heightfield and store the road
+spec in `.terrane` v5. Smooths the centreline profile along the path, lays a
+crowned road surface across `width`, blends shoulders and applies cut/fill side
+slopes limited by `max_cut_slope` and `max_fill_slope`. Deterministic and
+repeatable. `output` defaults to `input`.
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `input` | string, required | Input `.terrane` project |
+| `output` | string | Output path (default: in place) |
+| `name` | string, required | Unique road name; replaces an existing road with the same name |
+| `points` | array of `[x, y]` or string `"x,y;x,y"` | Polyline in normalized tile coordinates `0..=1` |
+| `width` | number, required | Road surface width in metres |
+| `shoulder` | number | Shoulder blend width in metres (default 6) |
+| `mode` | `cut`, `fill`, `both` | Cut and fill mode (default `both`) |
+| `max_cut_slope` | number | Maximum cut slope, rise over run (default 1) |
+| `max_fill_slope` | number | Maximum fill slope, rise over run (default 1) |
+| `crown` | number | Crown height at the road centre in metres (default 0.08) |
+| `smoothing` | number | Centreline profile smoothing distance in metres (default 30; 0 disables) |
+| `mask` | string | Optional mask layer name for the road corridor (stored in project masks, replaces same name) |
+| `enabled` | boolean | Store the road disabled without carving when `false` (default `true`) |
+
+The result has `output`, `width`, `height`, `road`, `mode`, `report` (`name`,
+`changed_cells`, `cut_cells`, `fill_cells`, `max_cut_m`, `max_fill_m`), `mask`,
+`road_count`, `mask_count` and `roads`.
+
+### terrane_road_list
+
+List roads and mask names. Arguments: `input` (required). The result has
+`input`, `roads` (full specs), `count` and `masks`.
+
+### terrane_road_remove
+
+Remove a stored road spec by name without changing the heightfield. Arguments:
+`input` (required), `name` (required), `output` (optional, default in place).
+The result has `removed` and `road_count`.
+
+### terrane_object_add
+
+Place a mesh object on the terrain and store it in the `.terrane` v5 project.
+Position is normalized `0..=1` tile coordinates; the base snaps to the terrain
+height at that position unless `snap_to_terrain` is `false`. Objects are drawn
+by `terrane_render` and included in OBJ/STL exports. `output` defaults to
+`input`.
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `input` | string, required | Input `.terrane` project |
+| `output` | string | Output path (default: in place) |
+| `name` | string, required | Unique object name (must not contain `:`) |
+| `kind` | `box`, `cylinder`, `cone`, `obj` | Object shape |
+| `position` | `[x, y]` or string `"x,y"` | Normalized placement on the terrain |
+| `width`, `depth` | number | Box dimensions in metres (default 10 each) |
+| `height` | number | Box/cylinder/cone height in metres (default 10 box, 12 cylinder/cone) |
+| `radius` | number | Cylinder/cone radius in metres (default 5) |
+| `segments` | integer | Cylinder/cone radial segments 3..256 (default 16) |
+| `obj_path` | string | Wavefront OBJ file for kind `obj` (vertices and triangles are embedded) |
+| `rotation` | number | Yaw around Y in degrees (default 0) |
+| `scale` | number | Uniform scale (default 1) |
+| `offset` | number | Extra vertical offset in metres after snapping (default 0) |
+| `snap_to_terrain` | boolean | Snap base to terrain height (default `true`) |
+
+The result has `output`, `width`, `height`, `object` (summary with `name`,
+`kind`, `position`, `rotation_deg`, `scale`, `snap_to_terrain`, `offset_m`,
+`vertices`, `triangles`) and `object_count`.
+
+### terrane_object_list
+
+List stored mesh objects with kind, placement, vertex and triangle counts.
+Arguments: `input` (required). The result has `input`, `objects` and `count`.
+
+### terrane_object_move
+
+Update the placement of a stored object; only the given fields change.
+Arguments: `input` (required), `name` (required), optional `output`, and at
+least one of `position`, `rotation`, `scale`, `offset` or `snap_to_terrain`.
+The result has `object` (updated summary) and `object_count`.
+
+### terrane_object_remove
+
+Remove a stored object by name. Arguments: `input` (required), `name`
+(required), `output` (optional, default in place). The result has `removed`
+and `object_count`.
+
 ## Example session
 
 ```bash
@@ -418,11 +551,12 @@ before doing work. Examples of error text returned with `isError: true`:
 - `file format error: CRC32 checksum mismatch ...`
 - `map 'flow' is not available: run hydraulic erosion first ...`
 
-The protocol test suite (`crates/terrane-mcp/tests/protocol.rs`, 36 tests)
-covers initialization, ping, tool listing and schemas for all 26 tools, every
+The protocol test suite (`crates/terrane-mcp/tests/protocol.rs`, 39 tests)
+covers initialization, ping, tool listing and schemas for all 36 tools, every
 tool's happy path, graph validation and execution, brush edits, mask, splat,
-texture and albedo tools, deterministic colour-map bake, v2/v3 to v4 project
-upgrades, bad arguments, unknown tools and methods, parse errors and
-notifications. Limits: the MCP server does not expose the interactive editor,
-road or river carving, or EXR/TIFF textures; material channels reach rendered
+texture and albedo tools, river and road carving with masks, mesh object add,
+list, move, remove, OBJ import and scene export, deterministic colour-map
+bake, v2/v3 to v5 project upgrades, bad arguments, unknown tools and methods,
+parse errors and notifications. Limits: the MCP server does not expose the
+interactive editor or EXR/TIFF textures; material channels reach rendered
 images through the bake and the renderer, and renders on this VM use llvmpipe.

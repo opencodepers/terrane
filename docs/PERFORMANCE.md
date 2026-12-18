@@ -313,6 +313,48 @@ showcase snapshots (`editor-texture.png`, `editor-textured.png`), not timed as
 a separate editor table. The material render includes baking (947 ms) and PNG
 write inside its 1,390 ms wall time.
 
+## River and road carving, mesh objects and object renders (v0.5.0)
+
+VM: **Freebuff cloud VM `tl9amwnysw` - 2 vCPU AMD Ryzen 7 3800X, 3.8 GiB RAM,
+Linux x86_64, no GPU**. Command: `scripts/bench-carve.sh`, release build of
+`terrane 0.5.0` and `terrane-app 0.5.0`, single runs on 2026-12-18. Base: fBm
+1024x1024 (seed 7, frequency 2.6, 8 octaves, world 4096 m, height scale 1150 m)
+generated in 121 ms (4,194,496-byte file). Each CLI row includes loading the
+project and saving it again unless noted, so later rows include the stored
+masks, rivers, roads and four objects (the final project file is
+16,779,312 bytes). Render ran on `llvmpipe (LLVM 20.1.2, 256 bits)`, Vulkan
+backend (Mesa lavapipe).
+
+### Carving
+
+| Task (1024x1024) | Wall time | Details |
+| --- | --- | --- |
+| `river carve` main (width 90 m, depth 30 m, meander 20 m, mask `river`) | 685 ms | 13,515 cells carved, max cut 116.67 m, mean cut 37.18 m; file 8,389,081 B |
+| `river carve` tributary (width 45 m, depth 18 m, meander 8 m, mask `river`) | 351 ms | 8,903 cells carved, max cut 100.54 m, mean cut 36.96 m; file 8,389,299 B |
+| `road carve` pass (width 28 m, shoulder 8 m, mode both, mask `road`) | 2,786 ms | 18,679 cells changed (9,246 cut, 9,433 fill), max cut 20.39 m, max fill 19.49 m; file 12,583,844 B |
+| `road carve` causeway (width 24 m, mode fill, mask `road-fill`) | 1,345 ms | 7,806 cells filled, 0 cut, max fill 90.62 m; file 16,778,358 B |
+
+### Mesh objects and scene export
+
+| Task | Wall time | Details |
+| --- | --- | --- |
+| `object add` box / cylinder / cone / imported OBJ | 60 / 60 / 57 / 86 ms | each loads and saves the 16.8 MB project with embedded OBJ |
+| `object list` | 32 ms | four objects |
+| `object move` watchtower (position, rotation) | 59 ms | load, update, save |
+| `export --format obj --max-vertices 512` with 4 objects | 209 ms | stride 3, 16,455,480 B, JSON `elapsed_ms` 176.53; OBJ has `o terrain` plus 4 object groups |
+| `export --format stl --max-vertices 512` with 4 objects | 57 ms | 11,633,884 B, JSON `elapsed_ms` 12.65; 36 object triangles added |
+| `info` load project v5 with 3 masks and 4 objects | 42 ms | 16,779,312 B project |
+
+### Object render (llvmpipe)
+
+| Task | Time | Adapter |
+| --- | --- | --- |
+| `render --mode colour` 1280x800 with 4 mesh objects (box, cylinder, cone, OBJ) | 1,923 ms wall (JSON `elapsed_ms` 1,877.88) | `llvmpipe (LLVM 20.1.2, 256 bits)`, Vulkan |
+
+This is one CPU software-rasteriser run. No hardware GPU timing was measured,
+and the 2048x2048 and larger grid cases were not benchmarked for carving,
+object export or object rendering.
+
 ## What is not measured
 
 - Any hardware GPU (NVIDIA, AMD, Intel, Apple) render or editor time.
@@ -332,5 +374,11 @@ write inside its 1,390 ms wall time.
   the VM (the windowed smoke test runs only in CI under Xvfb).
 - Windows and macOS windowed editor runs; the editor is source-only in the
   archives and its windowed path was verified by the Xvfb smoke test only.
-- Not built in 0.4.0 and therefore not measured: road/river carving, mesh
-  objects, prompt tools and EXR/TIFF exports.
+- Carving, mesh-object export and object rendering at 2048x2048 or larger;
+  those tables measure a 1024x1024 base and a 1280x800 render only.
+- Object rendering on a hardware GPU, and the live editor viewport with mesh
+  objects (the editor shows footprints in its Objects view; object renders use
+  `terrane render` and the offscreen snapshots).
+- Not built in 0.5.0 and therefore not measured: constructive solid geometry
+  (subtract/union) for mesh objects, erosion masks for roads and rivers,
+  prompt tools and EXR/TIFF exports.

@@ -5,6 +5,104 @@ All notable changes to Terrane are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 Terrane uses [Semantic Versioning](https://semver.org/).
 
+## [0.5.0] - 2026-12-18
+
+Fifth release: **Mesh, road and river carving**.
+
+### Added
+
+- **River carving** (`terrane-core::carve`): river specs with a polyline of
+  normalized `0..=1` points, width, depth, bed slope, meander amplitude,
+  meander frequency and seed, bank falloff and flow-aligned bed detail.
+  Channels are carved smoothly from the terrain height at the first point,
+  with deterministic flow-aligned ripples on the bed and smoothstep banks.
+  Rivers only cut, multiple rivers carve in order, disabled rivers stay
+  stored and are skipped, and an optional combined carved-river mask layer is
+  returned (`1` in the channel, fading over the banks).
+- **Road carving** (`terrane-core::carve`): road specs with a polyline,
+  width, shoulder, cut/fill/both mode, max cut and fill slopes, crown and
+  profile smoothing. A smoothed centreline profile lays a crowned road
+  surface across the width, blends shoulders, and applies slope-limited cut
+  and fill side slopes. `cut` never raises and `fill` never lowers; an
+  optional combined road mask is returned.
+- **Mesh objects** (`terrane-core::objects`): boxes, cylinders, cones and
+  imported Wavefront OBJ meshes (vertices and triangles embedded in the
+  project) placed with normalized position, yaw rotation, uniform scale,
+  snap-to-terrain and vertical offset. Helpers list, validate, move and remove
+  objects, build world-space meshes in export and renderer coordinates, parse
+  OBJ files (`v`/`f` with UV/normal tokens, negative indices and polygon
+  fans), and compute a footprint mask for the editor.
+- **`.terrane` format v5**: optional `rivers`, `roads` and `objects` arrays in
+  the JSON header with the v4 payload unchanged. Version 1, 2, 3 and 4 files
+  still open and rewrite as v5; headers older than v5 with the new arrays are
+  rejected and all new fields are validated.
+- **Scene mesh export**: `export_obj_scene` and `export_stl_scene` write the
+  terrain plus every stored mesh object in world coordinates (OBJ `o terrain`
+  followed by one `o <name>` group per object with face normals; STL appends
+  object triangles to the same binary mesh). `export_obj` and `export_stl`
+  stay terrain-only wrappers.
+- **Offscreen renderer**: mesh objects are composited with correct depth
+  against the ray-marched terrain. The terrain shader writes perspective
+  fragment depth into a depth attachment; objects draw in the same pass with
+  flat face normals, sun and ambient shading, haze, ACES tone mapping and
+  gamma. `RenderOptions.objects`, `RenderObject` and `objects_from_meshes`
+  expose this to callers.
+- **CLI**: three new top-level commands (22 total): `river carve|list|remove`,
+  `road carve|list|remove` and `object add|list|move|remove`. `info` reports
+  rivers, roads and objects; `export` includes stored objects in OBJ/STL by
+  default with `--no-objects` to omit them; `render` passes stored objects to
+  the renderer; `batch` accepts the new subcommand jobs; `presets` adds river,
+  road and object presets.
+- **MCP**: 10 new tools (36 total): `terrane_river_carve`, `terrane_river_list`,
+  `terrane_river_remove`, `terrane_road_carve`, `terrane_road_list`,
+  `terrane_road_remove`, `terrane_object_add`, `terrane_object_list`,
+  `terrane_object_move` and `terrane_object_remove`, with full JSON schemas.
+  `terrane_info` reports v5 summaries, and `terrane_export`/`terrane_render`
+  include stored objects.
+- **Editor**: River and Road path tools with carve parameter rows and Finish,
+  Undo point and Cancel actions; an Objects panel for adding box, cylinder and
+  cone primitives, importing OBJ by path, selecting, placing, moving,
+  rotating, scaling, offsetting, snapping and removing objects; River, Road
+  and Objects viewport views; undo/redo snapshots include rivers, roads and
+  objects; snapshot flags `--view river|road|objects`, `--tool
+  river|road|object` and `--objects-panel`.
+- **Renders and benchmarks**: new showcase renders `river-carved.png`,
+  `road-over-hill.png`, `objects-terrain.png`, `mask-river.png`,
+  `mask-road.png`, `editor-river.png`, `editor-road.png` and
+  `editor-objects.png` (36 images total); new `scripts/bench-carve.sh` wired
+  into `scripts/bench-all.sh`; VM numbers recorded in `docs/PERFORMANCE.md`.
+- **Docs**: README, ROADMAP, SPEC, DECISIONS, CLI, MCP, PERFORMANCE, BRAND and
+  CONTRIBUTING updated for 0.5.0.
+
+### Changed
+
+- Project files are written as v5; v1 to v4 files open unchanged and rewrite
+  as v5 on the next save.
+- `terrane info` and `terrane render --json` report the new counts, and CLI/MCP
+  descriptions and help text refer to v5.
+- Tests: 268 total (145 core, 45 CLI, 39 MCP, 17 render, 22 app), including
+  new core carve and object suites and new CLI, MCP, render and editor tests.
+
+### Limits
+
+- The macOS arm64 and Windows x86_64 binaries are built by CI but not run on
+  the build VM. Binaries are not code-signed or notarised.
+- No hardware GPU timings were measured; all render and editor numbers come
+  from Mesa lavapipe (llvmpipe) on the Freebuff cloud VM (2 vCPU Ryzen 7
+  3800X, 3.8 GiB RAM).
+- The editor is verified by the Xvfb windowed smoke test in CI and offscreen
+  snapshots on llvmpipe; it has not been tried by hand on a desktop or on a
+  physical GPU. The editor stays source-only and is not in the archives.
+- Mesh objects are primitives and imported OBJ only: no CSG subtract/union,
+  no STL import, no per-object materials, and the editor's live 3D viewport
+  does not draw object geometry (its Objects view shows footprints; use
+  `terrane render` for object renders). Wireframe renders do not draw objects.
+- River and road carving are one-pass heightfield edits; `remove` deletes the
+  stored spec without restoring terrain, and erosion masks that protect
+  carved roads and rivers do not exist yet.
+- Prompt-to-heightmap tools, EXR/TIFF exports and a normal-map generator are
+  not built yet (v0.6.0 "Prompt to heightmap" is next).
+
 ## [0.4.0] - 2026-12-18
 
 Fourth release: **Texture and colour splatting**.

@@ -19,6 +19,7 @@ pub use live::LiveTerrain;
 
 const TERRAIN_SHADER: &str = include_str!("terrain.wgsl");
 const WIRE_SHADER: &str = include_str!("wire.wgsl");
+const OBJECT_SHADER: &str = include_str!("object.wgsl");
 
 /// Backend selection for the renderer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -158,6 +159,49 @@ impl MaterialMaps {
     }
 }
 
+/// One placed mesh object prepared for the offline renderer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RenderObject {
+    /// Object name (for diagnostics).
+    pub name: String,
+    /// Vertices in centred render coordinates: terrain spans `-world/2..world/2`
+    /// in X and Z, +Y up, metres.
+    pub vertices: Vec<[f32; 3]>,
+    /// Triangle vertex indices into `vertices`.
+    pub triangles: Vec<[u32; 3]>,
+    /// Base surface colour in sRGB (`0..=1`).
+    pub color: [f32; 3],
+}
+
+/// Convert project mesh objects to renderer objects with deterministic
+/// material colours. The meshes come from `terrane_core::render_meshes`.
+pub fn objects_from_meshes(
+    hf: &Heightfield,
+    objects: &[terrane_core::MeshObject],
+) -> CoreResult<Vec<RenderObject>> {
+    const PALETTE: [[f32; 3]; 8] = [
+        [0.78, 0.66, 0.50],
+        [0.56, 0.38, 0.24],
+        [0.45, 0.50, 0.55],
+        [0.72, 0.38, 0.24],
+        [0.80, 0.78, 0.70],
+        [0.25, 0.42, 0.30],
+        [0.76, 0.62, 0.32],
+        [0.55, 0.55, 0.52],
+    ];
+    let meshes = terrane_core::render_meshes(hf, objects)?;
+    Ok(meshes
+        .into_iter()
+        .enumerate()
+        .map(|(i, m)| RenderObject {
+            name: m.name,
+            vertices: m.vertices,
+            triangles: m.triangles,
+            color: PALETTE[i % PALETTE.len()],
+        })
+        .collect())
+}
+
 /// All camera, lighting and render settings.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RenderOptions {
@@ -200,6 +244,9 @@ pub struct RenderOptions {
     /// Optional baked material channels (albedo, roughness, normal) blended
     /// into the surface shading. `None` keeps the built-in palette materials.
     pub material: Option<MaterialMaps>,
+    /// Mesh objects rendered in Colour and Shaded modes with depth testing
+    /// against the terrain. Ignored in wireframe mode.
+    pub objects: Vec<RenderObject>,
 }
 
 impl Default for RenderOptions {
@@ -224,6 +271,7 @@ impl Default for RenderOptions {
             haze: 0.35,
             backend: RenderBackend::Auto,
             material: None,
+            objects: Vec::new(),
         }
     }
 }
@@ -304,6 +352,39 @@ impl RenderOptions {
         }
         if let Some(m) = &self.material {
             m.validate().map_err(|e| invalid(e.to_string()))?;
+        }
+        for (oi, o) in self.objects.iter().enumerate() {
+            let label = if o.name.is_empty() {
+                format!("object {oi}")
+            } else {
+                format!("object '{}'", o.name)
+            };
+            if o.vertices.is_empty() || o.triangles.is_empty() {
+                return Err(invalid(format!(
+                    "{label} needs at least one vertex and one triangle"
+                )));
+            }
+            if let Some((vi, _)) = o
+                .vertices
+                .iter()
+                .enumerate()
+                .find(|(_, v)| v.iter().any(|c| !c.is_finite()))
+            {
+                return Err(invalid(format!(
+                    "{label} vertex {vi} has a non-finite coordinate"
+                )));
+            }
+            if o.color.iter().any(|c| !c.is_finite()) {
+                return Err(invalid(format!("{label} colour is not finite")));
+            }
+            for (ti, t) in o.triangles.iter().enumerate() {
+                if let Some(&idx) = t.iter().find(|&&i| i as usize >= o.vertices.len()) {
+                    return Err(invalid(format!(
+                        "{label} triangle {ti} references vertex {idx}, but there are {} vertices",
+                        o.vertices.len()
+                    )));
+                }
+            }
         }
         Ok(())
     }
@@ -649,8 +730,8 @@ pub fn render_heightfield(hf: &Heightfield, opts: &RenderOptions) -> Result<Rend
                 .as_ref()
                 .map(|m| m.flags() as f32)
                 .unwrap_or(0.0),
-            0.0,
-            0.0,
+            world * 0.01,
+            world * 30.0,
         ],
     };
 
@@ -871,10 +952,185 @@ pub fn render_heightfield(hf: &Heightfield, opts: &RenderOptions) -> Result<Rend
             cull_mode: None,
             ..Default::default()
         },
-        depth_stencil: None,
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth32Float,
+            depth_write_enabled: true,
+            depth_compare: wgpu::CompareFunction::Always,
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
         multisample: wgpu::MultisampleState::default(),
         multiview: None,
     });
+
+    // Object pipeline and vertex buffer (flat-shaded triangles with per-vertex
+    // colour, sharing the terrain camera and depth buffer).
+    #[repr(C)]
+    #[derive(Clone, Copy, Pod, Zeroable)]
+    struct ObjVertex {
+        pos: [f32; 3],
+        normal: [f32; 3],
+        color: [f32; 3],
+    }
+    #[repr(C)]
+    #[derive(Clone, Copy, Pod, Zeroable)]
+    struct ObjectUniform {
+        view_proj: [[f32; 4]; 4],
+        eye: [f32; 4],
+        sun: [f32; 4],
+        misc: [f32; 4],
+    }
+    let objects_present = !opts.objects.is_empty();
+    let mut obj_state: Option<(Option<wgpu::BindGroup>, wgpu::BindGroupLayout)> = None;
+    let mut obj_pipeline_opt: Option<wgpu::RenderPipeline> = None;
+    let mut obj_vertex_buf_opt: Option<wgpu::Buffer> = None;
+    let mut obj_vertex_count = 0u32;
+    if objects_present {
+        let mut verts: Vec<ObjVertex> = Vec::new();
+        for o in &opts.objects {
+            for t in &o.triangles {
+                let a = o.vertices[t[0] as usize];
+                let b = o.vertices[t[1] as usize];
+                let c = o.vertices[t[2] as usize];
+                let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+                let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+                let nx = u[1] * v[2] - u[2] * v[1];
+                let ny = u[2] * v[0] - u[0] * v[2];
+                let nz = u[0] * v[1] - u[1] * v[0];
+                let len = (nx * nx + ny * ny + nz * nz).sqrt();
+                let n = if len > 1e-12 {
+                    [nx / len, ny / len, nz / len]
+                } else {
+                    [0.0, 1.0, 0.0]
+                };
+                for p in [a, b, c] {
+                    verts.push(ObjVertex {
+                        pos: p,
+                        normal: n,
+                        color: o.color,
+                    });
+                }
+            }
+        }
+        obj_vertex_count = verts.len() as u32;
+        obj_vertex_buf_opt = Some(
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("object vertices"),
+                contents: bytemuck::cast_slice(&verts),
+                usage: wgpu::BufferUsages::VERTEX,
+            }),
+        );
+        let proj = Mat4::perspective_rh(
+            opts.fov_deg.to_radians(),
+            aspect,
+            world * 0.01,
+            world * 30.0,
+        );
+        let view = Mat4::look_at_rh(eye, target, Vec3::Y);
+        let obj_uniform = ObjectUniform {
+            view_proj: (proj * view).to_cols_array_2d(),
+            eye: [eye.x, eye.y, eye.z, world],
+            sun: [sun_dir.x, sun_dir.y, sun_dir.z, opts.exposure],
+            misc: [opts.haze, 0.0, 0.0, 0.0],
+        };
+        let obj_uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("object uniform"),
+            contents: bytemuck::bytes_of(&obj_uniform),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let obj_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("object shader"),
+            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(OBJECT_SHADER)),
+        });
+        let obj_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("object bind group layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let obj_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("object pipeline layout"),
+            bind_group_layouts: &[&obj_bgl],
+            push_constant_ranges: &[],
+        });
+        let obj_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("object pipeline"),
+            layout: Some(&obj_layout),
+            vertex: wgpu::VertexState {
+                module: &obj_shader,
+                entry_point: "vs_main",
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<ObjVertex>() as wgpu::BufferAddress,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &[
+                        wgpu::VertexAttribute {
+                            format: wgpu::VertexFormat::Float32x3,
+                            offset: 0,
+                            shader_location: 0,
+                        },
+                        wgpu::VertexAttribute {
+                            format: wgpu::VertexFormat::Float32x3,
+                            offset: 12,
+                            shader_location: 1,
+                        },
+                        wgpu::VertexAttribute {
+                            format: wgpu::VertexFormat::Float32x3,
+                            offset: 24,
+                            shader_location: 2,
+                        },
+                    ],
+                }],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &obj_shader,
+                entry_point: "fs_main",
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: true,
+                depth_compare: wgpu::CompareFunction::Less,
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+        });
+        let obj_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("object bind group"),
+            layout: &obj_bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: obj_uniform_buf.as_entire_binding(),
+            }],
+        });
+        // Store the bind group in a thread-local-free way: keep it alongside
+        // the pipeline in an option tuple below.
+        obj_pipeline_opt = Some(obj_pipeline);
+        // Bind group lifetime must outlive the pass; leak-free storage via
+        // a Vec kept in this scope.
+        let obj_bind_group = Some(obj_bind_group);
+        // Keep variables alive by shadowing into an options tuple used later.
+        obj_state = Some((obj_bind_group, obj_bgl));
+    }
 
     let out_tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("render output"),
@@ -891,6 +1147,22 @@ pub fn render_heightfield(hf: &Heightfield, opts: &RenderOptions) -> Result<Rend
         view_formats: &[],
     });
     let out_view = out_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+    let depth_tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("terrain depth"),
+        size: wgpu::Extent3d {
+            width: image_width,
+            height: image_height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Depth32Float,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let depth_view = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
         label: Some("terrain encoder"),
@@ -911,13 +1183,30 @@ pub fn render_heightfield(hf: &Heightfield, opts: &RenderOptions) -> Result<Rend
                     store: wgpu::StoreOp::Store,
                 },
             })],
-            depth_stencil_attachment: None,
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &depth_view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
             occlusion_query_set: None,
             timestamp_writes: None,
         });
         pass.set_pipeline(&pipeline);
         pass.set_bind_group(0, &bind_group, &[]);
         pass.draw(0..3, 0..1);
+        if let (Some(obj_pipe), Some((Some(obj_bg), _)), Some(vb)) = (
+            obj_pipeline_opt.as_ref(),
+            obj_state.as_ref(),
+            obj_vertex_buf_opt.as_ref(),
+        ) {
+            pass.set_pipeline(obj_pipe);
+            pass.set_bind_group(0, obj_bg, &[]);
+            pass.set_vertex_buffer(0, vb.slice(..));
+            pass.draw(0..obj_vertex_count, 0..1);
+        }
     }
 
     let rgba = copy_texture_out(

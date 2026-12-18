@@ -1,9 +1,11 @@
 use tempfile::tempdir;
 use terrane_core::generator::{FbmParams, Generator};
-use terrane_core::{erode_hydraulic, generate, ErosionParams, Heightfield, Meta};
+use terrane_core::{
+    erode_hydraulic, generate, ErosionParams, Heightfield, MeshObject, MeshObjectKind, Meta,
+};
 use terrane_render::{
-    probe_adapter, render_heightfield, render_to_png, MaterialMaps, RenderBackend, RenderError,
-    RenderMode, RenderOptions,
+    objects_from_meshes, probe_adapter, render_heightfield, render_to_png, MaterialMaps,
+    RenderBackend, RenderError, RenderMode, RenderObject, RenderOptions,
 };
 
 fn meta() -> Meta {
@@ -373,4 +375,187 @@ fn material_channels_render_and_change_the_image() {
     opts.material = Some(material_maps(&hf, false, false, false));
     let neutral = render_heightfield(&hf, &opts).unwrap();
     assert_eq!(neutral.rgba, plain.rgba);
+}
+
+#[test]
+fn object_validation_rejects_malformed_render_objects() {
+    let tri = vec![[0u32, 1, 2]];
+    let verts = vec![[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+    let good = RenderObject {
+        name: "tri".into(),
+        vertices: verts.clone(),
+        triangles: tri.clone(),
+        color: [0.8, 0.5, 0.2],
+    };
+    let opts = RenderOptions {
+        objects: vec![good.clone()],
+        ..RenderOptions::default()
+    };
+    opts.validate().unwrap();
+
+    let bad_objects = vec![
+        RenderObject {
+            vertices: Vec::new(),
+            ..good.clone()
+        },
+        RenderObject {
+            triangles: Vec::new(),
+            ..good.clone()
+        },
+        RenderObject {
+            vertices: vec![[f32::NAN, 0.0, 0.0]],
+            triangles: vec![[0, 0, 0]],
+            ..good.clone()
+        },
+        RenderObject {
+            color: [f32::INFINITY, 0.5, 0.5],
+            ..good.clone()
+        },
+        RenderObject {
+            triangles: vec![[0, 1, 9]],
+            ..good.clone()
+        },
+    ];
+    for (i, obj) in bad_objects.into_iter().enumerate() {
+        let o = RenderOptions {
+            objects: vec![obj],
+            ..RenderOptions::default()
+        };
+        let err = o.validate().unwrap_err();
+        assert!(
+            matches!(err, terrane_core::TerraneError::Invalid(_)),
+            "case {i}: {err}"
+        );
+    }
+}
+
+#[test]
+fn objects_from_meshes_maps_project_objects_to_coloured_render_objects() {
+    let hf = terrain();
+    let objs = vec![
+        MeshObject::new(
+            "crate",
+            MeshObjectKind::Box {
+                width: 20.0,
+                depth: 20.0,
+                height: 12.0,
+            },
+            [0.5, 0.5],
+        ),
+        MeshObject::new(
+            "cone",
+            MeshObjectKind::Cone {
+                radius: 8.0,
+                height: 20.0,
+                segments: 8,
+            },
+            [0.25, 0.25],
+        ),
+    ];
+    let a = objects_from_meshes(&hf, &objs).unwrap();
+    let b = objects_from_meshes(&hf, &objs).unwrap();
+    assert_eq!(a, b);
+    assert_eq!(a.len(), 2);
+    assert_eq!(a[0].name, "crate");
+    assert_eq!(a[1].name, "cone");
+    assert_eq!(a[0].triangles.len(), 12);
+    assert_ne!(a[0].color, a[1].color);
+    let opts = RenderOptions {
+        objects: a,
+        ..RenderOptions::default()
+    };
+    opts.validate().unwrap();
+
+    // Empty scene gives an empty object list and empty input is fine.
+    assert!(objects_from_meshes(&hf, &[]).unwrap().is_empty());
+    let bad = vec![MeshObject::new(
+        "bad",
+        MeshObjectKind::Box {
+            width: -1.0,
+            depth: 1.0,
+            height: 1.0,
+        },
+        [0.5, 0.5],
+    )];
+    assert!(objects_from_meshes(&hf, &bad).is_err());
+}
+
+#[test]
+fn mesh_objects_render_visible_within_the_depth_tested_scene() {
+    if !gpu_available() {
+        return;
+    }
+    let hf = terrain();
+    let obj = MeshObject::new(
+        "block",
+        MeshObjectKind::Box {
+            width: 150.0,
+            depth: 150.0,
+            height: 220.0,
+        },
+        [0.5, 0.5],
+    );
+    let mut objs = objects_from_meshes(&hf, &[obj]).unwrap();
+    // A saturated red block makes the composited pixels easy to identify.
+    objs[0].color = [0.92, 0.08, 0.06];
+
+    let mut base_opts = RenderOptions {
+        width: 160,
+        height: 120,
+        mode: RenderMode::Colour,
+        zoom: 1.2,
+        ..RenderOptions::default()
+    };
+    let plain = render_heightfield(&hf, &base_opts).unwrap();
+    base_opts.objects = objs.clone();
+    let with_obj = render_heightfield(&hf, &base_opts).unwrap();
+    assert_eq!(with_obj.width, 160);
+    assert_eq!(with_obj.height, 120);
+    assert_eq!(plain.rgba.len(), with_obj.rgba.len());
+
+    let mut changed = 0usize;
+    let mut same = 0usize;
+    let red_count = |rgba: &[u8]| -> usize {
+        rgba.chunks_exact(4)
+            .filter(|p| p[0] > 110 && p[0] as u32 > p[1] as u32 * 2 + 30 && p[1] < 110)
+            .count()
+    };
+    for (a, b) in plain
+        .rgba
+        .chunks_exact(4)
+        .zip(with_obj.rgba.chunks_exact(4))
+    {
+        if a[..3].iter().zip(&b[..3]).any(|(x, y)| x.abs_diff(*y) > 10) {
+            changed += 1;
+        } else {
+            same += 1;
+        }
+    }
+    assert!(
+        changed > 150,
+        "object should change visible pixels: {changed}"
+    );
+    assert!(
+        same > 1000,
+        "terrain outside the object should stay identical: {same}"
+    );
+    let red_plain = red_count(&plain.rgba);
+    let red_obj = red_count(&with_obj.rgba);
+    assert!(
+        red_obj > red_plain + 80,
+        "object colour should cover pixels: plain={red_plain} with={red_obj}"
+    );
+
+    // Shaded mode renders objects too and still succeeds.
+    let mut shaded = base_opts.clone();
+    shaded.mode = RenderMode::Shaded;
+    let shaded_img = render_heightfield(&hf, &shaded).unwrap();
+    assert_eq!(shaded_img.rgba.len(), plain.rgba.len());
+    assert_ne!(shaded_img.rgba, with_obj.rgba);
+
+    // Wireframe ignores objects and still renders.
+    let mut wire = small_opts(RenderMode::Wireframe);
+    wire.objects = objs;
+    let wire_img = render_heightfield(&hf, &wire).unwrap();
+    assert_eq!(wire_img.rgba.len(), 96 * 64 * 4);
 }

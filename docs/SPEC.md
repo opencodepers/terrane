@@ -1,6 +1,6 @@
-# Terrane specification (v0.4.0)
+# Terrane specification (v0.5.0)
 
-This document describes what Terrane 0.4.0 stores, computes and guarantees. It
+This document describes what Terrane 0.5.0 stores, computes and guarantees. It
 matches the code in `crates/terrane-core`, `crates/terrane-render`,
 `crates/terrane-cli`, `crates/terrane-mcp` and `crates/terrane-app`.
 
@@ -28,14 +28,14 @@ y / (height - 1) * world_size_m)`.
 Erosion maps (`Maps`) are optional per-cell `f32` arrays with the same shape:
 `erosion`, `deposition`, `flow` and `wetness`, each in `[0, 1]`.
 
-## 2. `.terrane` file format, versions 1, 2, 3 and 4
+## 2. `.terrane` file format, versions 1 to 5
 
 All integers are little-endian. Layout:
 
 | Offset | Size | Content |
 | --- | --- | --- |
 | 0 | 8 | Magic `TERRANE\0` |
-| 8 | 4 | `u32` format version (`1`, `2`, `3` or `4`) |
+| 8 | 4 | `u32` format version (`1` to `5`) |
 | 12 | 4 | `u32` header length in bytes |
 | 16 | N | UTF-8 JSON header |
 | 16+N | P | `f32` payload, channels in header order, then raw texture RGBA8 bytes in `textures` order |
@@ -48,13 +48,14 @@ and adds optional `masks` and `splat` metadata plus float32 payload channels
 named `mask:<name>` and `splat:<material>` (section 2.3). Version 4 (0.4.0)
 keeps the v3 float32 channels and appends raw RGBA8 bytes for each texture in
 `textures` order after them, with optional `textures` and `albedo` header
-fields (section 2.4). Readers accept versions 1, 2, 3 and 4; writers always
-write version 4. A version 1, 2 or 3 file opens unchanged and is rewritten as
-version 4 on the next save (textures and albedo are empty). Version 5 and newer
-are rejected with a clear "newer" error; version 0 and older are rejected as
-"older".
+fields (section 2.4). Version 5 (0.5.0) keeps the v4 payload and adds optional
+`rivers`, `roads` and `objects` arrays to the JSON header (sections 2.5 and
+2.6). Readers accept versions 1 to 5; writers always write version 5. A
+version 1, 2, 3 or 4 file opens unchanged and is rewritten as version 5 on the
+next save (new fields are empty). Version 6 and newer are rejected with a
+clear "newer" error; version 0 and older are rejected as "older".
 
-Header JSON for version 4 with a graph, masks, a splat map, one texture and an
+Header JSON for version 5 with a graph, masks, a splat map, one texture and an
 albedo layer:
 
 ```json
@@ -124,6 +125,31 @@ Example channel list for that header: `["height", "erosion", "deposition",
   pass (`format::load`, `load_project`, `parse_project`). Loading or saving a
   file whose embedded graph fails validation returns an "invalid node graph"
   error and writes nothing.
+- `rivers` is optional in version 5: ordered list of river specs. Names are
+  non-empty, must not contain `:` and are unique; `points` is a polyline of at
+  least two `[x, y]` pairs in `0..=1` tile coordinates. Fields: `width` > 0
+  and `depth` > 0 in metres, `bed_slope` >= 0 (default 0.01), `meander` >= 0
+  (default 0), `meander_frequency` > 0 (default 2 cycles per 1000 m),
+  `meander_seed` (default 1), `bank_falloff` >= 0 (default 25),
+  `flow_detail` in `0..=1` (default 0.5), `enabled` (default true).
+- `roads` is optional in version 5: ordered list of road specs with the same
+  name and point rules. Fields: `width` > 0, `shoulder` >= 0 (default 6),
+  `mode` in `cut`, `fill`, `both` (default `both`), `max_cut_slope` > 0 and
+  `max_fill_slope` > 0 (default 1, metres per metre), `crown` >= 0 (default
+  0.08 m), `smoothing` >= 0 (default 30 m, 0 disables), `enabled` (default
+  true).
+- `objects` is optional in version 5: ordered list of mesh objects with unique
+  names (non-empty, no `:`), `position` in `0..=1` tile coordinates, yaw
+  `rotation_deg` (default 0), `scale` > 0 (default 1), `snap_to_terrain`
+  (default true), `offset_m` (default 0) and `kind`, a tagged object:
+  `{"type": "box", "width", "depth", "height"}`,
+  `{"type": "cylinder", "radius", "height", "segments"}`,
+  `{"type": "cone", "radius", "height", "segments"}` (segments 3 to 256) or
+  `{"type": "obj", "vertices": [[x,y,z],...], "triangles": [[a,b,c],...]}`
+  with at most 200,000 vertices and 400,000 triangles. OBJ vertices and
+  triangles are embedded in the header.
+- Headers in version 4 or older containing `rivers`, `roads` or `objects` are
+  rejected. Payload channels and texture bytes are unchanged from v4.
 
 Error cases (all return `TerraneError::Format` with a plain message):
 
@@ -357,6 +383,65 @@ grid resolution. Each cell is independent, computed in parallel with rayon,
 so bakes are identical for any thread count. PNG export writes 8-bit RGB for
 albedo and normal and 8-bit grayscale for roughness.
 
+## 2.5 River and road carving
+
+Carving is in `terrane-core::carve`, deterministic and sequential per cell.
+Each enabled river is carved in list order, then each enabled road; disabled
+specs stay stored and produce a zero report. All distances are metres.
+
+- **River**: the path is resampled at about `max(0.175 * width, world/1024)`
+  metres, with lateral meander offset `fbm2` amplitude `meander` at
+  `meander_frequency` cycles per 1000 m. The bed elevation at arc length `s`
+  is `start_height - bed_slope * s - depth`, where `start_height` is the
+  bilinear terrain height at the first point. Flow-aligned fBm ripples add up
+  to `0.16 * depth * flow_detail` along the bed. Inside the half width the
+  channel lowers to the bed; over `bank_falloff` metres outside it a smoothstep
+  weight blends back to the existing terrain. Rivers only cut: a cell never
+  rises. `carve_rivers` returns per-river `carved_cells`, `max_cut_m` and
+  `mean_cut_m` plus an optional combined mask (`1` inside the channel, fading
+  across the banks) named by the caller. The mask is only returned when a name
+  is given; the CLI, MCP and editor store it as a mask layer.
+- **Road**: the path is resampled at about `max(0.25 * width, world/1024)`
+  metres. The centreline profile is the terrain height at each sample, then
+  smoothed by a triangular weighted moving average over `smoothing` metres
+  (`0` disables). Across the road (`d <= width/2`) the target is the profile
+  plus `crown * (1 - (2d/width)^2)`; over `shoulder` metres outside it the
+  target blends smoothly to the terrain. Outside the shoulder, cut fills by a
+  side slope of `max_cut_slope` or `max_fill_slope` metres per metre of run.
+  Modes are enforced exactly: `cut` never raises, `fill` never lowers, `both`
+  does both. `carve_roads` returns per-road `changed_cells`, `cut_cells`,
+  `fill_cells`, `max_cut_m`, `max_fill_m` and an optional combined road mask
+  (`1` on the road surface, fading over the shoulder).
+- The CLI, MCP and editor store each carved spec in `project.rivers` /
+  `project.roads` (replacing an entry with the same name), carve the supplied
+  spec once into the current heightfield, and store the mask layer when a mask
+  name is given.
+
+## 2.6 Mesh objects and scene export
+
+Mesh objects are local meshes with the base centre at the origin, +Y up and
+metres before scaling. Box: 24 vertices and 12 triangles. Cylinder: `segments`
+side quads plus a triangle fan for each cap. Cone: `segments` side triangles
+and a base fan. OBJ import (`parse_obj`, `load_obj_file`) reads `v` and `f`
+faces (tokens `v`, `v/vt`, `v//vn`, `v/vt/vn`, negative indices, polygons
+fanned into triangles), embeds vertices and triangles, and rejects malformed
+indices, non-finite coordinates and oversized meshes.
+
+World placement: scale locally by `scale`, rotate around Y by yaw
+`rotation_deg`, then translate. The base Y is the bilinear terrain height at
+`position` times `height_scale_m` when `snap_to_terrain` is true (else 0), plus
+`offset_m`. Export coordinates put the terrain north-west corner at the origin
+(x and z from 0 to `world_size_m`); renderer coordinates centre the terrain on
+the origin (x and z from `-world/2` to `world/2`).
+
+`export_obj_scene` writes `o terrain` first, then one `o <name>` group per
+object with world vertices, face normals and `f a//n` faces. `export_stl_scene`
+writes the terrain triangles then all object triangles in one binary STL.
+`export_obj` / `export_stl` remain terrain-only wrappers. `object_footprint_mask`
+returns a per-cell footprint overlay (`1` inside each object's bounding radius,
+fading to 0 at the radius) used by the editor Objects view. CLI `export`
+includes stored objects by default (`--no-objects` omits them).
+
 ## 3. Generators
 
 All generators take the grid dimensions, the seed and parameters; output is
@@ -500,8 +585,8 @@ strata layers to 1..=512. Output is deterministic for any thread count.
 | 8-bit PNG maps (`png8` or `maps`) | 8-bit PNG | Shaded, colour, albedo (baked colour map), flow, erosion, deposition, wetness; height as 8-bit in `maps` |
 | `raw16` | Little-endian `u16` per cell, no header, 65535 = 100% | `round(h * 65535)` |
 | `raw32` | Little-endian `f32` per cell, no header | Raw normalized heights |
-| `obj` | Wavefront OBJ text | `v` and `vn` per vertex, triangles as `f a//a b//b c//c`; world units in metres |
-| `stl` | Binary STL | 80-byte header, triangle count, facets with normals |
+| `obj` | Wavefront OBJ text | terrain as `o terrain`, then one `o <name>` group per stored mesh object; `v` and `vn` per vertex, triangles as `f a//a b//b c//c`; world units in metres |
+| `stl` | Binary STL | 80-byte header, triangle count, facets with normals; terrain triangles followed by all mesh-object triangles |
 
 Map files written by `terrane maps` are named `heightmap.png`, `shaded.png`,
 `colour.png`, `albedo.png`, `flow.png`, `erosion.png`, `deposition.png`,
@@ -519,7 +604,9 @@ vertex. `mesh_stride(width, height, max_vertices)` picks
 `ceil((max_side - 1) / (max_vertices - 1))`, minimum 1, where `max_side` is the
 larger grid dimension (`max_vertices` defaults to 512). `--stride N` sets it
 explicitly; invalid strides (0 or too large) are rejected. Vertex heights are
-`h * height_scale_m` metres; x and z span `world_size_m`.
+`h * height_scale_m` metres; x and z span `world_size_m`. Stored mesh objects
+are appended to OBJ and STL scene exports in world coordinates; `--no-objects`
+keeps the terrain-only export.
 
 ## 7. Offscreen renderer (`terrane-render`)
 
@@ -571,6 +658,16 @@ strength and power (`1 - 0.85 * rough` and specular power `mix(96, 8, rough)`),
 and a present normal map perturbs the shading normal (0.5 neutral leaves it
 unchanged). Without material data the shader output is unchanged.
 
+Mesh objects: `RenderOptions.objects` is a list of `RenderObject` (name,
+centred world vertices, triangles, base colour); `objects_from_meshes` builds
+the list from stored `MeshObject`s with a deterministic palette. The terrain
+shader writes perspective fragment depth for the ray-marched hit (`near =
+world * 0.01`, `far = world * 30`, sky = 1.0) into a `Depth32Float` attachment
+(compare always, write on). Objects draw in the same render pass with depth
+compare less, depth write on and cull off in `object.wgsl`, shaded with flat
+face normals from the same sun and sky/ground ambient, haze, ACES tone map and
+gamma. Wireframe mode does not draw objects.
+
 Backends: `auto` tries Vulkan, Metal and DX12 first, then OpenGL. The native
 backend was chosen because the headless GL path can panic without EGL; `gl` is
 kept as an explicit fallback. On this release's VM the renderer ran on Mesa
@@ -578,27 +675,32 @@ lavapipe (`llvmpipe (LLVM 20.1.2, 256 bits)`, Vulkan) with no display.
 
 ## 8. CLI, MCP and batches
 
-The CLI (`terrane`) has 19 top-level commands: `new`, `gen`, `erode`, `thermal`,
+The CLI (`terrane`) has 22 top-level commands: `new`, `gen`, `erode`, `thermal`,
 `info`, `maps`, `export`, `render`, `set-meta`, `graph` (with subcommands
 `validate` and `run`), `brush`, `mask` (with `generate`, `op`, `paint`,
 `export`, `list`), `splat` (with `assign`, `paint`, `export`, `list`),
 `texture` (with `import`, `list`), `albedo` (with `layer`, `list`, `roughness`,
-`normal`, `clear`), `bake`, `batch`, `mcp` and `presets`. See [CLI.md](CLI.md).
+`normal`, `clear`), `river` (with `carve`, `list`, `remove`), `road` (with
+`carve`, `list`, `remove`), `object` (with `add`, `list`, `move`, `remove`),
+`bake`, `batch`, `mcp` and `presets`. See [CLI.md](CLI.md).
 
 `terrane graph validate (--file graph.json | --in project.terrane)` prints a
 validation report; it exits 1 and lists every error when the graph is invalid.
 `terrane graph run` evaluates a graph from a JSON file or from a project's
-embedded graph and saves a `.terrane` v2 project with the graph embedded.
+embedded graph and saves a `.terrane` v5 project with the graph embedded.
 `terrane brush` applies one dab to a project and saves it, keeping any embedded
-graph, masks, splat, texture and albedo data. `terrane mask` and `terrane
-splat` edit project masks and splat weights; `terrane texture` imports PNG
-textures and lists them; `terrane albedo` edits the colour layer stack and the
-roughness/normal channels; `terrane bake` writes the colour map and optional
-roughness/normal PNGs. `gen --mask-png PATH`, `erode --mask NAME_OR_PNG` and
+graph, masks, splat, texture, albedo, river, road and object data. `terrane
+mask` and `terrane splat` edit project masks and splat weights; `terrane
+texture` imports PNG textures and lists them; `terrane albedo` edits the colour
+layer stack and the roughness/normal channels; `terrane river` / `terrane road`
+carve channels and roads and list or remove specs; `terrane object` adds (box,
+cylinder, cone, OBJ), lists, moves or removes mesh objects; `terrane bake`
+writes the colour map and optional roughness/normal PNGs. `gen --mask-png PATH`, `erode --mask NAME_OR_PNG` and
 `thermal --mask NAME_OR_PNG` apply mask inputs. `info --json` reports
-`format_version` (4), `masks`, `splat`, `textures` and `albedo` (`layers`,
-`roughness`, `normal`) summaries and a `graph` summary (`nodes`,
-`connections`, `output`, `evaluated_nodes`, `node_types`) when present.
+`format_version` (5), `masks`, `splat`, `textures`, `albedo` (`layers`,
+`roughness`, `normal`), `rivers`, `roads` and `objects` summaries and a `graph`
+summary (`nodes`, `connections`, `output`, `evaluated_nodes`, `node_types`)
+when present.
 
 `batch --file plan.json` runs `{"jobs": [{"cmd": "...", ...}]}` one job at a time
 in a single process. Argument names are the long flags with dashes replaced by
@@ -606,7 +708,7 @@ underscores (`--max-vertices` becomes `max_vertices`, `--out-dir` becomes
 `out_dir`). `batch` and `mcp` cannot be nested.
 
 The MCP server (`terrane mcp` or `terrane-mcp`) speaks newline-delimited
-JSON-RPC 2.0 over stdio with protocol version `2024-11-05`. It has 26 tools:
+JSON-RPC 2.0 over stdio with protocol version `2024-11-05`. It has 36 tools:
 `terrane_list_presets`, `terrane_generate`, `terrane_erode`, `terrane_thermal`,
 `terrane_info`, `terrane_set_meta`, `terrane_maps`, `terrane_export`,
 `terrane_render`, `terrane_graph_validate`, `terrane_graph_run`, `terrane_brush`,
@@ -614,7 +716,11 @@ JSON-RPC 2.0 over stdio with protocol version `2024-11-05`. It has 26 tools:
 `terrane_splat_assign`, `terrane_splat_paint`, `terrane_splat_export`,
 `terrane_texture_import`, `terrane_texture_list`, `terrane_albedo_layer`,
 `terrane_albedo_list`, `terrane_albedo_roughness`, `terrane_albedo_normal`,
-`terrane_albedo_clear` and `terrane_bake`. See [MCP.md](MCP.md).
+`terrane_albedo_clear`, `terrane_river_carve`, `terrane_river_list`,
+`terrane_river_remove`, `terrane_road_carve`, `terrane_road_list`,
+`terrane_road_remove`, `terrane_object_add`, `terrane_object_list`,
+`terrane_object_move`, `terrane_object_remove` and `terrane_bake`. See
+[MCP.md](MCP.md).
 
 ## 8.1 Editor application (`terrane-app`)
 
@@ -647,9 +753,22 @@ the workspace only; it adds no UI logic to the other crates.
   create noise/height masks, invert or blur a mask, and add mask generator or
   mask operation nodes. Mask and splat edits are stored in the project and
   included in undo snapshots.
-- **Project**: open/save `.terrane` v4 with graph, masks, splat, textures and
-  albedo embedded. Version 1, 2 and 3 files open with their data intact (no
-  textures/albedo) and rewrite as v4; v1 gets a minimal starter graph. Save
+- **River and Road tools**: `RIVER` and `ROAD` tools click points into the
+  viewport (Enter or Finish carves, Backspace removes the last point, Esc
+  cancels); parameter rows adjust width, depth, bed slope, meander, bank
+  falloff and flow detail (river) or width, shoulder, mode, max cut/fill slope,
+  crown and smoothing (road). Finishing carves with the same core calls as the
+  CLI, stores the spec and a `river`/`road` mask, and records one undo step.
+- **Objects panel**: lists stored objects, selects one, adds box, cylinder or
+  cone primitives, imports an OBJ file by path, removes, toggles snap, and
+  adjusts rotation, scale and offset. The Object tool (`--tool object`) moves
+  the selected object to the next viewport click. All edits are undoable.
+- **Views**: keys/buttons cycle Terrain, Mask, Splat, Texture, River, Road and
+  Objects views; River and Road views show carved corridors (stored mask or a
+  non-destructive carve preview), Objects view shows footprint overlays.
+- **Project**: open/save `.terrane` v5 with graph, masks, splat, textures,
+  albedo, rivers, roads and objects embedded. Version 1 to 4 files open with
+  their data intact and rewrite as v5; v1 gets a minimal starter graph. Save
   validates the project first. Clear fills the active heightfield with 0.5 and
   clears maps (undoable).
 - **Colour and textures**: the `COLOUR / TEXTURE` panel adds colour layers
@@ -667,10 +786,11 @@ the workspace only; it adds no UI logic to the other crates.
   interactive, mid and full preview frames plus mask and splat painting;
   `--smoke --frames N` opens the real window, renders frames, applies a brush
   dab and an undo, checks them, and prints a JSON result before exiting.
-  `--view terrain|mask|splat|texture`, `--mask-name NAME`, `--material NAME`,
-  `--colour-layer NAME` and `--tool mask|splat` choose the snapshot state.
+  `--view terrain|mask|splat|texture|river|road|objects`, `--mask-name NAME`,
+  `--material NAME`, `--colour-layer NAME`, `--objects-panel` and `--tool`
+  (including `river`, `road`, `object`) choose the snapshot state.
   `--backend auto|vulkan|gl` selects the wgpu backend. `--version` prints
-  `terrane-app 0.4.0`.
+  `terrane-app 0.5.0`.
 - **Undo/redo**: snapshot-based, capped at 32 steps, shared by graph, brush,
   mask and splat edits; one `begin_drag`/`end_drag` records at most one step.
 
@@ -678,8 +798,8 @@ the workspace only; it adds no UI logic to the other crates.
 
 - Every random value derives from an explicit seed via an integer hash; no
   global random state and no thread-local random state is used. Albedo bakes,
-  texture sampling and colour-map export are deterministic for any thread
-  count.
+  texture sampling, colour-map export, river/road carving and mesh-object
+  placement are deterministic for any thread count.
 - Generators, operations, mask generators and operations, splat normalization
   and export, thermal erosion, maps and mesh export are deterministic for any
   thread count. Hydraulic erosion is deterministic for any thread count at a

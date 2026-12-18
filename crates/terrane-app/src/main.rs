@@ -1,6 +1,6 @@
 //! Terrane editor: native window (winit + wgpu), orbit camera, live terrain
 //! preview, node graph editor, mask, splat and colour/texture editing, brush
-//! tools, undo/redo and `.terrane` v4 projects. Also provides offscreen
+//! tools, river/road carving, mesh objects, undo/redo and `.terrane` v5 projects. Also provides offscreen
 //! snapshot and preview benchmark modes.
 
 mod editor;
@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use terrane_core::generator::{Generator, Op};
 use terrane_core::graph::{Endpoint, Node, NodeKind, PortType};
 use terrane_core::mask::{MaskGenerator, MaskOp};
-use terrane_render::{LiveTerrain, RenderMode, RenderOptions};
+use terrane_render::{objects_from_meshes, LiveTerrain, RenderMode, RenderOptions};
 use ui::{col, col_a, colours, UiRenderer};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -116,17 +116,17 @@ fn layout(w: f32, h: f32) -> Layout {
     }
 }
 
-fn tool_rects(l: &Layout) -> [Rect; 7] {
-    let mut out = [Rect::default(); 7];
-    for (i, r) in out.iter_mut().enumerate() {
-        *r = Rect {
+fn tool_rects(l: &Layout) -> Vec<Rect> {
+    Tool::ALL
+        .iter()
+        .enumerate()
+        .map(|(i, _)| Rect {
             x: l.left.x + 12.0,
-            y: l.left.y + 34.0 + i as f32 * 27.0,
+            y: l.left.y + 30.0 + i as f32 * 21.0,
             w: l.left.w - 24.0,
-            h: 25.0,
-        };
-    }
-    out
+            h: 19.0,
+        })
+        .collect()
 }
 
 fn slider_rects(l: &Layout) -> (Rect, Rect) {
@@ -134,13 +134,13 @@ fn slider_rects(l: &Layout) -> (Rect, Rect) {
     (
         Rect {
             x: l.left.x + 12.0,
-            y: l.left.y + 252.0,
+            y: l.left.y + 268.0,
             w,
             h: 8.0,
         },
         Rect {
             x: l.left.x + 12.0,
-            y: l.left.y + 294.0,
+            y: l.left.y + 304.0,
             w,
             h: 8.0,
         },
@@ -168,17 +168,282 @@ fn add_rects(l: &Layout) -> Vec<(&'static str, Rect)> {
             *name,
             Rect {
                 x: l.left.x + 12.0 + col as f32 * (cell_w + 6.0),
-                y: l.left.y + 336.0 + row as f32 * 29.0,
+                y: l.left.y + 344.0 + row as f32 * 26.0,
                 w: cell_w,
-                h: 26.0,
+                h: 24.0,
             },
         ));
     }
     out
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CarveParam {
+    RiverWidth,
+    RiverDepth,
+    RiverBedSlope,
+    RiverMeander,
+    RiverBankFalloff,
+    RiverFlowDetail,
+    RoadWidth,
+    RoadShoulder,
+    RoadMode,
+    RoadMaxCutSlope,
+    RoadMaxFillSlope,
+    RoadCrown,
+    RoadSmoothing,
+}
+
+struct CarveRow {
+    label: &'static str,
+    value: String,
+    param: CarveParam,
+    minus: Rect,
+    plus: Rect,
+}
+
+fn carve_rows(editor: &Editor, l: &Layout) -> Vec<CarveRow> {
+    let items: Vec<(&'static str, String, CarveParam)> = match editor.tool {
+        Tool::River => vec![
+            (
+                "width m",
+                format!("{:.0}", editor.river_width),
+                CarveParam::RiverWidth,
+            ),
+            (
+                "depth m",
+                format!("{:.0}", editor.river_depth),
+                CarveParam::RiverDepth,
+            ),
+            (
+                "bed slope",
+                format!("{:.3}", editor.river_bed_slope),
+                CarveParam::RiverBedSlope,
+            ),
+            (
+                "meander m",
+                format!("{:.0}", editor.river_meander),
+                CarveParam::RiverMeander,
+            ),
+            (
+                "bank falloff",
+                format!("{:.0}", editor.river_bank_falloff),
+                CarveParam::RiverBankFalloff,
+            ),
+            (
+                "flow detail",
+                format!("{:.2}", editor.river_flow_detail),
+                CarveParam::RiverFlowDetail,
+            ),
+        ],
+        Tool::Road => vec![
+            (
+                "width m",
+                format!("{:.0}", editor.road_width),
+                CarveParam::RoadWidth,
+            ),
+            (
+                "shoulder m",
+                format!("{:.0}", editor.road_shoulder),
+                CarveParam::RoadShoulder,
+            ),
+            (
+                "mode",
+                editor.road_mode.as_str().to_string(),
+                CarveParam::RoadMode,
+            ),
+            (
+                "max cut slope",
+                format!("{:.2}", editor.road_max_cut_slope),
+                CarveParam::RoadMaxCutSlope,
+            ),
+            (
+                "max fill slope",
+                format!("{:.2}", editor.road_max_fill_slope),
+                CarveParam::RoadMaxFillSlope,
+            ),
+            (
+                "crown m",
+                format!("{:.2}", editor.road_crown),
+                CarveParam::RoadCrown,
+            ),
+            (
+                "smoothing m",
+                format!("{:.0}", editor.road_smoothing),
+                CarveParam::RoadSmoothing,
+            ),
+        ],
+        _ => Vec::new(),
+    };
+    let start_y = l.left.y + 408.0;
+    items
+        .into_iter()
+        .enumerate()
+        .map(|(i, (label, value, param))| {
+            let y = start_y + i as f32 * 24.0;
+            CarveRow {
+                label,
+                value,
+                param,
+                minus: Rect {
+                    x: l.left.x + l.left.w - 66.0,
+                    y: y + 1.0,
+                    w: 22.0,
+                    h: 20.0,
+                },
+                plus: Rect {
+                    x: l.left.x + l.left.w - 40.0,
+                    y: y + 1.0,
+                    w: 22.0,
+                    h: 20.0,
+                },
+            }
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CarveAction {
+    Finish,
+    UndoPoint,
+    Cancel,
+}
+
+fn carve_action_rects(l: &Layout) -> Vec<(CarveAction, Rect)> {
+    let cw = ((l.left.w - 24.0 - 6.0) / 2.0).max(1.0);
+    [
+        CarveAction::Finish,
+        CarveAction::UndoPoint,
+        CarveAction::Cancel,
+    ]
+    .iter()
+    .enumerate()
+    .map(|(i, action)| {
+        let row = i / 2;
+        let col = i % 2;
+        (
+            *action,
+            Rect {
+                x: l.left.x + 12.0 + col as f32 * (cw + 6.0),
+                y: l.left.y + 352.0 + row as f32 * 27.0,
+                w: cw,
+                h: 23.0,
+            },
+        )
+    })
+    .collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ObjectsAction {
+    AddBox,
+    AddCylinder,
+    AddCone,
+    ImportObj,
+    Place,
+    Remove,
+    ToggleSnap,
+    RotMinus,
+    RotPlus,
+    ScaleMinus,
+    ScalePlus,
+    OffsetMinus,
+    OffsetPlus,
+}
+
+const OBJECTS_ACTIONS: [ObjectsAction; 13] = [
+    ObjectsAction::AddBox,
+    ObjectsAction::AddCylinder,
+    ObjectsAction::AddCone,
+    ObjectsAction::ImportObj,
+    ObjectsAction::Place,
+    ObjectsAction::Remove,
+    ObjectsAction::ToggleSnap,
+    ObjectsAction::RotMinus,
+    ObjectsAction::RotPlus,
+    ObjectsAction::ScaleMinus,
+    ObjectsAction::ScalePlus,
+    ObjectsAction::OffsetMinus,
+    ObjectsAction::OffsetPlus,
+];
+
+fn objects_action_y(l: &Layout) -> f32 {
+    l.left.bottom() - 24.0 - 7.0 * 24.0
+}
+
+fn objects_action_rects(l: &Layout) -> Vec<(ObjectsAction, Rect)> {
+    let cw = ((l.left.w - 24.0 - 6.0) / 2.0).max(1.0);
+    let y0 = objects_action_y(l);
+    OBJECTS_ACTIONS
+        .iter()
+        .enumerate()
+        .map(|(i, action)| {
+            let row = i / 2;
+            let col = i % 2;
+            (
+                *action,
+                Rect {
+                    x: l.left.x + 12.0 + col as f32 * (cw + 6.0),
+                    y: y0 + row as f32 * 24.0,
+                    w: cw,
+                    h: 21.0,
+                },
+            )
+        })
+        .collect()
+}
+
+fn objects_list_rects(editor: &Editor, l: &Layout) -> Vec<(String, Rect)> {
+    let start = l.left.y + 350.0;
+    let end = objects_action_y(l) - 8.0;
+    let max_rows = (((end - start) / 22.0).floor() as usize).max(1);
+    editor
+        .objects
+        .iter()
+        .take(max_rows)
+        .enumerate()
+        .map(|(i, o)| {
+            (
+                o.name.clone(),
+                Rect {
+                    x: l.left.x + 12.0,
+                    y: start + i as f32 * 22.0,
+                    w: l.left.w - 24.0,
+                    h: 20.0,
+                },
+            )
+        })
+        .collect()
+}
+
+fn objects_action_label(action: ObjectsAction, editor: &Editor) -> String {
+    let sel = editor
+        .selected_object
+        .as_ref()
+        .and_then(|name| editor.objects.iter().find(|o| &o.name == name));
+    match action {
+        ObjectsAction::AddBox => "Add box".into(),
+        ObjectsAction::AddCylinder => "Add cylinder".into(),
+        ObjectsAction::AddCone => "Add cone".into(),
+        ObjectsAction::ImportObj => "Import OBJ".into(),
+        ObjectsAction::Place => "Place (click)".into(),
+        ObjectsAction::Remove => "Remove".into(),
+        ObjectsAction::ToggleSnap => match sel {
+            Some(o) if o.snap_to_terrain => "Snap: on".into(),
+            Some(_) => "Snap: off".into(),
+            None => "Snap: -".into(),
+        },
+        ObjectsAction::RotMinus => "Rot -15".into(),
+        ObjectsAction::RotPlus => "Rot +15".into(),
+        ObjectsAction::ScaleMinus => "Scale -".into(),
+        ObjectsAction::ScalePlus => "Scale +".into(),
+        ObjectsAction::OffsetMinus => "Offset -1".into(),
+        ObjectsAction::OffsetPlus => "Offset +1".into(),
+    }
+}
+
 fn selected_y(l: &Layout) -> f32 {
-    l.left.y + 486.0
+    l.left.y + 484.0
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1384,6 +1649,7 @@ enum DragState {
 enum ModalKind {
     Open,
     Save,
+    ImportObj,
 }
 
 #[derive(Clone, Debug)]
@@ -1412,6 +1678,10 @@ enum Hit {
     GraphBg,
     Mask(MaskAction),
     Colour(ColourAction),
+    CarveAction(CarveAction),
+    CarveParam(usize, bool),
+    ObjectList(String),
+    ObjectsAction(ObjectsAction),
     Viewport,
 }
 
@@ -1453,6 +1723,35 @@ fn hit_test(editor: &Editor, l: &Layout, pan: (f32, f32), x: f32, y: f32) -> Hit
         };
         if str_hit.contains(x, y) {
             return Hit::Slider(SliderKind::Strength);
+        }
+        if matches!(editor.tool, Tool::River | Tool::Road) {
+            for (action, r) in carve_action_rects(l) {
+                if r.contains(x, y) {
+                    return Hit::CarveAction(action);
+                }
+            }
+            for (i, row) in carve_rows(editor, l).iter().enumerate() {
+                if row.minus.contains(x, y) {
+                    return Hit::CarveParam(i, false);
+                }
+                if row.plus.contains(x, y) {
+                    return Hit::CarveParam(i, true);
+                }
+            }
+            return Hit::None;
+        }
+        if editor.objects_panel_visible() {
+            for (name, r) in objects_list_rects(editor, l) {
+                if r.contains(x, y) {
+                    return Hit::ObjectList(name);
+                }
+            }
+            for (action, r) in objects_action_rects(l) {
+                if r.contains(x, y) {
+                    return Hit::ObjectsAction(action);
+                }
+            }
+            return Hit::None;
         }
         for (i, (_, r)) in add_rects(l).iter().enumerate() {
             if r.contains(x, y) {
@@ -1541,6 +1840,7 @@ fn render_options(editor: &Editor, width: u32, height: u32) -> RenderOptions {
         // LiveTerrain uses its uploaded material channels; offline renders
         // set RenderOptions::material directly.
         material: None,
+        objects: objects_from_meshes(&editor.heightfield, &editor.objects).unwrap_or_default(),
     }
 }
 
@@ -1622,7 +1922,7 @@ fn draw_ui(
 
     // Viewport hints and brush cursor.
     let hint = if vp.w >= 500.0 * s {
-        "Right-drag orbit  Wheel zoom  Shift+right-drag pan  1-7 tools  V view  Ctrl+Z undo"
+        "Right-drag orbit  Wheel zoom  Shift+pan  1-0 tools  Enter finish path  V view  Ctrl+Z undo"
     } else {
         "Drag orbit  Wheel zoom  Shift+drag pan"
     };
@@ -1636,10 +1936,41 @@ fn draw_ui(
     );
     if let Some((px, py)) = pointer {
         if l.viewport.contains(px, py) && editor.tool != Tool::Orbit {
-            let r = editor.brush_radius * l.viewport.w * 0.55;
-            ui.circle_outline(px * s, py * s, r * s, 1.5 * s, meridian, 28);
+            let brush_tool = !matches!(editor.tool, Tool::River | Tool::Road | Tool::Object);
+            if brush_tool {
+                let r = editor.brush_radius * l.viewport.w * 0.55;
+                ui.circle_outline(px * s, py * s, r * s, 1.5 * s, meridian, 28);
+            }
             ui.rect(px * s - 3.0 * s, py * s - 0.5 * s, 6.0 * s, 1.0 * s, snow);
             ui.rect(px * s - 0.5 * s, py * s - 3.0 * s, 1.0 * s, 6.0 * s, snow);
+        }
+    }
+    // Draft river/road polylines drawn over the viewport.
+    if matches!(editor.tool, Tool::River | Tool::Road) {
+        let (draft, rgb) = if editor.tool == Tool::River {
+            (&editor.river_points, [0.2, 0.55, 0.92, 1.0])
+        } else {
+            (&editor.road_points, [0.92, 0.68, 0.2, 1.0])
+        };
+        let mut pts: Vec<(f32, f32)> = draft
+            .iter()
+            .map(|p| {
+                (
+                    (l.viewport.x + p[0] * l.viewport.w) * s,
+                    (l.viewport.y + p[1] * l.viewport.h) * s,
+                )
+            })
+            .collect();
+        if let Some((px, py)) = pointer {
+            if l.viewport.contains(px, py) {
+                pts.push((px * s, py * s));
+            }
+        }
+        for seg in pts.windows(2) {
+            ui.line(seg[0].0, seg[0].1, seg[1].0, seg[1].1, 2.0 * s, rgb);
+        }
+        for (x, y) in &pts {
+            ui.disc(*x, *y, 3.0 * s, rgb);
         }
     }
 
@@ -1790,7 +2121,7 @@ fn draw_ui(
     let left = l.left.scaled(s);
     ui.rect(left.x, left.y, left.w, left.h, deep);
     ui.rect(left.right() - s, left.y, s, left.h, sea);
-    ui.text(12.0 * s, (l.left.y + 12.0) * s, "BRUSH", 2.0 * s, shallow);
+    ui.text(12.0 * s, (l.left.y + 9.0) * s, "TOOLS", 2.0 * s, shallow);
     for (i, r) in tool_rects(l).iter().enumerate() {
         let tool = Tool::ALL[i];
         let rr = r.scaled(s);
@@ -1813,20 +2144,20 @@ fn draw_ui(
             ui,
             tool,
             (r.x + 20.0) * s,
-            (r.y + 12.5) * s,
+            (r.y + 9.5) * s,
             s,
             if active { meridian } else { shallow },
         );
         ui.text(
             (r.x + 38.0) * s,
-            (r.y + 5.0) * s,
+            (r.y + 2.0) * s,
             tool.label(),
             2.0 * s,
             snow,
         );
         ui.text_right(
-            (r.right() - 10.0) * s,
-            (r.y + 10.0) * s,
+            (r.right() - 8.0) * s,
+            (r.y + 7.0) * s,
             tool.shortcut(),
             1.0 * s,
             rock,
@@ -1862,146 +2193,332 @@ fn draw_ui(
         snow,
         shallow,
     );
-    ui.text(
-        12.0 * s,
-        (l.left.y + 318.0) * s,
-        "NODE GRAPH",
-        2.0 * s,
-        shallow,
-    );
-    for (i, (name, r)) in add_rects(l).iter().enumerate() {
-        let rr = r.scaled(s);
-        let active = name == &"evaluate";
-        let bg = if active || hover(*r) {
-            col(colours::SEA)
+    if matches!(editor.tool, Tool::River | Tool::Road) {
+        let title = if editor.tool == Tool::River {
+            format!("RIVER TOOL  {} pt", editor.river_points.len())
         } else {
-            deep
+            format!("ROAD TOOL  {} pt", editor.road_points.len())
         };
-        ui.rect(rr.x, rr.y, rr.w, rr.h, bg);
-        ui.rect_outline(
-            rr.x,
-            rr.y,
-            rr.w,
-            rr.h,
-            s,
-            if active { meridian } else { col(colours::SEA) },
-        );
-        let label = match *name {
-            "generator" => "Generator",
-            "operation" => "Operation",
-            "erosion" => "Erosion",
-            "thermal" => "Thermal",
-            "output" => "Output",
-            "scalar" => "Scalar",
-            "mask" => "Mask",
-            _ => "Evaluate",
-        };
-        let tw = font::text_width(label, 2.0 * s);
-        ui.text(
-            rr.x + (rr.w - tw) * 0.5,
-            rr.y + (rr.h - 14.0 * s) * 0.5,
-            label,
-            2.0 * s,
-            snow,
-        );
-        let _ = i;
-    }
-    ui.text(
-        12.0 * s,
-        (l.left.y + 464.0) * s,
-        "SELECTED NODE",
-        2.0 * s,
-        shallow,
-    );
-    if editor.selected_node.is_some() {
-        let dr = delete_rect(l);
-        let drr = dr.scaled(s);
-        ui.rect(
-            drr.x,
-            drr.y,
-            drr.w,
-            drr.h,
-            if hover(dr) {
-                col(colours::EROSION)
-            } else {
+        ui.text(12.0 * s, (l.left.y + 326.0) * s, &title, 2.0 * s, shallow);
+        for (action, r) in carve_action_rects(l) {
+            let rr = r.scaled(s);
+            let bg = if hover(r) {
+                col(colours::SHALLOW)
+            } else if action == CarveAction::Finish {
                 sea
-            },
-        );
-        ui.rect_outline(drr.x, drr.y, drr.w, drr.h, s, col(colours::EROSION));
-        let tw = font::text_width("Delete", 2.0 * s);
-        ui.text(
-            drr.x + (drr.w - tw) * 0.5,
-            drr.y + (drr.h - 14.0 * s) * 0.5,
-            "Delete",
-            2.0 * s,
-            snow,
-        );
-    }
-    let sel_y = selected_y(l);
-    if let Some(id) = &editor.selected_node {
-        if let Some(node) = editor.graph.node(id) {
-            let title = format!("{id}  {}", node_title(&node.kind));
-            ui.text_clipped(
-                12.0 * s,
-                sel_y * s,
-                (l.left.w - 24.0) * s,
-                &title,
+            } else {
+                deep
+            };
+            ui.rect(rr.x, rr.y, rr.w, rr.h, bg);
+            ui.rect_outline(
+                rr.x,
+                rr.y,
+                rr.w,
+                rr.h,
+                s,
+                if action == CarveAction::Finish {
+                    meridian
+                } else {
+                    col(colours::SEA)
+                },
+            );
+            let label = match action {
+                CarveAction::Finish => "Finish (Enter)",
+                CarveAction::UndoPoint => "Undo point",
+                CarveAction::Cancel => "Cancel (Esc)",
+            };
+            let tw = font::text_width(label, 2.0 * s);
+            ui.text(
+                rr.x + (rr.w - tw) * 0.5,
+                rr.y + (rr.h - 14.0 * s) * 0.5,
+                label,
                 2.0 * s,
                 snow,
             );
-            let rows = param_rows(editor, l);
-            for row in &rows {
-                let y = row.minus.y - 1.0;
-                ui.text_clipped(
-                    12.0 * s,
-                    (y + 4.0) * s,
-                    (l.left.w - 150.0) * s,
-                    &row.label,
-                    1.0 * s,
-                    shallow,
+        }
+        for row in carve_rows(editor, l) {
+            let y = row.minus.y - 1.0;
+            ui.text_clipped(
+                12.0 * s,
+                (y + 4.0) * s,
+                (l.left.w - 150.0) * s,
+                row.label,
+                1.0 * s,
+                shallow,
+            );
+            ui.text_right(
+                (row.minus.x - 6.0) * s,
+                (y + 4.0) * s,
+                &row.value,
+                1.0 * s,
+                snow,
+            );
+            for (r, label) in [(&row.minus, "-"), (&row.plus, "+")] {
+                let rr = r.scaled(s);
+                ui.rect(
+                    rr.x,
+                    rr.y,
+                    rr.w,
+                    rr.h,
+                    if hover(*r) {
+                        col(colours::SHALLOW)
+                    } else {
+                        sea
+                    },
                 );
-                ui.text_right(
-                    (row.minus.x - 6.0) * s,
-                    (y + 4.0) * s,
-                    &row.value,
+                ui.rect_outline(rr.x, rr.y, rr.w, rr.h, s, col(colours::DEEP));
+                let tw = font::text_width(label, 2.0 * s);
+                ui.text(
+                    rr.x + (rr.w - tw) * 0.5,
+                    rr.y + (rr.h - 14.0 * s) * 0.5,
+                    label,
+                    2.0 * s,
+                    snow,
+                );
+            }
+        }
+    } else if editor.objects_panel_visible() {
+        ui.text(
+            12.0 * s,
+            (l.left.y + 326.0) * s,
+            &format!(
+                "OBJECTS  {}  {}",
+                editor.objects.len(),
+                editor
+                    .selected_object
+                    .clone()
+                    .unwrap_or_else(|| "none".to_string())
+            ),
+            2.0 * s,
+            shallow,
+        );
+        for (name, r) in objects_list_rects(editor, l) {
+            let rr = r.scaled(s);
+            let selected = editor.selected_object.as_deref() == Some(name.as_str());
+            let bg = if selected {
+                sea
+            } else if hover(r) {
+                col(colours::SHALLOW)
+            } else {
+                deep
+            };
+            ui.rect(rr.x, rr.y, rr.w, rr.h, bg);
+            ui.rect_outline(
+                rr.x,
+                rr.y,
+                rr.w,
+                rr.h,
+                s,
+                if selected {
+                    meridian
+                } else {
+                    col(colours::SEA)
+                },
+            );
+            if let Some(o) = editor.objects.iter().find(|o| o.name == name) {
+                let label = format!(
+                    "{}  {}  ({:.2},{:.2})",
+                    o.name,
+                    o.kind.as_str(),
+                    o.position[0],
+                    o.position[1]
+                );
+                ui.text_clipped(
+                    rr.x + 6.0 * s,
+                    rr.y + 5.0 * s,
+                    rr.w - 12.0 * s,
+                    &label,
                     1.0 * s,
                     snow,
                 );
-                if row.action.is_some() {
-                    for (r, label) in [(&row.minus, "-"), (&row.plus, "+")] {
-                        let rr = r.scaled(s);
-                        ui.rect(
-                            rr.x,
-                            rr.y,
-                            rr.w,
-                            rr.h,
-                            if hover(*r) {
-                                col(colours::SHALLOW)
-                            } else {
-                                sea
-                            },
-                        );
-                        ui.rect_outline(rr.x, rr.y, rr.w, rr.h, s, col(colours::DEEP));
-                        let tw = font::text_width(label, 2.0 * s);
-                        ui.text(
-                            rr.x + (rr.w - tw) * 0.5,
-                            rr.y + (rr.h - 14.0 * s) * 0.5,
-                            label,
-                            2.0 * s,
-                            snow,
-                        );
-                    }
-                }
             }
+        }
+        let info = editor
+            .selected_object
+            .as_ref()
+            .and_then(|n| editor.objects.iter().find(|o| &o.name == n))
+            .map(|o| {
+                format!(
+                    "{} rot {:.0} scale {:.2} off {:.1} {}",
+                    o.name,
+                    o.rotation_deg,
+                    o.scale,
+                    o.offset_m,
+                    if o.snap_to_terrain { "snap" } else { "free" }
+                )
+            })
+            .unwrap_or_else(|| "Add an object or Import OBJ.".to_string());
+        ui.text_clipped(
+            12.0 * s,
+            (objects_action_y(l) - 20.0) * s,
+            (l.left.w - 24.0) * s,
+            &info,
+            1.0 * s,
+            rock,
+        );
+        for (action, r) in objects_action_rects(l) {
+            let rr = r.scaled(s);
+            let bg = if hover(r) {
+                col(colours::SHALLOW)
+            } else if action == ObjectsAction::Place && editor.tool == Tool::Object {
+                sea
+            } else {
+                deep
+            };
+            ui.rect(rr.x, rr.y, rr.w, rr.h, bg);
+            ui.rect_outline(rr.x, rr.y, rr.w, rr.h, s, col(colours::SEA));
+            let label = objects_action_label(action, editor);
+            ui.text_clipped(
+                rr.x + 5.0 * s,
+                rr.y + 4.0 * s,
+                rr.w - 10.0 * s,
+                &label,
+                1.0 * s,
+                snow,
+            );
         }
     } else {
         ui.text(
             12.0 * s,
-            (sel_y + 4.0) * s,
-            "Click a node to edit it.",
-            1.0 * s,
-            rock,
+            (l.left.y + 326.0) * s,
+            "NODE GRAPH",
+            2.0 * s,
+            shallow,
         );
+        for (i, (name, r)) in add_rects(l).iter().enumerate() {
+            let rr = r.scaled(s);
+            let active = name == &"evaluate";
+            let bg = if active || hover(*r) {
+                col(colours::SEA)
+            } else {
+                deep
+            };
+            ui.rect(rr.x, rr.y, rr.w, rr.h, bg);
+            ui.rect_outline(
+                rr.x,
+                rr.y,
+                rr.w,
+                rr.h,
+                s,
+                if active { meridian } else { col(colours::SEA) },
+            );
+            let label = match *name {
+                "generator" => "Generator",
+                "operation" => "Operation",
+                "erosion" => "Erosion",
+                "thermal" => "Thermal",
+                "output" => "Output",
+                "scalar" => "Scalar",
+                "mask" => "Mask",
+                _ => "Evaluate",
+            };
+            let tw = font::text_width(label, 2.0 * s);
+            ui.text(
+                rr.x + (rr.w - tw) * 0.5,
+                rr.y + (rr.h - 14.0 * s) * 0.5,
+                label,
+                2.0 * s,
+                snow,
+            );
+            let _ = i;
+        }
+        ui.text(
+            12.0 * s,
+            (l.left.y + 460.0) * s,
+            "SELECTED NODE",
+            2.0 * s,
+            shallow,
+        );
+        if editor.selected_node.is_some() {
+            let dr = delete_rect(l);
+            let drr = dr.scaled(s);
+            ui.rect(
+                drr.x,
+                drr.y,
+                drr.w,
+                drr.h,
+                if hover(dr) {
+                    col(colours::EROSION)
+                } else {
+                    sea
+                },
+            );
+            ui.rect_outline(drr.x, drr.y, drr.w, drr.h, s, col(colours::EROSION));
+            let tw = font::text_width("Delete", 2.0 * s);
+            ui.text(
+                drr.x + (drr.w - tw) * 0.5,
+                drr.y + (drr.h - 14.0 * s) * 0.5,
+                "Delete",
+                2.0 * s,
+                snow,
+            );
+        }
+        let sel_y = selected_y(l);
+        if let Some(id) = &editor.selected_node {
+            if let Some(node) = editor.graph.node(id) {
+                let title = format!("{id}  {}", node_title(&node.kind));
+                ui.text_clipped(
+                    12.0 * s,
+                    sel_y * s,
+                    (l.left.w - 24.0) * s,
+                    &title,
+                    2.0 * s,
+                    snow,
+                );
+                let rows = param_rows(editor, l);
+                for row in &rows {
+                    let y = row.minus.y - 1.0;
+                    ui.text_clipped(
+                        12.0 * s,
+                        (y + 4.0) * s,
+                        (l.left.w - 150.0) * s,
+                        &row.label,
+                        1.0 * s,
+                        shallow,
+                    );
+                    ui.text_right(
+                        (row.minus.x - 6.0) * s,
+                        (y + 4.0) * s,
+                        &row.value,
+                        1.0 * s,
+                        snow,
+                    );
+                    if row.action.is_some() {
+                        for (r, label) in [(&row.minus, "-"), (&row.plus, "+")] {
+                            let rr = r.scaled(s);
+                            ui.rect(
+                                rr.x,
+                                rr.y,
+                                rr.w,
+                                rr.h,
+                                if hover(*r) {
+                                    col(colours::SHALLOW)
+                                } else {
+                                    sea
+                                },
+                            );
+                            ui.rect_outline(rr.x, rr.y, rr.w, rr.h, s, col(colours::DEEP));
+                            let tw = font::text_width(label, 2.0 * s);
+                            ui.text(
+                                rr.x + (rr.w - tw) * 0.5,
+                                rr.y + (rr.h - 14.0 * s) * 0.5,
+                                label,
+                                2.0 * s,
+                                snow,
+                            );
+                        }
+                    }
+                }
+            }
+        } else {
+            ui.text(
+                12.0 * s,
+                (sel_y + 4.0) * s,
+                "Click a node to edit it.",
+                1.0 * s,
+                rock,
+            );
+        }
     }
     // Status line.
     ui.text_clipped(
@@ -2193,6 +2710,7 @@ fn draw_ui(
         let title = match m.kind {
             ModalKind::Open => "Open project",
             ModalKind::Save => "Save project",
+            ModalKind::ImportObj => "Import OBJ (path)",
         };
         ui.text((bx + 20.0) * s, (by + 16.0) * s, title, 2.0 * s, snow);
         let field = Rect {
@@ -2309,6 +2827,28 @@ fn draw_tool_icon(ui: &mut UiRenderer, tool: Tool, cx: f32, cy: f32, s: f32, c: 
                     c,
                 );
             }
+        }
+        Tool::River => {
+            ui.line(cx - 9.0 * s, cy - 4.0 * s, cx - 3.0 * s, cy + 2.0 * s, t, c);
+            ui.line(cx - 3.0 * s, cy + 2.0 * s, cx + 3.0 * s, cy - 2.0 * s, t, c);
+            ui.line(cx + 3.0 * s, cy - 2.0 * s, cx + 9.0 * s, cy + 5.0 * s, t, c);
+            ui.line(cx - 9.0 * s, cy + 2.0 * s, cx + 9.0 * s, cy + 2.0 * s, t, c);
+        }
+        Tool::Road => {
+            ui.line(cx - 9.0 * s, cy + 4.0 * s, cx - 2.0 * s, cy - 4.0 * s, t, c);
+            ui.line(cx - 2.0 * s, cy - 4.0 * s, cx + 8.0 * s, cy - 4.0 * s, t, c);
+            ui.line(cx - 9.0 * s, cy + 4.0 * s, cx + 8.0 * s, cy + 4.0 * s, t, c);
+            ui.line(cx - 4.0 * s, cy + 4.0 * s, cx - 4.0 * s, cy, t, c);
+            ui.line(cx + 1.0 * s, cy + 4.0 * s, cx + 1.0 * s, cy, t, c);
+        }
+        Tool::Object => {
+            ui.line(cx - 7.0 * s, cy - 3.0 * s, cx, cy - 8.0 * s, t, c);
+            ui.line(cx, cy - 8.0 * s, cx + 7.0 * s, cy - 3.0 * s, t, c);
+            ui.line(cx + 7.0 * s, cy - 3.0 * s, cx + 7.0 * s, cy + 4.0 * s, t, c);
+            ui.line(cx + 7.0 * s, cy + 4.0 * s, cx, cy + 8.0 * s, t, c);
+            ui.line(cx, cy + 8.0 * s, cx - 7.0 * s, cy + 4.0 * s, t, c);
+            ui.line(cx - 7.0 * s, cy + 4.0 * s, cx - 7.0 * s, cy - 3.0 * s, t, c);
+            ui.line(cx - 7.0 * s, cy - 3.0 * s, cx + 7.0 * s, cy + 4.0 * s, t, c);
         }
     }
 }
@@ -2466,6 +3006,7 @@ struct Args {
     mask_name: Option<String>,
     material: Option<String>,
     colour_layer: Option<String>,
+    objects_panel: bool,
     backend: String,
     version: bool,
     help: bool,
@@ -2486,6 +3027,7 @@ fn parse_args() -> Result<Args, String> {
         mask_name: None,
         material: None,
         colour_layer: None,
+        objects_panel: false,
         backend: "auto".to_string(),
         version: false,
         help: false,
@@ -2530,6 +3072,7 @@ fn parse_args() -> Result<Args, String> {
             "--colour-layer" => {
                 args.colour_layer = Some(it.next().ok_or("--colour-layer needs a name")?)
             }
+            "--objects-panel" => args.objects_panel = true,
             "--backend" => args.backend = it.next().ok_or("--backend needs a value")?,
             other => return Err(format!("unknown argument '{other}' (try --help)")),
         }
@@ -2572,13 +3115,13 @@ fn load_editor_for(args: &Args) -> Result<Editor, String> {
     if let Some(tool) = &args.tool {
         editor.tool = Tool::parse(tool).ok_or_else(|| {
             format!(
-                "unknown tool '{tool}' (choose orbit, raise, lower, smooth, flatten, mask, splat)"
+                "unknown tool '{tool}' (choose orbit, raise, lower, smooth, flatten, mask, splat, river, road, object)"
             )
         })?;
     }
     if let Some(view) = &args.view {
         editor.view_mode = ViewMode::parse(view).ok_or_else(|| {
-            format!("unknown view '{view}' (choose terrain, mask, splat, texture)")
+            format!("unknown view '{view}' (choose terrain, mask, splat, texture, river, road, objects)")
         })?;
     }
     if let Some(name) = &args.mask_name {
@@ -2602,6 +3145,9 @@ fn load_editor_for(args: &Args) -> Result<Editor, String> {
         editor
             .select_colour_layer(name)
             .map_err(|e| format!("{e} (use --colour-layer with a stored albedo layer)"))?;
+    }
+    if args.objects_panel {
+        editor.show_objects_panel = true;
     }
     Ok(editor)
 }
@@ -2671,6 +3217,12 @@ fn run_snapshot(args: &Args, out: &Path) -> Result<(), String> {
                 .collect::<Vec<_>>(),
             "textures": editor.textures.iter().map(|t| t.name.clone()).collect::<Vec<_>>(),
             "masks": editor.masks.iter().map(|m| m.name.clone()).collect::<Vec<_>>(),
+            "rivers": editor.rivers.iter().map(|r| r.name.clone()).collect::<Vec<_>>(),
+            "roads": editor.roads.iter().map(|r| r.name.clone()).collect::<Vec<_>>(),
+            "objects": editor.objects.iter().map(|o| o.name.clone()).collect::<Vec<_>>(),
+            "show_objects_panel": editor.objects_panel_visible(),
+            "river_points": editor.river_points.len(),
+            "road_points": editor.road_points.len(),
             "splat_materials": editor
                 .splat
                 .as_ref()
@@ -2873,6 +3425,17 @@ impl WindowState {
                 Tool::PaintSplat => {
                     self.editor.splat_paint_at(u, v);
                 }
+                Tool::River => {
+                    self.editor.river_click(u, v);
+                }
+                Tool::Road => {
+                    self.editor.road_click(u, v);
+                }
+                Tool::Object => {
+                    if let Err(e) = self.editor.place_object_click(u, v) {
+                        self.editor.status = format!("Object: {e}");
+                    }
+                }
                 _ => {
                     self.editor.brush_at(u, v);
                 }
@@ -2994,6 +3557,11 @@ impl WindowState {
                     self.editor.status = format!("Open failed: {e}");
                 }
             }
+            ModalKind::ImportObj => {
+                if let Err(e) = self.editor.import_obj(&path) {
+                    self.editor.status = format!("Import failed: {e}");
+                }
+            }
         }
         self.mark_interacting();
     }
@@ -3100,6 +3668,20 @@ impl WindowState {
             }
             Hit::Mask(action) => self.mask_action(action),
             Hit::Colour(action) => self.colour_action(action),
+            Hit::CarveAction(action) => self.carve_action(action),
+            Hit::CarveParam(i, plus) => {
+                let rows = carve_rows(&self.editor, &l);
+                if let Some(row) = rows.get(i) {
+                    let param = row.param;
+                    self.adjust_carve_param(param, if plus { 1.0 } else { -1.0 });
+                }
+            }
+            Hit::ObjectList(name) => {
+                self.editor.select_object(&name);
+                self.editor.status = format!("Selected object {name}");
+                self.mark_interacting();
+            }
+            Hit::ObjectsAction(action) => self.objects_action(action),
             Hit::GraphPort {
                 node,
                 port,
@@ -3134,17 +3716,225 @@ impl WindowState {
                 };
             }
             Hit::Viewport => {
-                if self.editor.tool == Tool::Orbit {
-                    self.drag = DragState::Orbit { last: (px, py) };
-                } else {
-                    self.editor.begin_drag();
-                    self.drag = DragState::Brush { last: (px, py) };
-                    self.apply_brush_pointer(px, py);
+                match self.editor.tool {
+                    Tool::Orbit => {
+                        self.drag = DragState::Orbit { last: (px, py) };
+                    }
+                    Tool::River | Tool::Road | Tool::Object => {
+                        self.apply_brush_pointer(px, py);
+                        self.drag = DragState::None;
+                    }
+                    _ => {
+                        self.editor.begin_drag();
+                        self.drag = DragState::Brush { last: (px, py) };
+                        self.apply_brush_pointer(px, py);
+                    }
                 }
                 self.mark_interacting();
             }
             Hit::None => {}
         }
+    }
+
+    fn carve_action(&mut self, action: CarveAction) {
+        let river = self.editor.tool == Tool::River;
+        match action {
+            CarveAction::Finish => {
+                let result = if river {
+                    self.editor.finish_river().map(|r| {
+                        format!(
+                            "River carved: {} cells, max cut {:.1} m",
+                            r.carved_cells, r.max_cut_m
+                        )
+                    })
+                } else {
+                    self.editor.finish_road().map(|r| {
+                        format!(
+                            "Road carved: {} cells ({} cut, {} fill)",
+                            r.changed_cells, r.cut_cells, r.fill_cells
+                        )
+                    })
+                };
+                if let Err(e) = result {
+                    self.editor.status = format!("Carve error: {e}");
+                }
+            }
+            CarveAction::UndoPoint => {
+                let removed = if river {
+                    self.editor.undo_river_point()
+                } else {
+                    self.editor.undo_road_point()
+                };
+                if !removed {
+                    self.editor.status = "No path point to undo".to_string();
+                }
+            }
+            CarveAction::Cancel => {
+                if river {
+                    self.editor.cancel_river();
+                } else {
+                    self.editor.cancel_road();
+                }
+            }
+        }
+        self.heightfield_rev_guard();
+        self.mark_interacting();
+    }
+
+    fn adjust_carve_param(&mut self, param: CarveParam, dir: f32) {
+        let e = &mut self.editor;
+        let step = dir.signum();
+        match param {
+            CarveParam::RiverWidth => {
+                e.river_width = (e.river_width + step * 5.0).clamp(1.0, 2000.0)
+            }
+            CarveParam::RiverDepth => {
+                e.river_depth = (e.river_depth + step * 2.0).clamp(0.5, 500.0)
+            }
+            CarveParam::RiverBedSlope => {
+                e.river_bed_slope = (e.river_bed_slope + step * 0.005).clamp(0.0, 0.5)
+            }
+            CarveParam::RiverMeander => {
+                e.river_meander = (e.river_meander + step * 2.0).clamp(0.0, 300.0)
+            }
+            CarveParam::RiverBankFalloff => {
+                e.river_bank_falloff = (e.river_bank_falloff + step * 5.0).clamp(0.0, 1000.0)
+            }
+            CarveParam::RiverFlowDetail => {
+                e.river_flow_detail = (e.river_flow_detail + step * 0.1).clamp(0.0, 1.0)
+            }
+            CarveParam::RoadWidth => e.road_width = (e.road_width + step * 2.0).clamp(1.0, 500.0),
+            CarveParam::RoadShoulder => {
+                e.road_shoulder = (e.road_shoulder + step * 1.0).clamp(0.0, 200.0)
+            }
+            CarveParam::RoadMode => e.cycle_road_mode(),
+            CarveParam::RoadMaxCutSlope => {
+                e.road_max_cut_slope = (e.road_max_cut_slope + step * 0.1).clamp(0.05, 10.0)
+            }
+            CarveParam::RoadMaxFillSlope => {
+                e.road_max_fill_slope = (e.road_max_fill_slope + step * 0.1).clamp(0.05, 10.0)
+            }
+            CarveParam::RoadCrown => e.road_crown = (e.road_crown + step * 0.02).clamp(0.0, 5.0),
+            CarveParam::RoadSmoothing => {
+                e.road_smoothing = (e.road_smoothing + step * 10.0).clamp(0.0, 1000.0)
+            }
+        }
+        self.editor.status = "Carve settings updated".to_string();
+        self.mark_interacting();
+    }
+
+    fn objects_action(&mut self, action: ObjectsAction) {
+        let selected = self.editor.selected_object.clone();
+        let selected_obj = selected
+            .as_ref()
+            .and_then(|n| self.editor.objects.iter().find(|o| &o.name == n))
+            .cloned();
+        let result: Result<(), String> = match action {
+            ObjectsAction::AddBox => self.editor.add_primitive("box").map(|_| ()),
+            ObjectsAction::AddCylinder => self.editor.add_primitive("cylinder").map(|_| ()),
+            ObjectsAction::AddCone => self.editor.add_primitive("cone").map(|_| ()),
+            ObjectsAction::ImportObj => {
+                let base = self
+                    .editor
+                    .file_path
+                    .as_ref()
+                    .and_then(|p| p.parent())
+                    .map(|d| d.join("model.obj").display().to_string())
+                    .unwrap_or_else(|| "model.obj".to_string());
+                self.modal = Some(Modal {
+                    kind: ModalKind::ImportObj,
+                    text: base,
+                });
+                Ok(())
+            }
+            ObjectsAction::Place => {
+                if self.editor.objects.is_empty() {
+                    let _ = self.editor.add_primitive("box");
+                }
+                self.editor.tool = Tool::Object;
+                self.editor.show_objects_panel = true;
+                self.editor.status = "Click the terrain to place the selected object".to_string();
+                Ok(())
+            }
+            ObjectsAction::Remove => match selected.as_deref() {
+                Some(name) => self.editor.remove_object(name),
+                None => Err("no object selected".to_string()),
+            },
+            ObjectsAction::ToggleSnap => match &selected_obj {
+                Some(o) => self.editor.move_object(
+                    &o.name,
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some(!o.snap_to_terrain),
+                ),
+                None => Err("no object selected".to_string()),
+            },
+            ObjectsAction::RotMinus => match &selected_obj {
+                Some(o) => self.editor.move_object(
+                    &o.name,
+                    None,
+                    Some(o.rotation_deg - 15.0),
+                    None,
+                    None,
+                    None,
+                ),
+                None => Err("no object selected".to_string()),
+            },
+            ObjectsAction::RotPlus => match &selected_obj {
+                Some(o) => self.editor.move_object(
+                    &o.name,
+                    None,
+                    Some(o.rotation_deg + 15.0),
+                    None,
+                    None,
+                    None,
+                ),
+                None => Err("no object selected".to_string()),
+            },
+            ObjectsAction::ScaleMinus => match &selected_obj {
+                Some(o) => self.editor.move_object(
+                    &o.name,
+                    None,
+                    None,
+                    Some((o.scale * 0.9).max(0.05)),
+                    None,
+                    None,
+                ),
+                None => Err("no object selected".to_string()),
+            },
+            ObjectsAction::ScalePlus => match &selected_obj {
+                Some(o) => self.editor.move_object(
+                    &o.name,
+                    None,
+                    None,
+                    Some((o.scale * 1.1).min(1000.0)),
+                    None,
+                    None,
+                ),
+                None => Err("no object selected".to_string()),
+            },
+            ObjectsAction::OffsetMinus => match &selected_obj {
+                Some(o) => {
+                    self.editor
+                        .move_object(&o.name, None, None, None, Some(o.offset_m - 1.0), None)
+                }
+                None => Err("no object selected".to_string()),
+            },
+            ObjectsAction::OffsetPlus => match &selected_obj {
+                Some(o) => {
+                    self.editor
+                        .move_object(&o.name, None, None, None, Some(o.offset_m + 1.0), None)
+                }
+                None => Err("no object selected".to_string()),
+            },
+        };
+        if let Err(e) = result {
+            self.editor.status = format!("Objects: {e}");
+        }
+        self.heightfield_rev_guard();
+        self.mark_interacting();
     }
 
     fn colour_action(&mut self, action: ColourAction) {
@@ -3394,15 +4184,33 @@ impl WindowState {
         }
         match &event.logical_key {
             Key::Named(NamedKey::Delete) | Key::Named(NamedKey::Backspace) => {
-                if let Some(id) = self.editor.selected_node.clone() {
+                if self.editor.objects_panel_visible() {
+                    if let Some(name) = self.editor.selected_object.clone() {
+                        if let Err(e) = self.editor.remove_object(&name) {
+                            self.editor.status = e;
+                        }
+                        self.mark_interacting();
+                    }
+                } else if let Some(id) = self.editor.selected_node.clone() {
                     if let Err(e) = self.editor.delete_node(&id) {
                         self.editor.status = e;
                     }
                     self.mark_interacting();
                 }
             }
+            Key::Named(NamedKey::Enter) if self.editor.tool == Tool::River => {
+                self.carve_action(CarveAction::Finish);
+            }
+            Key::Named(NamedKey::Enter) if self.editor.tool == Tool::Road => {
+                self.carve_action(CarveAction::Finish);
+            }
             Key::Named(NamedKey::Escape) => {
                 self.drag = DragState::None;
+                if self.editor.tool == Tool::River {
+                    self.editor.cancel_river();
+                } else if self.editor.tool == Tool::Road {
+                    self.editor.cancel_road();
+                }
                 self.window.request_redraw();
             }
             Key::Character(s) => match s.as_str() {
@@ -3413,6 +4221,16 @@ impl WindowState {
                 "5" => self.editor.tool = Tool::Flatten,
                 "6" => self.editor.tool = Tool::PaintMask,
                 "7" => self.editor.tool = Tool::PaintSplat,
+                "8" => self.editor.tool = Tool::River,
+                "9" => self.editor.tool = Tool::Road,
+                "0" => {
+                    self.editor.tool = Tool::Object;
+                    self.editor.show_objects_panel = true;
+                }
+                "b" | "B" => {
+                    self.editor.toggle_objects_panel();
+                    self.mark_interacting();
+                }
                 "v" | "V" => {
                     self.editor.cycle_view_mode();
                     self.mark_interacting();
@@ -3779,7 +4597,7 @@ fn print_help() {
     println!(
         "terrane-app {APP_VERSION} - Terrane interactive editor and node graph\n\n\
 Usage:\n  terrane-app [options]\n\n\
-Options:\n  --open PATH          Open a .terrane project at startup\n  --width N            Window or snapshot width (default {DEFAULT_W})\n  --height N           Window or snapshot height (default {DEFAULT_H})\n  --backend NAME       auto, vulkan or gl (default auto)\n  --snapshot PATH      Render the editor UI offscreen to a PNG and exit\n  --select ID          Select a graph node in snapshot mode\n  --tool NAME          orbit, raise, lower, smooth, flatten, mask or splat\n  --view NAME          terrain, mask, splat or texture viewport view\n  --mask-name NAME     Active mask layer for mask view and painting\n  --material NAME      Active splat material for assignment and painting\n  --colour-layer NAME  Active albedo layer in the Colour panel (Texture view)\n  --bench-preview      Benchmark the offscreen preview path and exit\n  --frames N           Frame count for --smoke or --bench-preview\n  --smoke              Open the window, render a few frames, test brush/undo, exit\n  --version            Print the version\n  --help               Print this help\n\n\
+Options:\n  --open PATH          Open a .terrane project at startup\n  --width N            Window or snapshot width (default {DEFAULT_W})\n  --height N           Window or snapshot height (default {DEFAULT_H})\n  --backend NAME       auto, vulkan or gl (default auto)\n  --snapshot PATH      Render the editor UI offscreen to a PNG and exit\n  --select ID          Select a graph node in snapshot mode\n  --tool NAME          orbit, raise, lower, smooth, flatten, mask, splat, river, road or object\n  --view NAME          terrain, mask, splat, texture, river, road or objects viewport view\n  --mask-name NAME     Active mask layer for mask view and painting\n  --material NAME      Active splat material for assignment and painting\n  --colour-layer NAME  Active albedo layer in the Colour panel (Texture view)\n  --objects-panel      Show the Objects panel in the left panel (snapshot or window)\n  --bench-preview      Benchmark the offscreen preview path and exit\n  --frames N           Frame count for --smoke or --bench-preview\n  --smoke              Open the window, render a few frames, test brush/undo, exit\n  --version            Print the version\n  --help               Print this help\n\n\
 Controls:\n  Right-drag orbit, Shift+right-drag pan, wheel zoom, 1-7 tools, V cycles view\n  Left-drag paints height, mask or splat with the active brush, or orbits with Orbit\n  Graph: drag nodes, drag from a port to a port to connect, right-click a link to delete\n  Ctrl+Z undo, Ctrl+Shift+Z / Ctrl+Y redo, Ctrl+S save, Ctrl+O open, Ctrl+N new\n  G evaluate graph, M colour/shaded, R reset camera, Delete removes selected node"
     );
 }
@@ -3890,7 +4708,89 @@ mod tests {
                 assert!(r.x >= cp.x && r.right() <= cp.right());
                 assert!(r.y >= cp.y && r.bottom() <= cp.bottom());
             }
+            for (_, r) in carve_action_rects(&l) {
+                assert!(r.x >= l.left.x && r.right() <= l.left.right());
+                assert!(r.y >= l.left.y && r.bottom() <= l.left.bottom());
+            }
+            let ed = Editor::new_default();
+            let mut ed = ed;
+            ed.tool = Tool::Road;
+            for row in carve_rows(&ed, &l) {
+                assert!(row.minus.y >= l.left.y && row.minus.bottom() <= l.left.bottom());
+                assert!(row.plus.y >= l.left.y && row.plus.bottom() <= l.left.bottom());
+            }
+            for (_, r) in objects_action_rects(&l) {
+                assert!(r.x >= l.left.x && r.right() <= l.left.right());
+                assert!(r.y >= l.left.y && r.bottom() <= l.left.bottom());
+            }
+            ed.add_primitive("box").unwrap();
+            for (_, r) in objects_list_rects(&ed, &l) {
+                assert!(r.x >= l.left.x && r.right() <= l.left.right());
+                assert!(r.y >= l.left.y && r.bottom() <= l.left.bottom());
+            }
         }
+    }
+
+    #[test]
+    fn snapshot_args_support_river_road_object_views_and_objects_panel() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ed = Editor::new_default();
+        ed.add_primitive("box").unwrap();
+        ed.tool = Tool::River;
+        ed.river_click(0.1, 0.5);
+        ed.river_click(0.9, 0.5);
+        ed.finish_river().unwrap();
+        ed.tool = Tool::Road;
+        ed.road_click(0.1, 0.2);
+        ed.road_click(0.9, 0.2);
+        ed.finish_road().unwrap();
+        let path = dir.path().join("v5.terrane");
+        ed.save(&path).unwrap();
+        let base = Args {
+            open: Some(path),
+            width: 960,
+            height: 640,
+            snapshot: None,
+            bench_preview: false,
+            frames: 1,
+            smoke: false,
+            select: None,
+            tool: Some("river".into()),
+            view: Some("objects".into()),
+            mask_name: None,
+            material: None,
+            colour_layer: None,
+            objects_panel: true,
+            backend: "auto".into(),
+            version: false,
+            help: false,
+        };
+        let loaded = load_editor_for(&base).unwrap();
+        assert_eq!(loaded.tool, Tool::River);
+        assert_eq!(loaded.view_mode, ViewMode::Objects);
+        assert!(loaded.objects_panel_visible());
+        assert_eq!(loaded.rivers.len(), 1);
+        assert_eq!(loaded.roads.len(), 1);
+        assert_eq!(loaded.objects.len(), 1);
+        assert!(loaded.overlay_rgb().is_some());
+        for (tool, view) in [("road", "river"), ("object", "road"), ("orbit", "terrain")] {
+            let args = Args {
+                tool: Some(tool.into()),
+                view: Some(view.into()),
+                objects_panel: false,
+                ..base.clone()
+            };
+            let loaded = load_editor_for(&args).unwrap();
+            assert_eq!(loaded.tool, Tool::parse(tool).unwrap());
+            assert_eq!(loaded.view_mode, ViewMode::parse(view).unwrap());
+            assert!(loaded.overlay_rgb().is_some() || loaded.view_mode == ViewMode::Terrain);
+        }
+        let mut bad = base;
+        bad.view = Some("nope".into());
+        assert!(load_editor_for(&bad).is_err());
+        bad.view = Some("objects".into());
+        bad.tool = Some("nope".into());
+        assert!(load_editor_for(&bad).is_err());
     }
 
     #[test]
@@ -3915,6 +4815,7 @@ mod tests {
             mask_name: None,
             material: None,
             colour_layer: Some(second.clone()),
+            objects_panel: false,
             backend: "auto".into(),
             version: false,
             help: false,

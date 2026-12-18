@@ -385,3 +385,75 @@ mask and splat views. Terrain and Shaded views upload `MaterialMaps` to
 or non-default channel settings, so old projects render unchanged. Snapshot
 mode adds `--colour-layer NAME`; the editor has no file picker for PNGs, so
 textures are imported with the CLI or MCP and opened from the project.
+
+## D35. Rivers are one-way cuts from the first point height
+
+A river bed is defined relative to the terrain height at the first path point,
+minus `depth` and minus `bed_slope * s` along the resampled arc length, plus
+deterministic flow-aligned fBm ripples controlled by `flow_detail`. Meander is
+lateral fBm offset in metres before resampling. Inside the half width the
+channel reaches the bed; over `bank_falloff` metres outside it a smoothstep
+blend returns to the existing terrain. Rivers only ever cut, so a river can
+never raise a ridge or fill a valley, and carving is per-cell deterministic.
+Several rivers are carved in list order into the same heightfield. The mask is
+produced only when a name is supplied: `1` in the channel, fading over the
+banks, matching the carve weight. Stored specs keep disabled rivers in the
+project; carving them produces a zero report.
+
+## D36. Roads use a smoothed centreline, a crowned surface and exact mode clamps
+
+Roads sample the terrain height along the path, smooth that profile with a
+triangular moving average over `smoothing` metres (`0` disables), and apply a
+parabolic crown across `width`. Shoulders blend the crowned surface to the
+natural terrain over `shoulder` metres. Outside the shoulder, cut fills by
+`max_cut_slope` and fill raises by `max_fill_slope` metres per metre of run.
+The `cut` and `fill` modes are enforced with an exact clamp against the
+natural height, so `cut` can never raise a cell and `fill` can never lower
+one; `both` does either. The road mask is `1` on the surface and fades across
+the shoulder. Like rivers, carving accumulates on the current heightfield and
+`remove` deletes only the stored spec.
+
+## D37. Format v5 is a header-only extension; OBJ meshes are embedded
+
+Version 5 keeps the v4 payload bytes, channels and texture data unchanged and
+adds optional `rivers`, `roads` and `objects` arrays to the JSON header.
+Readers accept versions 1 to 5 and rewrite older files as v5; headers older
+than v5 that contain the new arrays are rejected, and all new fields are
+validated on read and write (unique names, points in `0..=1`, positive sizes
+and slopes, valid mesh indices and finite coordinates). OBJ objects embed
+their parsed vertices and triangles in the header so a project is
+self-contained and needs no external mesh file. Imported OBJ data is limited
+to 200,000 vertices and 400,000 triangles.
+
+## D38. Objects share the terrain pass through fragment depth
+
+The terrain shader ray-marches the heightfield, so ordinary depth-buffer
+compositing is not available for free. The shader now writes perspective
+fragment depth for the hit surface (`near = world * 0.01`, `far = world * 30`,
+sky = 1.0) and the terrain pass uses a `Depth32Float` attachment (compare
+always, write on). Mesh objects draw in the same pass after the terrain with
+depth compare less and write on, using centred render coordinates from
+`terrane_core::render_meshes` and flat face normals lit by the same sun and
+ambient terms. This keeps object occlusion correct without a second scene
+pass. Wireframe mode and the editor's live preview do not draw objects; the
+editor shows footprints in its Objects view, and `terrane render` plus the
+editor snapshots use the full path. OBJ scene export writes `o terrain` then
+one `o <name>` group per object with world coordinates; STL appends object
+triangles to the same binary mesh. The CLI, MCP and editor use the scene
+export by default and keep terrain-only helpers for callers that need them.
+
+## D39. Editor carving and object edits reuse the snapshot undo stack
+
+The River and Road tools collect viewport points into a draft polyline and
+only modify the project on Finish (Enter or button): one snapshot records the
+heightfield, masks, specs and object list, then `carve_rivers`/`carve_roads`
+runs with the selected settings, the spec replaces any same-name spec, and the
+`river`/`road` mask replaces any same-name mask. Cancel and Undo point edit
+only the draft and add no undo step. The Objects panel edits position,
+rotation, scale, offset, snap and membership through `record()` snapshots, and
+the Object tool moves the selected object on a viewport click. River, Road
+and Objects views reuse the `LiveTerrain` overlay path: stored masks when
+present, otherwise a non-destructive carve preview for corridor views, and
+`object_footprint_mask` for object footprints. Snapshot flags were extended
+with `--view river|road|objects`, `--tool river|road|object` and
+`--objects-panel`.

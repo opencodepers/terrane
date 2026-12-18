@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run all Terrane benchmarks (core, render, editor and masks/splats).
+# Run all Terrane benchmarks (core, render, editor, masks/splats, textures and carving/objects).
 # Usage: scripts/bench-all.sh
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -12,3 +12,5 @@ echo
 bash "$ROOT/scripts/bench-masks.sh"
 echo
 bash "$ROOT/scripts/bench-textures.sh"
+echo
+bash "$ROOT/scripts/bench-carve.sh"

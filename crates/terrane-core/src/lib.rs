@@ -6,6 +6,7 @@
 //! output for any thread count.
 
 pub mod brush;
+pub mod carve;
 pub mod color;
 pub mod erosion;
 pub mod format;
@@ -16,10 +17,15 @@ pub mod maps;
 pub mod mask;
 pub mod mesh;
 pub mod noise;
+pub mod objects;
 pub mod palette;
 pub mod presets;
 
 pub use brush::{apply_brush, BrushReport, BrushStroke, BrushTool};
+pub use carve::{
+    carve_rivers, carve_roads, validate_rivers, validate_roads, CutFillMode, RiverCarveResult,
+    RiverReport, RiverSpec, RoadCarveResult, RoadReport, RoadSpec,
+};
 pub use color::{
     bake_color, AlbedoConfig, AlbedoKind, AlbedoLayer, BakedColor, BlendMode, LayerMask,
     NormalConfig, RoughnessConfig, Texture, TextureKind, TextureRef,
@@ -36,7 +42,11 @@ pub use mask::{
     apply_mask_op, apply_mask_op_sized, blend_generated_with_mask, load_mask_png, paint_mask,
     MaskCombine, MaskGenerator, MaskLayer, MaskOp, MaskPaintReport, SplatMap,
 };
-pub use mesh::{export_obj, export_stl, mesh_stride};
+pub use mesh::{export_obj, export_obj_scene, export_stl, export_stl_scene, mesh_stride};
+pub use objects::{
+    load_obj_file, object_footprint_mask, parse_obj, render_meshes, scene_meshes, validate_objects,
+    MeshObject, MeshObjectKind, WorldMesh,
+};
 
 /// Crate version, kept in step with the workspace version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -148,4 +148,80 @@ echo "[16/16] Splat-weighted 3D terrain and texture/colour editor views"
 "$APP_BIN" --open "$WORK/alpine-after.terrane" --snapshot "$OUT/editor-textured.png" \
   --width 1440 --height 900 --view terrain --colour-layer snow --backend vulkan
 
+echo "[17/19] River carving, road over hill and mesh objects"
+"$BIN" gen --out "$WORK/river.terrane" --generator fbm --frequency 1.7 --octaves 6 \
+  --seed 11 --size 1024 --name river-landscape --world-size 4096 --height-scale 170 \
+  --sea-level 0 --json >/dev/null
+"$BIN" river carve --in "$WORK/river.terrane" --name main \
+  --points "0.08,0.32;0.28,0.45;0.5,0.42;0.72,0.55;0.93,0.68" \
+  --width 140 --depth 9 --bed-slope 0.004 --meander 32 --meander-frequency 1.6 \
+  --bank-falloff 220 --flow-detail 0.55 --mask river --json >/dev/null
+"$BIN" gen --out "$WORK/road.terrane" --generator fbm --frequency 2.0 --octaves 7 \
+  --seed 17 --size 1024 --name road-landscape --world-size 4096 --height-scale 360 \
+  --sea-level 0 --json >/dev/null
+"$BIN" road carve --in "$WORK/road.terrane" --name pass \
+  --points "0.05,0.74;0.24,0.6;0.48,0.54;0.72,0.38;0.95,0.28" \
+  --width 64 --shoulder 20 --mode both --max-cut-slope 1.2 --max-fill-slope 1.2 \
+  --crown 0.25 --smoothing 36 --mask road --json >/dev/null
+"$BIN" mask export --in "$WORK/river.terrane" --name river --out "$OUT/mask-river.png" --json >/dev/null
+"$BIN" mask export --in "$WORK/road.terrane" --name road --out "$OUT/mask-road.png" --json >/dev/null
+"$BIN" render --in "$WORK/river.terrane" --out "$OUT/river-carved.png" \
+  --mode colour --width 1440 --height 900 \
+  --azimuth 205 --elevation 30 --zoom 1.3 \
+  --target-x 0.5 --target-z 0.48 --sun-azimuth 292 --sun-altitude 25 --json
+"$BIN" render --in "$WORK/road.terrane" --out "$OUT/road-over-hill.png" \
+  --mode colour --width 1440 --height 900 \
+  --azimuth 235 --elevation 26 --zoom 1.65 \
+  --target-x 0.52 --target-z 0.5 --sun-azimuth 300 --sun-altitude 24 --json
+
+echo "[18/19] Terrain with mesh objects (box, cylinder, cone and imported OBJ)"
+"$BIN" gen --out "$WORK/objects.terrane" --generator fbm --frequency 2.2 --octaves 8 \
+  --seed 23 --size 1024 --name objects-landscape --world-size 4096 --height-scale 700 \
+  --sea-level 0 --json >/dev/null
+cat > "$WORK/shrine.obj" <<'OBJ'
+# four-sided shrine obelisk
+v -1 0 -1
+v 1 0 -1
+v 1 0 1
+v -1 0 1
+v -0.6 8 -0.6
+v 0.6 8 -0.6
+v 0.6 8 0.6
+v -0.6 8 0.6
+v 0 11 0
+f 1 2 3 4
+f 1 2 6 5
+f 2 3 7 6
+f 3 4 8 7
+f 4 1 5 8
+f 5 6 9
+f 6 7 9
+f 7 8 9
+f 8 5 9
+OBJ
+"$BIN" object add --in "$WORK/objects.terrane" --name lodge --kind box \
+  --position "0.43,0.52" --width 170 --depth 110 --height 70 --rotation 25 --json >/dev/null
+"$BIN" object add --in "$WORK/objects.terrane" --name watchtower --kind cylinder \
+  --position "0.50,0.47" --radius 20 --height 150 --segments 16 --json >/dev/null
+"$BIN" object add --in "$WORK/objects.terrane" --name beacon --kind cone \
+  --position "0.56,0.55" --radius 42 --height 170 --segments 14 --json >/dev/null
+"$BIN" object add --in "$WORK/objects.terrane" --name shrine --kind obj \
+  --position "0.37,0.57" --obj "$WORK/shrine.obj" --scale 14 --rotation 15 --json >/dev/null
+"$BIN" export --in "$WORK/objects.terrane" --out "$WORK/objects-scene.obj" --format obj \
+  --max-vertices 512 --json >/dev/null
+"$BIN" export --in "$WORK/objects.terrane" --out "$WORK/objects-scene.stl" --format stl \
+  --max-vertices 512 --json >/dev/null
+"$BIN" render --in "$WORK/objects.terrane" --out "$OUT/objects-terrain.png" \
+  --mode colour --width 1440 --height 900 \
+  --azimuth 205 --elevation 26 --zoom 3.2 \
+  --target-x 0.47 --target-z 0.52 --sun-azimuth 295 --sun-altitude 26 --json
+
+echo "[19/19] Editor river, road and objects views (offscreen llvmpipe)"
+"$APP_BIN" --open "$WORK/river.terrane" --snapshot "$OUT/editor-river.png" \
+  --width 1440 --height 900 --tool river --view river --backend vulkan
+"$APP_BIN" --open "$WORK/road.terrane" --snapshot "$OUT/editor-road.png" \
+  --width 1440 --height 900 --tool road --view road --backend vulkan
+"$APP_BIN" --open "$WORK/objects.terrane" --snapshot "$OUT/editor-objects.png" \
+  --width 1440 --height 900 --tool object --view objects --objects-panel --backend vulkan
+
 ls -la "$OUT"

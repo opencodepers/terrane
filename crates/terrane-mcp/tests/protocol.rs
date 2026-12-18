@@ -59,7 +59,7 @@ fn ping_returns_empty_object() {
 fn tools_list_contains_all_tools_with_schemas() {
     let resp = handle_request(&rpc("tools/list", json!({}))).unwrap();
     let tools = resp["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 26);
+    assert_eq!(tools.len(), 36);
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     for expected in [
         "terrane_list_presets",
@@ -88,6 +88,16 @@ fn tools_list_contains_all_tools_with_schemas() {
         "terrane_albedo_normal",
         "terrane_albedo_clear",
         "terrane_bake",
+        "terrane_river_carve",
+        "terrane_river_list",
+        "terrane_river_remove",
+        "terrane_road_carve",
+        "terrane_road_list",
+        "terrane_road_remove",
+        "terrane_object_add",
+        "terrane_object_list",
+        "terrane_object_move",
+        "terrane_object_remove",
     ] {
         assert!(names.contains(&expected), "missing tool {expected}");
     }
@@ -414,6 +424,23 @@ fn render_tool_writes_image_when_gpu_available() {
     assert_eq!(content[1]["type"], "image");
     assert_eq!(content[1]["mimeType"], "image/png");
     assert!(!content[1]["data"].as_str().unwrap().is_empty());
+    tool_json(
+        "terrane_object_add",
+        json!({"input": input, "name": "marker", "kind": "box", "position": [0.5, 0.5], "width": 80.0, "height": 120.0}),
+    );
+    let result = tool_call(
+        "terrane_render",
+        json!({"input": input, "output": out, "width": 96, "height": 64}),
+    );
+    assert_eq!(result["isError"], false, "{result}");
+    let content = result["content"].as_array().unwrap();
+    let text: Value = serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(text["objects"], 1);
+    let result = tool_call(
+        "terrane_render",
+        json!({"input": input, "output": out, "width": 96, "height": 64}),
+    );
+    let content = result["content"].as_array().unwrap();
     let text: Value = serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(text["width"], 96);
     assert!(out.exists());
@@ -486,7 +513,7 @@ fn binary_session_over_stdio() {
     assert_eq!(lines.len(), 4, "notification must not get a response");
     assert_eq!(lines[0]["id"], 1);
     assert_eq!(lines[1]["id"], 2);
-    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 26);
+    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 36);
     assert_eq!(lines[2]["result"]["isError"], false);
     assert_eq!(lines[3]["result"]["isError"], false);
     assert!(out_file.exists());
@@ -574,7 +601,7 @@ fn graph_run_tool_saves_project_and_validate_reads_it() {
     assert_eq!(v["graph"]["order"], json!(["gen", "out"]));
 
     let info = tool_json("terrane_info", json!({"input": out}));
-    assert_eq!(info["format_version"], 4);
+    assert_eq!(info["format_version"], 5);
     assert_eq!(info["graph"]["nodes"], 2);
     assert_eq!(info["graph"]["output"], "out");
 
@@ -621,7 +648,7 @@ fn brush_tool_modifies_heightfield_and_keeps_embedded_graph() {
     assert!(v["brush"]["max_delta"].as_f64().unwrap() > 0.2);
     assert_eq!(v["graph_embedded"], true);
     let after = tool_json("terrane_info", json!({"input": brushed}));
-    assert_eq!(after["format_version"], 4);
+    assert_eq!(after["format_version"], 5);
     assert_eq!(after["graph"]["nodes"], 2);
     assert!(after["max"].as_f64().unwrap() > before["max"].as_f64().unwrap());
 
@@ -773,7 +800,7 @@ fn mask_tools_generate_operations_and_paint() {
     }
 
     let info = tool_json("terrane_info", json!({"input": project}));
-    assert_eq!(info["format_version"], 4);
+    assert_eq!(info["format_version"], 5);
     let masks = info["masks"].as_array().unwrap();
     assert_eq!(masks.len(), 10);
     assert!(masks.iter().any(|m| m == "painted"));
@@ -950,7 +977,7 @@ fn mask_and_splat_tools_upgrade_v2_projects_and_preserve_heightfield() {
     );
     assert_eq!(v["width"], 32);
     let info = tool_json("terrane_info", json!({"input": out}));
-    assert_eq!(info["format_version"], 4);
+    assert_eq!(info["format_version"], 5);
     assert_eq!(info["masks"], json!(["slope"]));
     assert_eq!(info["mean"], info_before["mean"]);
     assert_eq!(info["min"], info_before["min"]);
@@ -1096,7 +1123,7 @@ fn texture_and_albedo_tools_bake_colour_maps_deterministically() {
     assert_eq!(v["normal"]["texture"]["texture"], "rock-normal");
 
     let info = tool_json("terrane_info", json!({"input": project}));
-    assert_eq!(info["format_version"], 4);
+    assert_eq!(info["format_version"], 5);
     assert_eq!(info["textures"].as_array().unwrap().len(), 3);
     assert_eq!(info["albedo"]["layer_count"], 6);
     assert!((info["albedo"]["roughness"]["base"].as_f64().unwrap() - 0.45).abs() < 1e-5);
@@ -1306,11 +1333,364 @@ fn v3_projects_open_and_rewrite_as_v4_through_albedo_tools() {
         json!({"project": v3, "out": out, "png": png, "name": "c", "kind": "albedo"}),
     );
     let after = tool_json("terrane_info", json!({"input": out}));
-    assert_eq!(after["format_version"], 4);
+    assert_eq!(after["format_version"], 5);
     assert_eq!(after["width"], 32);
     assert_eq!(after["mean"], before["mean"]);
     assert_eq!(after["min"], before["min"]);
     assert_eq!(after["max"], before["max"]);
     assert_eq!(after["textures"].as_array().unwrap().len(), 1);
     assert_eq!(after["textures"][0]["name"], "c");
+}
+
+#[test]
+fn river_tools_carve_list_remove_and_are_deterministic() {
+    let dir = tempdir().unwrap();
+    let input = dir.path().join("in.terrane");
+    tool_json(
+        "terrane_generate",
+        json!({"out": input, "size": 48, "seed": 4}),
+    );
+    let before = tool_json("terrane_info", json!({"input": input}));
+    let args = json!({
+        "input": input,
+        "name": "main",
+        "points": "0.1,0.5;0.9,0.5",
+        "width": 90.0,
+        "depth": 14.0,
+        "bed_slope": 0.02,
+        "meander": 15.0,
+        "flow_detail": 0.6,
+        "meander_seed": 9,
+        "mask": "river",
+    });
+    let v = tool_json("terrane_river_carve", args.clone());
+    assert_eq!(v["river"], "main");
+    assert_eq!(v["mask"], "river");
+    assert_eq!(v["river_count"], 1);
+    assert_eq!(v["mask_count"], 1);
+    assert!(v["report"]["carved_cells"].as_u64().unwrap() > 10);
+    assert!(v["report"]["max_cut_m"].as_f64().unwrap() > 0.0);
+
+    let info = tool_json("terrane_info", json!({"input": input}));
+    assert_eq!(info["format_version"], 5);
+    assert_eq!(info["river_count"], 1);
+    assert_eq!(info["rivers"][0]["name"], "main");
+    assert!((info["rivers"][0]["points"][0][0].as_f64().unwrap() - 0.1).abs() < 1e-5);
+    assert!((info["rivers"][0]["points"][0][1].as_f64().unwrap() - 0.5).abs() < 1e-5);
+    assert_ne!(info["mean"], before["mean"]);
+    assert!(info["masks"].as_array().unwrap().contains(&json!("river")));
+
+    // Deterministic: the same spec on a copy produces identical heights.
+    let copy = dir.path().join("copy.terrane");
+    tool_json(
+        "terrane_generate",
+        json!({"out": copy, "size": 48, "seed": 4}),
+    );
+    let mut args2 = args.clone();
+    args2["input"] = json!(copy);
+    args2["output"] = json!(dir.path().join("copy-out.terrane"));
+    tool_json("terrane_river_carve", args2);
+    let a = terrane_core::format::load(&input).unwrap();
+    let b = terrane_core::format::load(&dir.path().join("copy-out.terrane")).unwrap();
+    assert_eq!(a.data, b.data);
+
+    // Point arrays are accepted too, and a second river is appended.
+    let v2 = tool_json(
+        "terrane_river_carve",
+        json!({"input": input, "name": "tributary", "points": [[0.5, 0.1], [0.5, 0.9]], "width": 40.0, "depth": 6.0}),
+    );
+    assert_eq!(v2["river_count"], 2);
+
+    let list = tool_json("terrane_river_list", json!({"input": input}));
+    assert_eq!(list["count"], 2);
+    assert_eq!(list["rivers"][1]["name"], "tributary");
+    assert!(list["masks"].as_array().unwrap().contains(&json!("river")));
+
+    let carved = tool_json("terrane_info", json!({"input": input}));
+    let removed = tool_json(
+        "terrane_river_remove",
+        json!({"input": input, "name": "main"}),
+    );
+    assert_eq!(removed["river_count"], 1);
+    let after = tool_json("terrane_info", json!({"input": input}));
+    assert_eq!(after["river_count"], 1);
+    assert_eq!(after["rivers"][0]["name"], "tributary");
+    assert_eq!(after["mean"], carved["mean"]);
+
+    for (args, needle) in [
+        (
+            json!({"input": input, "name": "bad", "points": "0.5,0.5", "width": 20.0, "depth": 5.0}),
+            "at least two",
+        ),
+        (
+            json!({"input": input, "points": "0.1,0.5;0.9,0.5", "width": 20.0, "depth": 5.0}),
+            "name",
+        ),
+        (
+            json!({"input": input, "name": "bad", "points": "0.1,0.5;0.9,0.5", "width": 20.0, "depth": 5.0, "mask": "bad:name"}),
+            "mask",
+        ),
+        (
+            json!({"input": input, "name": "bad", "points": [[0.1, 0.5], [2.0, 0.5]], "width": 20.0, "depth": 5.0}),
+            "outside",
+        ),
+    ] {
+        let r = tool_call("terrane_river_carve", args);
+        assert_eq!(r["isError"], true, "expected error: {r}");
+        let text = r["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains(needle), "expected '{needle}' in '{text}'");
+    }
+    let r = tool_call(
+        "terrane_river_remove",
+        json!({"input": input, "name": "nope"}),
+    );
+    assert_eq!(r["isError"], true);
+    assert!(r["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("not found"));
+}
+
+#[test]
+fn road_tools_carve_modes_list_and_remove() {
+    let dir = tempdir().unwrap();
+    let input = dir.path().join("in.terrane");
+    tool_json(
+        "terrane_generate",
+        json!({"out": input, "size": 64, "seed": 11}),
+    );
+    let cut = tool_json(
+        "terrane_road_carve",
+        json!({"input": input, "name": "cut-only", "points": "0.05,0.5;0.95,0.45", "width": 60.0, "shoulder": 8.0, "mode": "cut", "max_cut_slope": 0.8, "smoothing": 40.0, "mask": "road"}),
+    );
+    assert_eq!(cut["road"], "cut-only");
+    assert_eq!(cut["mode"], "cut");
+    assert_eq!(cut["report"]["fill_cells"], 0);
+    assert!(cut["report"]["cut_cells"].as_u64().unwrap() > 5);
+    assert_eq!(cut["road_count"], 1);
+    let info = tool_json("terrane_info", json!({"input": input}));
+    assert_eq!(info["format_version"], 5);
+    assert_eq!(info["road_count"], 1);
+    assert_eq!(info["roads"][0]["name"], "cut-only");
+    assert_eq!(info["roads"][0]["mode"], "cut");
+    assert!(info["masks"].as_array().unwrap().contains(&json!("road")));
+
+    let fill_in = dir.path().join("fill.terrane");
+    tool_json(
+        "terrane_generate",
+        json!({"out": fill_in, "size": 64, "seed": 11}),
+    );
+    let fill = tool_json(
+        "terrane_road_carve",
+        json!({"input": fill_in, "name": "fill-only", "points": [[0.05, 0.5], [0.95, 0.45]], "width": 60.0, "mode": "fill", "crown": 0.2}),
+    );
+    assert_eq!(fill["mode"], "fill");
+    assert_eq!(fill["report"]["cut_cells"], 0);
+    assert!(fill["report"]["fill_cells"].as_u64().unwrap() > 0);
+    let list = tool_json("terrane_road_list", json!({"input": fill_in}));
+    assert_eq!(list["count"], 1);
+    assert_eq!(list["roads"][0]["mode"], "fill");
+
+    let removed = tool_json(
+        "terrane_road_remove",
+        json!({"input": input, "name": "cut-only"}),
+    );
+    assert_eq!(removed["road_count"], 0);
+    assert_eq!(
+        tool_json("terrane_road_list", json!({"input": input}))["count"],
+        0
+    );
+
+    for (args, needle) in [
+        (
+            json!({"input": input, "name": "x", "points": "0.1,0.5;0.9,0.5", "width": 20.0, "mode": "tunnel"}),
+            "unknown road mode",
+        ),
+        (
+            json!({"input": input, "name": "x", "points": "0.1,0.5;0.9,0.5", "width": -3.0}),
+            "width",
+        ),
+        (
+            json!({"input": input, "points": "0.1,0.5;0.9,0.5", "width": 20.0}),
+            "name",
+        ),
+    ] {
+        let r = tool_call("terrane_road_carve", args);
+        assert_eq!(r["isError"], true, "expected error: {r}");
+        let text = r["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains(needle), "expected '{needle}' in '{text}'");
+    }
+    let r = tool_call(
+        "terrane_road_remove",
+        json!({"input": input, "name": "missing"}),
+    );
+    assert_eq!(r["isError"], true);
+}
+
+#[test]
+fn object_tools_add_list_move_remove_and_export_scene() {
+    let dir = tempdir().unwrap();
+    let input = dir.path().join("in.terrane");
+    tool_json(
+        "terrane_generate",
+        json!({"out": input, "size": 32, "seed": 5}),
+    );
+    let obj_file = dir.path().join("tetra.obj");
+    std::fs::write(
+        &obj_file,
+        "v 0 0 0\nv 8 0 0\nv 0 0 8\nv 0 8 0\nf 1 3 2\nf 1 2 4\nf 2 3 4\nf 3 1 4\n",
+    )
+    .unwrap();
+
+    let box_v = tool_json(
+        "terrane_object_add",
+        json!({"input": input, "name": "crate", "kind": "box", "position": [0.25, 0.3], "width": 40.0, "depth": 20.0, "height": 15.0}),
+    );
+    assert_eq!(box_v["object"]["kind"]["type"], "box");
+    assert_eq!(box_v["object_count"], 1);
+    let cyl_v = tool_json(
+        "terrane_object_add",
+        json!({"input": input, "name": "tower", "kind": "cylinder", "position": "0.5,0.5", "radius": 6.0, "height": 30.0, "segments": 12, "rotation": 30.0, "scale": 1.5}),
+    );
+    assert_eq!(cyl_v["object"]["kind"]["type"], "cylinder");
+    assert_eq!(cyl_v["object"]["kind"]["segments"], 12);
+    let cone_v = tool_json(
+        "terrane_object_add",
+        json!({"input": input, "name": "peak", "kind": "cone", "position": [0.75, 0.7], "radius": 9.0, "height": 22.0, "segments": 8, "offset": 2.0, "snap_to_terrain": false}),
+    );
+    assert_eq!(cone_v["object"]["kind"]["type"], "cone");
+    assert_eq!(cone_v["object"]["snap_to_terrain"], false);
+    let obj_v = tool_json(
+        "terrane_object_add",
+        json!({"input": input, "name": "tetra", "kind": "obj", "position": [0.4, 0.6], "obj_path": obj_file}),
+    );
+    assert_eq!(obj_v["object"]["kind"]["type"], "obj");
+    assert_eq!(obj_v["object"]["vertices"], 4);
+    assert_eq!(obj_v["object"]["triangles"], 4);
+    assert_eq!(obj_v["object_count"], 4);
+
+    let list = tool_json("terrane_object_list", json!({"input": input}));
+    assert_eq!(list["count"], 4);
+    let names: Vec<&str> = list["objects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, vec!["crate", "tower", "peak", "tetra"]);
+    let info = tool_json("terrane_info", json!({"input": input}));
+    assert_eq!(info["format_version"], 5);
+    assert_eq!(info["object_count"], 4);
+    assert_eq!(info["objects"][3]["kind"]["type"], "obj");
+
+    let moved = tool_json(
+        "terrane_object_move",
+        json!({"input": input, "name": "crate", "position": "0.6,0.2", "rotation": 45.0, "scale": 2.0, "offset": 3.0}),
+    );
+    assert!((moved["object"]["position"][0].as_f64().unwrap() - 0.6).abs() < 1e-5);
+    assert!((moved["object"]["position"][1].as_f64().unwrap() - 0.2).abs() < 1e-5);
+    assert_eq!(moved["object"]["rotation_deg"], 45.0);
+    assert_eq!(moved["object"]["scale"], 2.0);
+    assert_eq!(moved["object"]["offset_m"], 3.0);
+    assert_eq!(moved["object"]["snap_to_terrain"], true);
+    let moved2 = tool_json(
+        "terrane_object_move",
+        json!({"input": input, "name": "tower", "snap_to_terrain": false, "scale": 0.5}),
+    );
+    assert_eq!(moved2["object"]["snap_to_terrain"], false);
+    assert_eq!(moved2["object"]["scale"], 0.5);
+    assert_eq!(moved2["object"]["position"], json!([0.5, 0.5]));
+
+    // OBJ and STL exports include the stored objects in one scene.
+    let obj_out = dir.path().join("scene.obj");
+    let obj_exp = tool_json(
+        "terrane_export",
+        json!({"input": input, "output": obj_out, "format": "obj", "stride": 4, "max_vertices": 64}),
+    );
+    assert_eq!(obj_exp["objects"], 4);
+    let text = std::fs::read_to_string(&obj_out).unwrap();
+    assert!(text.contains("o terrain"));
+    assert!(text.contains("o crate"));
+    assert!(text.contains("o tower"));
+    assert!(text.contains("o peak"));
+    assert!(text.contains("o tetra"));
+    assert!(text.contains("# objects 80"));
+    let stl_out = dir.path().join("scene.stl");
+    let stl_exp = tool_json(
+        "terrane_export",
+        json!({"input": input, "output": stl_out, "format": "stl", "stride": 4, "max_vertices": 64}),
+    );
+    assert_eq!(stl_exp["objects"], 4);
+    let stl_bytes = std::fs::read(&stl_out).unwrap();
+    let stl_tris = u32::from_le_bytes(stl_bytes[80..84].try_into().unwrap());
+    assert!(stl_tris >= 80);
+
+    let removed = tool_json(
+        "terrane_object_remove",
+        json!({"input": input, "name": "tetra"}),
+    );
+    assert_eq!(removed["object_count"], 3);
+    let list = tool_json("terrane_object_list", json!({"input": input}));
+    assert_eq!(list["count"], 3);
+    assert!(!list["objects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|o| o["name"] == "tetra"));
+
+    for (tool, args, needle) in [
+        (
+            "terrane_object_add",
+            json!({"input": input, "name": "crate", "kind": "box", "position": [0.5, 0.5]}),
+            "already exists",
+        ),
+        (
+            "terrane_object_add",
+            json!({"input": input, "name": "x", "kind": "sphere", "position": [0.5, 0.5]}),
+            "unknown object kind",
+        ),
+        (
+            "terrane_object_add",
+            json!({"input": input, "name": "x", "kind": "obj", "position": [0.5, 0.5]}),
+            "obj_path",
+        ),
+        (
+            "terrane_object_add",
+            json!({"input": input, "name": "bad:name", "kind": "box", "position": [0.5, 0.5]}),
+            "must not contain ':'",
+        ),
+        (
+            "terrane_object_add",
+            json!({"input": input, "name": "x", "kind": "box", "position": [1.5, 0.5]}),
+            "outside",
+        ),
+        (
+            "terrane_object_move",
+            json!({"input": input, "name": "nope", "scale": 2.0}),
+            "not found",
+        ),
+        (
+            "terrane_object_move",
+            json!({"input": input, "name": "crate"}),
+            "at least one",
+        ),
+        (
+            "terrane_object_move",
+            json!({"input": input, "name": "crate", "scale": 0.0}),
+            "scale",
+        ),
+        (
+            "terrane_object_remove",
+            json!({"input": input, "name": "nope"}),
+            "not found",
+        ),
+    ] {
+        let r = tool_call(tool, args);
+        assert_eq!(r["isError"], true, "{tool}: expected error {r}");
+        let text = r["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.contains(needle),
+            "{tool}: expected '{needle}' in '{text}'"
+        );
+    }
 }

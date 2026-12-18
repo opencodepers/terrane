@@ -14,12 +14,13 @@ fn print_enabled() -> bool {
 }
 use terrane_core::maps::{self, MapKind};
 use terrane_core::{
-    apply_brush, apply_mask_op_sized, bake_color, blend_generated_with_mask,
-    erode_hydraulic_masked, erode_thermal_masked, format, generate, load_mask_png, mesh,
-    paint_mask, presets, strata_hardness, AlbedoConfig, AlbedoKind, AlbedoLayer, BlendMode,
-    BrushStroke, BrushTool, ErosionParams, Heightfield, LayerMask, MaskCombine, MaskGenerator,
-    MaskLayer, MaskOp, Meta, NodeGraph, NormalConfig, RoughnessConfig, SplatMap, Texture,
-    TextureKind, TextureRef, ThermalParams,
+    apply_brush, apply_mask_op_sized, bake_color, blend_generated_with_mask, carve_rivers,
+    carve_roads, erode_hydraulic_masked, erode_thermal_masked, format, generate, load_mask_png,
+    load_obj_file, mesh, paint_mask, presets, strata_hardness, AlbedoConfig, AlbedoKind,
+    AlbedoLayer, BlendMode, BrushStroke, BrushTool, CutFillMode, ErosionParams, Heightfield,
+    LayerMask, MaskCombine, MaskGenerator, MaskLayer, MaskOp, MeshObject, MeshObjectKind, Meta,
+    NodeGraph, NormalConfig, RiverSpec, RoadSpec, RoughnessConfig, SplatMap, Texture, TextureKind,
+    TextureRef, ThermalParams,
 };
 
 #[derive(Parser, Debug)]
@@ -66,13 +67,19 @@ enum Command {
     Texture(TextureArgs),
     /// Edit the albedo colour layer stack and material channels
     Albedo(AlbedoArgs),
+    /// Carve and manage rivers in a project
+    River(RiverArgs),
+    /// Carve and manage roads in a project
+    Road(RoadArgs),
+    /// Place, list, move and remove mesh objects
+    Object(ObjectArgs),
     /// Bake colour, roughness and normal maps at grid resolution
     Bake(BakeArgs),
     /// Run a JSON file of jobs
     Batch(BatchArgs),
     /// Run the built-in MCP server over stdio
     Mcp,
-    /// List built-in terrain and erosion presets
+    /// List built-in terrain, erosion, river, road and object presets
     Presets(PresetsArgs),
 }
 
@@ -369,6 +376,9 @@ struct ExportArgs {
     /// Write derivative png8 maps as grayscale
     #[arg(long)]
     grey: bool,
+    /// Do not include stored mesh objects in OBJ/STL exports
+    #[arg(long)]
+    no_objects: bool,
     /// Print JSON
     #[arg(long)]
     json: bool,
@@ -1122,6 +1132,257 @@ struct PresetsArgs {
     json: bool,
 }
 
+#[derive(Args, Debug)]
+struct RiverArgs {
+    #[command(subcommand)]
+    command: RiverCommand,
+}
+
+#[derive(Subcommand, Debug)]
+enum RiverCommand {
+    /// Carve a river into the heightfield and store its spec
+    Carve(RiverCarveArgs),
+    /// List stored rivers
+    List(ProjectListArgs),
+    /// Remove a stored river (terrain stays carved)
+    Remove(PathNameArgs),
+}
+
+#[derive(Args, Debug)]
+struct RiverCarveArgs {
+    /// Input .terrane project
+    #[arg(long = "in")]
+    input: PathBuf,
+    /// Output .terrane project (default: overwrite input)
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// River name (replaces a stored river with the same name)
+    #[arg(long)]
+    name: String,
+    /// Path polyline: "x,y;x,y" pairs, whitespace separated pairs, or JSON [[x,y],...]
+    #[arg(long)]
+    points: String,
+    /// Full channel width in metres
+    #[arg(long)]
+    width: f32,
+    /// Carve depth in metres
+    #[arg(long)]
+    depth: f32,
+    /// Downstream bed grade in metres per metre
+    #[arg(long, default_value_t = 0.01)]
+    bed_slope: f32,
+    /// Meander lateral amplitude in metres
+    #[arg(long, default_value_t = 0.0)]
+    meander: f32,
+    /// Meander cycles per 1000 m
+    #[arg(long, default_value_t = 2.0)]
+    meander_frequency: f32,
+    /// Meander noise seed
+    #[arg(long, default_value_t = 1)]
+    meander_seed: u64,
+    /// Bank blend width outside the channel in metres
+    #[arg(long, default_value_t = 25.0)]
+    bank_falloff: f32,
+    /// Flow-aligned bed ripple strength in 0..1
+    #[arg(long, default_value_t = 0.5)]
+    flow_detail: f32,
+    /// Add or replace this carved-river mask layer (omit for no mask)
+    #[arg(long)]
+    mask: Option<String>,
+    /// Print JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct RoadArgs {
+    #[command(subcommand)]
+    command: RoadCommand,
+}
+
+#[derive(Subcommand, Debug)]
+enum RoadCommand {
+    /// Carve a road into the heightfield and store its spec
+    Carve(RoadCarveArgs),
+    /// List stored roads
+    List(ProjectListArgs),
+    /// Remove a stored road (terrain stays carved)
+    Remove(PathNameArgs),
+}
+
+#[derive(Args, Debug)]
+struct RoadCarveArgs {
+    /// Input .terrane project
+    #[arg(long = "in")]
+    input: PathBuf,
+    /// Output .terrane project (default: overwrite input)
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Road name (replaces a stored road with the same name)
+    #[arg(long)]
+    name: String,
+    /// Path polyline: "x,y;x,y" pairs, whitespace separated pairs, or JSON [[x,y],...]
+    #[arg(long)]
+    points: String,
+    /// Road surface width in metres
+    #[arg(long)]
+    width: f32,
+    /// Shoulder blend width in metres
+    #[arg(long, default_value_t = 6.0)]
+    shoulder: f32,
+    /// Cut and fill mode: cut, fill or both
+    #[arg(long, default_value = "both")]
+    mode: String,
+    /// Maximum cut slope (rise per run)
+    #[arg(long, default_value_t = 1.0)]
+    max_cut_slope: f32,
+    /// Maximum fill slope (rise per run)
+    #[arg(long, default_value_t = 1.0)]
+    max_fill_slope: f32,
+    /// Road crown height at the centre in metres
+    #[arg(long, default_value_t = 0.08)]
+    crown: f32,
+    /// Path profile smoothing distance in metres (0 disables)
+    #[arg(long, default_value_t = 30.0)]
+    smoothing: f32,
+    /// Add or replace this road mask layer (omit for no mask)
+    #[arg(long)]
+    mask: Option<String>,
+    /// Print JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct ProjectListArgs {
+    /// Input .terrane project
+    #[arg(long = "in")]
+    input: PathBuf,
+    /// Print JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct PathNameArgs {
+    /// Input .terrane project
+    #[arg(long = "in")]
+    input: PathBuf,
+    /// Output .terrane project (default: overwrite input)
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Name of the item to remove or update
+    #[arg(long)]
+    name: String,
+    /// Print JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct ObjectArgs {
+    #[command(subcommand)]
+    command: ObjectCommand,
+}
+
+#[derive(Subcommand, Debug)]
+enum ObjectCommand {
+    /// Add a primitives or imported OBJ mesh object
+    Add(ObjectAddArgs),
+    /// List stored mesh objects
+    List(ProjectListArgs),
+    /// Move or change transform fields of a stored object
+    Move(ObjectMoveArgs),
+    /// Remove a stored object
+    Remove(PathNameArgs),
+}
+
+#[derive(Args, Debug)]
+struct ObjectAddArgs {
+    /// Input .terrane project
+    #[arg(long = "in")]
+    input: PathBuf,
+    /// Output .terrane project (default: overwrite input)
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Unique object name
+    #[arg(long)]
+    name: String,
+    /// Kind: box, cylinder, cone or obj
+    #[arg(long)]
+    kind: String,
+    /// Position on the tile as "x,y" in normalized 0..=1 coordinates
+    #[arg(long)]
+    position: String,
+    /// Box width in metres
+    #[arg(long)]
+    width: Option<f32>,
+    /// Box depth in metres
+    #[arg(long)]
+    depth: Option<f32>,
+    /// Box, cylinder or cone height in metres
+    #[arg(long)]
+    height: Option<f32>,
+    /// Cylinder or cone radius in metres
+    #[arg(long)]
+    radius: Option<f32>,
+    /// Cylinder or cone radial segments (default 16)
+    #[arg(long)]
+    segments: Option<u32>,
+    /// Wavefront OBJ file to import (for kind obj)
+    #[arg(long)]
+    obj: Option<PathBuf>,
+    /// Yaw rotation around Y in degrees
+    #[arg(long, default_value_t = 0.0)]
+    rotation: f32,
+    /// Uniform scale multiplier
+    #[arg(long, default_value_t = 1.0)]
+    scale: f32,
+    /// Vertical offset in metres after snapping
+    #[arg(long, default_value_t = 0.0)]
+    offset: f32,
+    /// Keep the base at y = 0 instead of snapping to the terrain
+    #[arg(long)]
+    no_snap: bool,
+    /// Print JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct ObjectMoveArgs {
+    /// Input .terrane project
+    #[arg(long = "in")]
+    input: PathBuf,
+    /// Output .terrane project (default: overwrite input)
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Object name
+    #[arg(long)]
+    name: String,
+    /// New position as "x,y" in normalized 0..=1 coordinates
+    #[arg(long)]
+    position: Option<String>,
+    /// New yaw rotation around Y in degrees
+    #[arg(long)]
+    rotation: Option<f32>,
+    /// New uniform scale multiplier
+    #[arg(long)]
+    scale: Option<f32>,
+    /// New vertical offset in metres after snapping
+    #[arg(long)]
+    offset: Option<f32>,
+    /// Snap the base to the terrain
+    #[arg(long, conflicts_with = "no_snap")]
+    snap: bool,
+    /// Do not snap the base to the terrain
+    #[arg(long, conflicts_with = "snap")]
+    no_snap: bool,
+    /// Print JSON
+    #[arg(long)]
+    json: bool,
+}
+
 fn size_of(square: usize, width: Option<usize>, height: Option<usize>) -> (usize, usize) {
     (width.unwrap_or(square), height.unwrap_or(square))
 }
@@ -1630,6 +1891,9 @@ fn cmd_info(args: InfoArgs) -> Result<Value> {
             "roughness": {"base": project.albedo.roughness.base, "texture": texture_ref_json(&project.albedo.roughness.texture), "strength": project.albedo.roughness.strength},
             "normal": {"texture": texture_ref_json(&project.albedo.normal.texture), "strength": project.albedo.normal.strength},
         },
+        "rivers": project.rivers.iter().map(river_summary).collect::<Vec<_>>(),
+        "roads": project.roads.iter().map(road_summary).collect::<Vec<_>>(),
+        "objects": project.objects.iter().map(object_summary).collect::<Vec<_>>(),
         "graph": graph,
     });
     if !print_enabled() {
@@ -1716,6 +1980,48 @@ fn cmd_info(args: InfoArgs) -> Result<Value> {
                     .layers
                     .iter()
                     .map(|l| format!("{}:{}", l.name, l.kind.kind()))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
+        if project.rivers.is_empty() {
+            println!("Rivers:     none");
+        } else {
+            println!(
+                "Rivers:     {} ({})",
+                project.rivers.len(),
+                project
+                    .rivers
+                    .iter()
+                    .map(|r| r.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
+        if project.roads.is_empty() {
+            println!("Roads:      none");
+        } else {
+            println!(
+                "Roads:      {} ({})",
+                project.roads.len(),
+                project
+                    .roads
+                    .iter()
+                    .map(|r| r.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
+        if project.objects.is_empty() {
+            println!("Objects:    none");
+        } else {
+            println!(
+                "Objects:    {} ({})",
+                project.objects.len(),
+                project
+                    .objects
+                    .iter()
+                    .map(|o| format!("{}:{}", o.name, o.kind.as_str()))
                     .collect::<Vec<_>>()
                     .join(", ")
             );
@@ -3175,6 +3481,705 @@ fn cmd_maps(args: MapsArgs) -> Result<Value> {
     Ok(value)
 }
 
+fn parse_points(text: &str) -> Result<Vec<[f32; 2]>> {
+    let trimmed = text.trim();
+    if trimmed.starts_with('[') {
+        let pts: Vec<[f32; 2]> = serde_json::from_str(trimmed)
+            .with_context(|| "points JSON must be an array of [x, y] pairs")?;
+        if pts.len() < 2 {
+            bail!("points needs at least 2 points");
+        }
+        for (i, p) in pts.iter().enumerate() {
+            if !p[0].is_finite()
+                || !p[1].is_finite()
+                || !(0.0..=1.0).contains(&p[0])
+                || !(0.0..=1.0).contains(&p[1])
+            {
+                bail!("point {i} ({}, {}) is outside the 0..=1 tile", p[0], p[1]);
+            }
+        }
+        return Ok(pts);
+    }
+    // Parse "x,y" pairs separated by ';' or whitespace (commas separate x and y).
+    let mut out: Vec<[f32; 2]> = Vec::new();
+    for part in trimmed
+        .split([';', ' ', '\n', '\t'])
+        .filter(|p| !p.trim().is_empty())
+    {
+        let mut xy = part.split(',').map(|v| v.trim());
+        let xs = xy.next().unwrap_or("");
+        let ys = xy
+            .next()
+            .ok_or_else(|| anyhow!("points part '{part}' must be 'x,y'"))?;
+        if xy.next().is_some() {
+            bail!("points part '{part}' must be 'x,y'");
+        }
+        let x: f32 = xs
+            .parse()
+            .with_context(|| format!("bad x coordinate '{xs}'"))?;
+        let y: f32 = ys
+            .parse()
+            .with_context(|| format!("bad y coordinate '{ys}'"))?;
+        if !x.is_finite()
+            || !y.is_finite()
+            || !(0.0..=1.0).contains(&x)
+            || !(0.0..=1.0).contains(&y)
+        {
+            bail!("point ({x}, {y}) is outside the 0..=1 tile");
+        }
+        out.push([x, y]);
+    }
+    if out.len() < 2 {
+        bail!("points needs at least 2 points like \"0.1,0.5;0.9,0.5\"");
+    }
+    Ok(out)
+}
+
+fn parse_position(text: &str, flag: &str) -> Result<[f32; 2]> {
+    let mut parts = text.split(',').map(|v| v.trim());
+    let xs = parts.next().unwrap_or("");
+    let ys = parts
+        .next()
+        .ok_or_else(|| anyhow!("{flag} must be 'x,y'"))?;
+    if parts.next().is_some() {
+        bail!("{flag} must be 'x,y'");
+    }
+    let x: f32 = xs
+        .parse()
+        .with_context(|| format!("bad x in {flag} '{xs}'"))?;
+    let y: f32 = ys
+        .parse()
+        .with_context(|| format!("bad y in {flag} '{ys}'"))?;
+    if !x.is_finite() || !y.is_finite() || !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
+        bail!("{flag} ({x}, {y}) is outside the 0..=1 tile");
+    }
+    Ok([x, y])
+}
+
+fn parse_road_mode(text: &str) -> Result<CutFillMode> {
+    match text.to_ascii_lowercase().as_str() {
+        "cut" => Ok(CutFillMode::Cut),
+        "fill" => Ok(CutFillMode::Fill),
+        "both" => Ok(CutFillMode::Both),
+        other => bail!("unknown road mode '{other}' (choose cut, fill, both)"),
+    }
+}
+
+fn river_summary(r: &RiverSpec) -> Value {
+    json!({
+        "name": r.name,
+        "points": r.points.len(),
+        "width": r.width,
+        "depth": r.depth,
+        "bed_slope": r.bed_slope,
+        "meander": r.meander,
+        "meander_frequency": r.meander_frequency,
+        "meander_seed": r.meander_seed,
+        "bank_falloff": r.bank_falloff,
+        "flow_detail": r.flow_detail,
+        "enabled": r.enabled,
+    })
+}
+
+fn road_summary(r: &RoadSpec) -> Value {
+    json!({
+        "name": r.name,
+        "points": r.points.len(),
+        "width": r.width,
+        "shoulder": r.shoulder,
+        "mode": r.mode.as_str(),
+        "max_cut_slope": r.max_cut_slope,
+        "max_fill_slope": r.max_fill_slope,
+        "crown": r.crown,
+        "smoothing": r.smoothing,
+        "enabled": r.enabled,
+    })
+}
+
+fn object_summary(o: &MeshObject) -> Value {
+    let kind = match &o.kind {
+        MeshObjectKind::Box {
+            width,
+            depth,
+            height,
+        } => json!({
+            "type": "box", "width": width, "depth": depth, "height": height
+        }),
+        MeshObjectKind::Cylinder {
+            radius,
+            height,
+            segments,
+        } => json!({
+            "type": "cylinder", "radius": radius, "height": height, "segments": segments
+        }),
+        MeshObjectKind::Cone {
+            radius,
+            height,
+            segments,
+        } => json!({
+            "type": "cone", "radius": radius, "height": height, "segments": segments
+        }),
+        MeshObjectKind::Obj {
+            vertices,
+            triangles,
+        } => json!({
+            "type": "obj", "vertices": vertices.len(), "triangles": triangles.len()
+        }),
+    };
+    json!({
+        "name": o.name,
+        "kind": kind,
+        "position": o.position,
+        "rotation_deg": o.rotation_deg,
+        "scale": o.scale,
+        "snap_to_terrain": o.snap_to_terrain,
+        "offset_m": o.offset_m,
+    })
+}
+
+fn river_presets() -> Vec<RiverSpec> {
+    vec![
+        RiverSpec {
+            meander: 55.0,
+            flow_detail: 0.65,
+            bed_slope: 0.012,
+            ..RiverSpec::new(
+                "alpine-river",
+                vec![[0.06, 0.18], [0.38, 0.42], [0.7, 0.58], [0.94, 0.9]],
+                110.0,
+                28.0,
+            )
+        },
+        RiverSpec {
+            meander: 30.0,
+            bank_falloff: 35.0,
+            flow_detail: 0.4,
+            ..RiverSpec::new(
+                "valley-creek",
+                vec![[0.1, 0.75], [0.5, 0.55], [0.92, 0.35]],
+                55.0,
+                14.0,
+            )
+        },
+    ]
+}
+
+fn road_presets() -> Vec<RoadSpec> {
+    vec![
+        RoadSpec {
+            shoulder: 9.0,
+            crown: 0.1,
+            smoothing: 45.0,
+            ..RoadSpec::new(
+                "hill-road",
+                vec![[0.04, 0.72], [0.32, 0.5], [0.6, 0.42], [0.96, 0.26]],
+                16.0,
+            )
+        },
+        RoadSpec {
+            mode: CutFillMode::Cut,
+            max_cut_slope: 0.9,
+            shoulder: 5.0,
+            smoothing: 25.0,
+            ..RoadSpec::new(
+                "ridge-track",
+                vec![[0.08, 0.3], [0.5, 0.36], [0.92, 0.24]],
+                9.0,
+            )
+        },
+    ]
+}
+
+fn object_presets() -> Vec<MeshObject> {
+    vec![
+        MeshObject::new(
+            "cabin",
+            MeshObjectKind::Box {
+                width: 14.0,
+                depth: 10.0,
+                height: 7.0,
+            },
+            [0.42, 0.55],
+        ),
+        MeshObject::new(
+            "watchtower",
+            MeshObjectKind::Cylinder {
+                radius: 5.0,
+                height: 22.0,
+                segments: 16,
+            },
+            [0.58, 0.48],
+        ),
+        MeshObject::new(
+            "spire",
+            MeshObjectKind::Cone {
+                radius: 9.0,
+                height: 30.0,
+                segments: 20,
+            },
+            [0.68, 0.62],
+        ),
+    ]
+}
+
+fn cmd_river(args: RiverArgs) -> Result<Value> {
+    match args.command {
+        RiverCommand::Carve(a) => {
+            let mut project = format::load_project(&a.input)
+                .with_context(|| format!("cannot load {}", a.input.display()))?;
+            let spec = RiverSpec {
+                name: a.name.clone(),
+                points: parse_points(&a.points)?,
+                width: a.width,
+                depth: a.depth,
+                bed_slope: a.bed_slope,
+                meander: a.meander,
+                meander_frequency: a.meander_frequency,
+                meander_seed: a.meander_seed,
+                bank_falloff: a.bank_falloff,
+                flow_detail: a.flow_detail,
+                enabled: true,
+            };
+            spec.validate().map_err(|e| anyhow!("{e}"))?;
+            let res = carve_rivers(
+                &mut project.heightfield,
+                std::slice::from_ref(&spec),
+                a.mask.as_deref(),
+            )
+            .map_err(|e| anyhow!("{e}"))?;
+            let mask_name = res.mask.as_ref().map(|m| m.name.clone());
+            if let Some(mask) = res.mask {
+                if let Some(existing) = project.masks.iter_mut().find(|m| m.name == mask.name) {
+                    *existing = mask;
+                } else {
+                    project.masks.push(mask);
+                }
+            }
+            let replaced = match project.rivers.iter().position(|r| r.name == spec.name) {
+                Some(i) => {
+                    project.rivers[i] = spec.clone();
+                    true
+                }
+                None => {
+                    project.rivers.push(spec.clone());
+                    false
+                }
+            };
+            let out = a.out.clone().unwrap_or_else(|| a.input.clone());
+            let report = &res.reports[0];
+            let value = save_project_report(
+                &project,
+                &out,
+                json!({
+                    "command": "river carve",
+                    "name": spec.name,
+                    "replaced": replaced,
+                    "report": report,
+                    "carved_cells": report.carved_cells,
+                    "max_cut_m": report.max_cut_m,
+                    "mask": mask_name,
+                    "rivers": project.rivers.len(),
+                }),
+            )?;
+            if print_enabled() {
+                if a.json {
+                    println!("{}", serde_json::to_string_pretty(&value)?);
+                } else {
+                    println!(
+                        "Carved river '{}' into {} ({} cells, max cut {:.2} m, {} rivers, mask {})",
+                        spec.name,
+                        out.display(),
+                        report.carved_cells,
+                        report.max_cut_m,
+                        project.rivers.len(),
+                        mask_name.as_deref().unwrap_or("none")
+                    );
+                }
+            }
+            Ok(value)
+        }
+        RiverCommand::List(a) => {
+            let project = format::load_project(&a.input)
+                .with_context(|| format!("cannot load {}", a.input.display()))?;
+            let rivers: Vec<Value> = project.rivers.iter().map(river_summary).collect();
+            let value = json!({
+                "command": "river list",
+                "input": a.input.display().to_string(),
+                "count": rivers.len(),
+                "rivers": rivers,
+            });
+            if print_enabled() {
+                if a.json {
+                    println!("{}", serde_json::to_string_pretty(&value)?);
+                } else if project.rivers.is_empty() {
+                    println!("No rivers");
+                } else {
+                    for r in &project.rivers {
+                        println!(
+                            "{}: {} points, width {:.1} m, depth {:.1} m, slope {:.4}, meander {:.1} m, enabled {}",
+                            r.name, r.points.len(), r.width, r.depth, r.bed_slope, r.meander, r.enabled
+                        );
+                    }
+                }
+            }
+            Ok(value)
+        }
+        RiverCommand::Remove(a) => {
+            let mut project = format::load_project(&a.input)
+                .with_context(|| format!("cannot load {}", a.input.display()))?;
+            let Some(pos) = project.rivers.iter().position(|r| r.name == a.name) else {
+                bail!("river '{}' not found", a.name);
+            };
+            project.rivers.remove(pos);
+            let out = a.out.clone().unwrap_or_else(|| a.input.clone());
+            let value = save_project_report(
+                &project,
+                &out,
+                json!({
+                    "command": "river remove",
+                    "name": a.name,
+                    "removed": true,
+                    "rivers": project.rivers.len(),
+                }),
+            )?;
+            if print_enabled() {
+                if a.json {
+                    println!("{}", serde_json::to_string_pretty(&value)?);
+                } else {
+                    println!(
+                        "Removed river '{}' ({} rivers left; terrain unchanged)",
+                        a.name,
+                        project.rivers.len()
+                    );
+                }
+            }
+            Ok(value)
+        }
+    }
+}
+
+fn cmd_road(args: RoadArgs) -> Result<Value> {
+    match args.command {
+        RoadCommand::Carve(a) => {
+            let mut project = format::load_project(&a.input)
+                .with_context(|| format!("cannot load {}", a.input.display()))?;
+            let spec = RoadSpec {
+                name: a.name.clone(),
+                points: parse_points(&a.points)?,
+                width: a.width,
+                shoulder: a.shoulder,
+                mode: parse_road_mode(&a.mode)?,
+                max_cut_slope: a.max_cut_slope,
+                max_fill_slope: a.max_fill_slope,
+                crown: a.crown,
+                smoothing: a.smoothing,
+                enabled: true,
+            };
+            spec.validate().map_err(|e| anyhow!("{e}"))?;
+            let res = carve_roads(
+                &mut project.heightfield,
+                std::slice::from_ref(&spec),
+                a.mask.as_deref(),
+            )
+            .map_err(|e| anyhow!("{e}"))?;
+            let mask_name = res.mask.as_ref().map(|m| m.name.clone());
+            if let Some(mask) = res.mask {
+                if let Some(existing) = project.masks.iter_mut().find(|m| m.name == mask.name) {
+                    *existing = mask;
+                } else {
+                    project.masks.push(mask);
+                }
+            }
+            let replaced = match project.roads.iter().position(|r| r.name == spec.name) {
+                Some(i) => {
+                    project.roads[i] = spec.clone();
+                    true
+                }
+                None => {
+                    project.roads.push(spec.clone());
+                    false
+                }
+            };
+            let out = a.out.clone().unwrap_or_else(|| a.input.clone());
+            let report = &res.reports[0];
+            let value = save_project_report(
+                &project,
+                &out,
+                json!({
+                    "command": "road carve",
+                    "name": spec.name,
+                    "replaced": replaced,
+                    "report": report,
+                    "changed_cells": report.changed_cells,
+                    "cut_cells": report.cut_cells,
+                    "fill_cells": report.fill_cells,
+                    "mode": spec.mode.as_str(),
+                    "mask": mask_name,
+                    "roads": project.roads.len(),
+                }),
+            )?;
+            if print_enabled() {
+                if a.json {
+                    println!("{}", serde_json::to_string_pretty(&value)?);
+                } else {
+                    println!(
+                        "Carved road '{}' into {} ({} cells: {} cut, {} fill, {} roads, mask {})",
+                        spec.name,
+                        out.display(),
+                        report.changed_cells,
+                        report.cut_cells,
+                        report.fill_cells,
+                        project.roads.len(),
+                        mask_name.as_deref().unwrap_or("none")
+                    );
+                }
+            }
+            Ok(value)
+        }
+        RoadCommand::List(a) => {
+            let project = format::load_project(&a.input)
+                .with_context(|| format!("cannot load {}", a.input.display()))?;
+            let roads: Vec<Value> = project.roads.iter().map(road_summary).collect();
+            let value = json!({
+                "command": "road list",
+                "input": a.input.display().to_string(),
+                "count": roads.len(),
+                "roads": roads,
+            });
+            if print_enabled() {
+                if a.json {
+                    println!("{}", serde_json::to_string_pretty(&value)?);
+                } else if project.roads.is_empty() {
+                    println!("No roads");
+                } else {
+                    for r in &project.roads {
+                        println!(
+                            "{}: {} points, width {:.1} m, shoulder {:.1} m, mode {}, slopes {:.2}/{:.2}, crown {:.2} m, smoothing {:.1} m, enabled {}",
+                            r.name, r.points.len(), r.width, r.shoulder, r.mode.as_str(), r.max_cut_slope, r.max_fill_slope, r.crown, r.smoothing, r.enabled
+                        );
+                    }
+                }
+            }
+            Ok(value)
+        }
+        RoadCommand::Remove(a) => {
+            let mut project = format::load_project(&a.input)
+                .with_context(|| format!("cannot load {}", a.input.display()))?;
+            let Some(pos) = project.roads.iter().position(|r| r.name == a.name) else {
+                bail!("road '{}' not found", a.name);
+            };
+            project.roads.remove(pos);
+            let out = a.out.clone().unwrap_or_else(|| a.input.clone());
+            let value = save_project_report(
+                &project,
+                &out,
+                json!({
+                    "command": "road remove",
+                    "name": a.name,
+                    "removed": true,
+                    "roads": project.roads.len(),
+                }),
+            )?;
+            if print_enabled() {
+                if a.json {
+                    println!("{}", serde_json::to_string_pretty(&value)?);
+                } else {
+                    println!(
+                        "Removed road '{}' ({} roads left; terrain unchanged)",
+                        a.name,
+                        project.roads.len()
+                    );
+                }
+            }
+            Ok(value)
+        }
+    }
+}
+
+fn cmd_object(args: ObjectArgs) -> Result<Value> {
+    match args.command {
+        ObjectCommand::Add(a) => {
+            let mut project = format::load_project(&a.input)
+                .with_context(|| format!("cannot load {}", a.input.display()))?;
+            if project.objects.iter().any(|o| o.name == a.name) {
+                bail!(
+                    "object '{}' already exists (use 'object move' or 'object remove')",
+                    a.name
+                );
+            }
+            let position = parse_position(&a.position, "--position")?;
+            let kind = match a.kind.to_ascii_lowercase().as_str() {
+                "box" => MeshObjectKind::Box {
+                    width: a.width.ok_or_else(|| anyhow!("box needs --width"))?,
+                    depth: a.depth.ok_or_else(|| anyhow!("box needs --depth"))?,
+                    height: a.height.ok_or_else(|| anyhow!("box needs --height"))?,
+                },
+                "cylinder" => MeshObjectKind::Cylinder {
+                    radius: a.radius.ok_or_else(|| anyhow!("cylinder needs --radius"))?,
+                    height: a.height.ok_or_else(|| anyhow!("cylinder needs --height"))?,
+                    segments: a.segments.unwrap_or(16),
+                },
+                "cone" => MeshObjectKind::Cone {
+                    radius: a.radius.ok_or_else(|| anyhow!("cone needs --radius"))?,
+                    height: a.height.ok_or_else(|| anyhow!("cone needs --height"))?,
+                    segments: a.segments.unwrap_or(16),
+                },
+                "obj" => {
+                    let path = a
+                        .obj
+                        .as_ref()
+                        .ok_or_else(|| anyhow!("kind obj needs --obj FILE"))?;
+                    load_obj_file(path)
+                        .with_context(|| format!("cannot import OBJ {}", path.display()))?
+                }
+                other => bail!("unknown object kind '{other}' (choose box, cylinder, cone, obj)"),
+            };
+            let mut obj = MeshObject::new(a.name.clone(), kind, position);
+            obj.rotation_deg = a.rotation;
+            obj.scale = a.scale;
+            obj.snap_to_terrain = !a.no_snap;
+            obj.offset_m = a.offset;
+            obj.validate().map_err(|e| anyhow!("{e}"))?;
+            project.objects.push(obj.clone());
+            let out = a.out.clone().unwrap_or_else(|| a.input.clone());
+            let value = save_project_report(
+                &project,
+                &out,
+                json!({
+                    "command": "object add",
+                    "object": object_summary(&obj),
+                    "objects": project.objects.len(),
+                }),
+            )?;
+            if print_enabled() {
+                if a.json {
+                    println!("{}", serde_json::to_string_pretty(&value)?);
+                } else {
+                    println!(
+                        "Added object '{}' ({}) at ({:.3}, {:.3}) to {} ({} objects)",
+                        obj.name,
+                        obj.kind.as_str(),
+                        obj.position[0],
+                        obj.position[1],
+                        out.display(),
+                        project.objects.len()
+                    );
+                }
+            }
+            Ok(value)
+        }
+        ObjectCommand::List(a) => {
+            let project = format::load_project(&a.input)
+                .with_context(|| format!("cannot load {}", a.input.display()))?;
+            let objects: Vec<Value> = project.objects.iter().map(object_summary).collect();
+            let value = json!({
+                "command": "object list",
+                "input": a.input.display().to_string(),
+                "count": objects.len(),
+                "objects": objects,
+            });
+            if print_enabled() {
+                if a.json {
+                    println!("{}", serde_json::to_string_pretty(&value)?);
+                } else if project.objects.is_empty() {
+                    println!("No objects");
+                } else {
+                    for o in &project.objects {
+                        println!(
+                            "{}: {} at ({:.3}, {:.3}), rotation {:.1} deg, scale {:.2}, snap {}, offset {:.2} m",
+                            o.name, o.kind.as_str(), o.position[0], o.position[1], o.rotation_deg, o.scale, yes_no(o.snap_to_terrain), o.offset_m
+                        );
+                    }
+                }
+            }
+            Ok(value)
+        }
+        ObjectCommand::Move(a) => {
+            let mut project = format::load_project(&a.input)
+                .with_context(|| format!("cannot load {}", a.input.display()))?;
+            let Some(obj) = project.objects.iter_mut().find(|o| o.name == a.name) else {
+                bail!("object '{}' not found", a.name);
+            };
+            if let Some(pos) = &a.position {
+                obj.position = parse_position(pos, "--position")?;
+            }
+            if let Some(v) = a.rotation {
+                obj.rotation_deg = v;
+            }
+            if let Some(v) = a.scale {
+                obj.scale = v;
+            }
+            if let Some(v) = a.offset {
+                obj.offset_m = v;
+            }
+            if a.snap {
+                obj.snap_to_terrain = true;
+            }
+            if a.no_snap {
+                obj.snap_to_terrain = false;
+            }
+            obj.validate().map_err(|e| anyhow!("{e}"))?;
+            let summary = object_summary(obj);
+            let out = a.out.clone().unwrap_or_else(|| a.input.clone());
+            let value = save_project_report(
+                &project,
+                &out,
+                json!({
+                    "command": "object move",
+                    "object": summary,
+                    "objects": project.objects.len(),
+                }),
+            )?;
+            if print_enabled() {
+                if a.json {
+                    println!("{}", serde_json::to_string_pretty(&value)?);
+                } else {
+                    println!(
+                        "Moved object '{}' to ({:.3}, {:.3}) in {}",
+                        a.name,
+                        summary["position"][0],
+                        summary["position"][1],
+                        out.display()
+                    );
+                }
+            }
+            Ok(value)
+        }
+        ObjectCommand::Remove(a) => {
+            let mut project = format::load_project(&a.input)
+                .with_context(|| format!("cannot load {}", a.input.display()))?;
+            let Some(pos) = project.objects.iter().position(|o| o.name == a.name) else {
+                bail!("object '{}' not found", a.name);
+            };
+            let removed = project.objects.remove(pos);
+            let out = a.out.clone().unwrap_or_else(|| a.input.clone());
+            let value = save_project_report(
+                &project,
+                &out,
+                json!({
+                    "command": "object remove",
+                    "name": a.name,
+                    "removed": true,
+                    "kind": removed.kind.as_str(),
+                    "objects": project.objects.len(),
+                }),
+            )?;
+            if print_enabled() {
+                if a.json {
+                    println!("{}", serde_json::to_string_pretty(&value)?);
+                } else {
+                    println!(
+                        "Removed object '{}' ({} objects left)",
+                        a.name,
+                        project.objects.len()
+                    );
+                }
+            }
+            Ok(value)
+        }
+    }
+}
+
 fn cmd_export(args: ExportArgs) -> Result<Value> {
     let project = format::load_project(&args.input)
         .with_context(|| format!("cannot load {}", args.input.display()))?;
@@ -3219,8 +4224,17 @@ fn cmd_export(args: ExportArgs) -> Result<Value> {
                 bail!("--stride must be at least 1");
             }
             stride_used = Some(stride);
+            let include_objects = !args.no_objects && !project.objects.is_empty();
             if fmt == "obj" {
-                mesh::export_obj(&hf, &args.out, stride).map_err(|e| anyhow!("{e}"))?;
+                if include_objects {
+                    mesh::export_obj_scene(&hf, &project.objects, &args.out, stride)
+                        .map_err(|e| anyhow!("{e}"))?;
+                } else {
+                    mesh::export_obj(&hf, &args.out, stride).map_err(|e| anyhow!("{e}"))?;
+                }
+            } else if include_objects {
+                mesh::export_stl_scene(&hf, &project.objects, &args.out, stride)
+                    .map_err(|e| anyhow!("{e}"))?;
             } else {
                 mesh::export_stl(&hf, &args.out, stride).map_err(|e| anyhow!("{e}"))?;
             }
@@ -3237,6 +4251,7 @@ fn cmd_export(args: ExportArgs) -> Result<Value> {
         "format": fmt,
         "map": map_used,
         "stride": stride_used,
+        "objects": if matches!(fmt.as_str(), "obj" | "stl") && !args.no_objects { project.objects.len() } else { 0 },
         "bytes": bytes,
         "elapsed_ms": elapsed,
     });
@@ -3306,6 +4321,9 @@ fn cmd_render(args: RenderArgs) -> Result<Value> {
         None
     };
     let has_material = material.is_some();
+    let objects =
+        terrane_render::objects_from_meshes(&hf, &project.objects).map_err(|e| anyhow!("{e}"))?;
+    let object_count = objects.len();
     let opts = terrane_render::RenderOptions {
         width: args.width,
         height: args.height,
@@ -3326,6 +4344,7 @@ fn cmd_render(args: RenderArgs) -> Result<Value> {
         haze: args.haze,
         backend,
         material,
+        objects,
     };
     opts.validate().map_err(|e| anyhow!("{e}"))?;
     let started = Instant::now();
@@ -3340,6 +4359,7 @@ fn cmd_render(args: RenderArgs) -> Result<Value> {
         "adapter": image.adapter,
         "backend": image.backend,
         "material": has_material,
+        "objects": object_count,
         "elapsed_ms": elapsed,
     });
     if !print_enabled() {
@@ -3437,9 +4457,15 @@ fn cmd_presets(args: PresetsArgs) -> Result<Value> {
             })
         })
         .collect();
+    let river_list = river_presets();
+    let road_list = road_presets();
+    let object_list = object_presets();
     let value = json!({
         "terrain_presets": list,
         "erosion_presets": presets::EROSION_PRESET_NAMES,
+        "river_presets": river_list,
+        "road_presets": road_list,
+        "object_presets": object_list.iter().map(object_summary).collect::<Vec<_>>(),
     });
     if !print_enabled() {
         return Ok(value);
@@ -3454,6 +4480,30 @@ fn cmd_presets(args: PresetsArgs) -> Result<Value> {
         println!(
             "Erosion presets: {}",
             presets::EROSION_PRESET_NAMES.join(", ")
+        );
+        println!(
+            "River presets:  {}",
+            river_list
+                .iter()
+                .map(|r| r.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        println!(
+            "Road presets:   {}",
+            road_list
+                .iter()
+                .map(|r| r.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        println!(
+            "Object presets: {}",
+            object_list
+                .iter()
+                .map(|o| o.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
         );
     }
     Ok(value)
@@ -3519,6 +4569,9 @@ fn cmd_batch(args: BatchArgs) -> Result<Value> {
                 || cmd == "splat"
                 || cmd == "texture"
                 || cmd == "albedo"
+                || cmd == "river"
+                || cmd == "road"
+                || cmd == "object"
             {
                 let action = obj
                     .get("action")
@@ -3607,6 +4660,9 @@ fn run(cli: Cli) -> Result<Option<Value>> {
             AlbedoCommand::Normal(n) => cmd_albedo_normal(n)?,
             AlbedoCommand::Clear(c) => cmd_albedo_clear(c)?,
         })),
+        Command::River(a) => Ok(Some(cmd_river(a)?)),
+        Command::Road(a) => Ok(Some(cmd_road(a)?)),
+        Command::Object(a) => Ok(Some(cmd_object(a)?)),
         Command::Bake(b) => Ok(Some(cmd_bake(b)?)),
         Command::Batch(a) => Ok(Some(cmd_batch(a)?)),
         Command::Mcp => {

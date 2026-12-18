@@ -1,13 +1,13 @@
 # Terrane
 
-**A free, MIT, native terrain studio: procedural heightfields, erosion, editable masks, splat maps, PNG textures, an albedo colour layer stack, baked material channels, node graph, brush tools, a desktop editor, maps, meshes and offscreen renders. Rust + wgpu. No web wrapper, no Python.**
+**A free, MIT, native terrain studio: procedural heightfields, erosion, editable masks, splat maps, PNG textures, an albedo colour layer stack, baked material channels, river and road carving, mesh objects, node graph, brush tools, a desktop editor, maps, meshes and offscreen renders. Rust + wgpu. No web wrapper, no Python.**
 
 [![CI](https://github.com/opencodepers/terrane/actions/workflows/ci.yml/badge.svg)](https://github.com/opencodepers/terrane/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/opencodepers/terrane)](https://github.com/opencodepers/terrane/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Rust 1.88](https://img.shields.io/badge/rust-1.88-orange.svg)](rust-toolchain.toml)
 
-![Terrane editor with the colour/texture panel and a textured terrain view](examples/renders/editor-texture.png)
+![Terrane terrain with mesh objects: box, cylinder, cone and imported OBJ](examples/renders/objects-terrain.png)
 
 ## What it is
 
@@ -15,51 +15,50 @@ Terrane is a terrain tool in the class of World Machine, Gaea and World Creator,
 built as a native desktop editor, a command line program and a stdio MCP server
 in one Rust workspace of five crates.
 
-Version 0.4.0 is **Texture and colour splatting**:
+Version 0.5.0 is **Mesh, road and river carving**:
 
-- **Albedo layer stack** stored in the project: `colour`, `slope`, `height`,
-  `noise`, `splat_mask` and `texture` layers, each with opacity, blend mode
-  (`normal`, `multiply`, `add`, `screen`, `overlay`), an optional mask (mask
-  layer or splat material weight) and an enabled flag.
-- **PNG texture import**: textures are stored as RGBA8 with a name and kind
-  (`albedo`, `roughness`, `normal`) and sampled with tiling, scale, rotation
-  and triplanar projection on slopes (or planar projection).
-- **Material channels**: albedo, roughness and normal baked at grid resolution
-  and blended in the offscreen renderer and the editor's live terrain shader:
-  baked albedo as surface colour, roughness on specular strength and power,
-  normal map on the shading normal. Projects without material data render
-  exactly as before.
-- **Colour-map bake and export**: `terrane bake` writes the colour map PNG
-  (optionally roughness and normal PNGs) at grid resolution; the colour map is
-  also available as `maps --maps albedo` (included in default `maps` when the
-  project has albedo or splat data) and `export --format png8 --map albedo`.
-  The bake is deterministic and available from the CLI, batch jobs and MCP.
-- **Editor colour and texture support**: a `COLOUR / TEXTURE` panel for adding
-  and editing colour layers, texture layers and roughness, all undoable; a
-  Texture viewport view (key V) showing the baked colour map; Terrain and
-  Shaded views use baked material channels when present; snapshot flags
-  `--view texture` and `--colour-layer NAME`.
-- **`.terrane` format v4**: optional `textures` and `albedo` metadata in the
-  JSON header, with raw RGBA8 texture pixels after the float channels. Version
-  1, 2 and 3 files still open and rewrite cleanly as v4.
-- **CLI, MCP and batch**: new `texture`, `albedo` and `bake` commands, **19
-  top-level CLI commands**, **26 MCP tools** and new batch actions. Everything
-  runs through the same deterministic `terrane-core` code as the editor.
-- **236 tests**, fmt and clippy clean; 130 core, 39 CLI, 36 MCP, 14 render and
-  17 app tests.
-- Still here from 0.3.0, 0.2.0 and 0.1.0: editable masks and splat maps with
-  mask inputs on generators, operations and erosion; the native winit + wgpu
-  editor with node graph, orbit camera, live preview, realtime refine and
-  brush tools; dense float32 heightfields (16x16 to 8192x8192); procedural
-  generators (fBm, ridged, billow, domain warp, island, terraces, gradient);
-  ten heightfield operations; hydraulic and thermal erosion with stored maps;
-  PNG/RAW/OBJ/STL exports; and the wgpu offscreen renderer (hillshade,
-  self-shadow, horizon AO, materials, water, haze, wireframe).
+- **River carving**: define a river path as a polyline of normalized points
+  with width, depth, bed slope, meander noise, bank falloff and flow-aligned
+  bed detail. The channel is carved smoothly into the heightfield, never
+  raises terrain, supports multiple rivers, and can write an optional
+  carved-river mask layer.
+- **Road carving**: define a road polyline with width, shoulder, cut/fill/both
+  mode, max cut and fill slopes, crown and profile smoothing. A smoothed
+  centreline profile lays a crowned road surface with blended shoulders and
+  slope-limited cut and fill side slopes; an optional road mask is stored.
+- **Mesh objects**: place boxes, cylinders, cones and imported Wavefront OBJ
+  meshes in the project with position, yaw rotation, uniform scale,
+  snap-to-terrain and vertical offset. Objects are stored in the project
+  (OBJ vertices and triangles embedded), listed, moved and removed from CLI,
+  MCP and editor, rendered by the offscreen renderer with depth against the
+  ray-marched terrain, and exported together with the terrain in OBJ and STL.
+- **`.terrane` format v5**: optional `rivers`, `roads` and `objects` arrays in
+  the JSON header, with no payload change from v4. Version 1 to 4 files still
+  open and rewrite cleanly as v5.
+- **CLI, MCP, batch and presets**: new `river`, `road` and `object` commands
+  (**22 top-level CLI commands**), **10 new MCP tools** (36 total) and new
+  batch actions and presets. Everything runs through the same deterministic
+  `terrane-core` code as the editor.
+- **Editor**: River and Road path tools with carve parameter rows and Finish,
+  Undo point and Cancel actions; an Objects panel for adding primitives,
+  importing OBJ, moving, rotating, scaling, offsetting and removing objects;
+  River, Road and Objects views; snapshot flags `--view river|road|objects`,
+  `--tool river|road|object` and `--objects-panel`. Undo/redo covers carving
+  and object edits.
+- **268 tests**, fmt and clippy clean; 145 core, 45 CLI, 39 MCP, 17 render and
+  22 app tests.
+- Still here from 0.4.0, 0.3.0, 0.2.0 and 0.1.0: the albedo layer stack, PNG
+  textures, baked material channels, editable masks and splat maps, the node
+  graph, brush tools, dense float32 heightfields (16x16 to 8192x8192),
+  procedural generators, ten heightfield operations, hydraulic and thermal
+  erosion with stored maps, PNG/RAW/OBJ/STL exports, and the wgpu offscreen
+  renderer (hillshade, self-shadow, horizon AO, materials, water, haze,
+  wireframe).
 
-Not in 0.4.0 yet: road and river carving, mesh objects, prompt tools and
-EXR/TIFF exports. Those are later milestones on the
-[roadmap](docs/ROADMAP.md); v0.5.0 "Mesh, road and river carving" is next.
-Normal maps are imported and blended, but 0.4.0 has no normal-map generator.
+Not in 0.5.0 yet: prompt-to-heightmap tools, EXR/TIFF exports, constructive
+solid geometry (union/subtract) for mesh objects, erosion masks that protect
+roads and rivers, and a normal-map generator. Those are later milestones on the
+[roadmap](docs/ROADMAP.md); v0.6.0 "Prompt to heightmap" is next.
 
 ## Editor quick start
 
@@ -68,8 +67,8 @@ Build the workspace from source with Rust 1.88.0 (pinned in
 
 ```bash
 cargo build --release --locked
-./target/release/terrane --version       # terrane 0.4.0
-./target/release/terrane-app --version   # terrane-app 0.4.0
+./target/release/terrane --version       # terrane 0.5.0
+./target/release/terrane-app --version   # terrane-app 0.5.0
 ./target/release/terrane-app             # open the editor on the demo graph
 ```
 
@@ -80,9 +79,12 @@ splat map (`grass`, `rock`, `sand`, `snow`).
 
 - **Viewport**: Orbit tool (1) drags to orbit; with any brush tool, left-drag
   paints and right-drag orbits. Shift+right-drag pans, the wheel zooms. Tools:
-  Orbit, Raise, Lower, Smooth, Flatten, Mask, Splat (keys 1 to 7); radius and
-  strength sliders on the left. V cycles Terrain, Mask, Splat and Texture
-  views.
+  Orbit, Raise, Lower, Smooth, Flatten, Mask, Splat, River, Road, Object
+  (keys 1 to 9 and 0); radius and strength sliders on the left. V cycles
+  Terrain, Mask, Splat, Texture, River, Road and Objects views. The River and
+  Road tools click points into the viewport; Enter or Finish carves, Backspace
+  removes the last point and Esc cancels. The Object tool moves the selected
+  object to the next viewport click.
 - **Masks and splats**: the `MASKS / SPLATS` panel cycles view, active mask and
   active material; assigns the active material from the active mask; creates
   noise or height masks; inverts or blurs a mask; and adds mask generator or
@@ -93,44 +95,55 @@ splat map (`grass`, `rock`, `sand`, `snow`).
   roughness base, toggles and removes layers, and adds a texture layer from the
   stored albedo textures; edits are undoable. Load textures with
   `terrane texture import` first (the editor has no PNG file picker).
+- **River and Road tools**: the left panel shows carve rows for width, depth,
+  bed slope, meander, bank falloff and flow detail (river) or width, shoulder,
+  mode, max cut/fill slope, crown and smoothing (road). Finishing carves with
+  the same core calls as the CLI, stores the spec and a `river`/`road` mask,
+  and is one undo step. River and Road views overlay the carved corridors.
+- **Objects panel**: lists stored objects, adds box, cylinder or cone
+  primitives, imports an OBJ file by path, removes, toggles snap, and adjusts
+  rotation, scale and offset. The Objects view shows footprint overlays. The
+  live 3D viewport does not draw object geometry; use `terrane render` for
+  object renders.
 - **Node graph**: click a node to select and edit it in the left panel (use
   `-` / `+` on parameter rows). Drag nodes to move them. Drag from an output
   port dot to an input port dot to connect; right-click a link to disconnect;
   Delete removes the selected node (the only Output node cannot be removed).
   Add nodes from the palette; press G or click Eval to evaluate.
-- **Files**: New (Ctrl+N), Open (Ctrl+O, `.terrane` v1, v2, v3 or v4), Save
+- **Files**: New (Ctrl+N), Open (Ctrl+O, `.terrane` v1 to v5), Save
   (Ctrl+S), Clear (fills the active heightfield with 0.5, undoable), Undo
   (Ctrl+Z), Redo (Ctrl+Shift+Z or Ctrl+Y), Shade (M switches clay/colour), R
   resets the camera. Open and Save use a simple path prompt.
 - **Headless modes**: `terrane-app --snapshot out.png --width 1440 --height 900
   --backend vulkan` renders the whole UI offscreen (works on llvmpipe with no
   display, or `--open project.terrane --view texture --colour-layer NAME`);
-  add `--view terrain|mask|splat|texture`, `--mask-name NAME`, `--material
-  NAME`, `--colour-layer NAME` to choose the state. `--bench-preview` measures
+  add `--view terrain|mask|splat|texture|river|road|objects`, `--mask-name
+  NAME`, `--material NAME`, `--colour-layer NAME`, `--objects-panel` and
+  `--tool` to choose the state. `--bench-preview` measures
   the preview path and mask/splat painting; `--smoke --frames 3` opens the real
   window, renders frames and tests a brush dab and undo.
 
-The editor is not in the prebuilt archives in 0.4.0; the archives keep the
+The editor is not in the prebuilt archives in 0.5.0; the archives keep the
 layout `terrane`, `terrane-mcp`, `LICENSE`, `README.md`. Build `terrane-app`
 from source as above.
 
 ## Install
 
-Prebuilt archives are on the [Releases page](https://github.com/opencodepers/terrane/releases/tag/v0.4.0):
+Prebuilt archives are on the [Releases page](https://github.com/opencodepers/terrane/releases/tag/v0.5.0):
 
 | Platform | Asset |
 | --- | --- |
-| Linux x86_64 | `terrane-v0.4.0-linux-x86_64.tar.gz` |
-| macOS arm64 (Apple silicon) | `terrane-v0.4.0-macos-arm64.tar.gz` |
-| Windows x86_64 | `terrane-v0.4.0-windows-x86_64.zip` |
-| Source | `terrane-v0.4.0-source.tar.gz` |
+| Linux x86_64 | `terrane-v0.5.0-linux-x86_64.tar.gz` |
+| macOS arm64 (Apple silicon) | `terrane-v0.5.0-macos-arm64.tar.gz` |
+| Windows x86_64 | `terrane-v0.5.0-windows-x86_64.zip` |
+| Source | `terrane-v0.5.0-source.tar.gz` |
 
-Each archive has a `.sha256` file and `terrane-v0.4.0-SHA256SUMS.txt` lists all
+Each archive has a `.sha256` file and `terrane-v0.5.0-SHA256SUMS.txt` lists all
 four. Unpack, then check the binary:
 
 ```bash
-tar -xzf terrane-v0.4.0-linux-x86_64.tar.gz
-./terrane-v0.4.0-linux-x86_64/terrane --version   # terrane 0.4.0
+tar -xzf terrane-v0.5.0-linux-x86_64.tar.gz
+./terrane-v0.5.0-linux-x86_64/terrane --version   # terrane 0.5.0
 ```
 
 The archives contain `terrane` and `terrane-mcp` (plus `LICENSE` and this
@@ -173,31 +186,82 @@ terrane albedo roughness --in alpine.terrane --base 0.55 --texture rough --stren
 terrane bake --in alpine.terrane --out colour.png --roughness rough.png --normal normal.png --json
 terrane render --in alpine.terrane --out albedo.png --mode colour --width 1440 --height 900 --json
 
+# Carve a river and a road, then place mesh objects
+terrane river carve --in alpine.terrane --name main \
+  --points "0.06,0.28;0.3,0.42;0.54,0.38;0.76,0.58;0.94,0.74" \
+  --width 95 --depth 38 --bed-slope 0.012 --meander 26 --bank-falloff 65 \
+  --flow-detail 0.8 --mask river --json
+terrane road carve --in alpine.terrane --name pass \
+  --points "0.04,0.78;0.26,0.62;0.5,0.55;0.72,0.38;0.96,0.3" \
+  --width 32 --shoulder 9 --mode both --max-cut-slope 0.9 --max-fill-slope 0.9 \
+  --crown 0.12 --smoothing 34 --mask road --json
+terrane road carve --in alpine.terrane --name track --points "0.1,0.7;0.9,0.3" \
+  --width 20 --mode fill --json
+terrane river list --in alpine.terrane --json
+terrane road list --in alpine.terrane --json
+terrane object add --in alpine.terrane --name lodge --kind box --position 0.43,0.52 \
+  --width 28 --depth 18 --height 12 --rotation 25 --json
+terrane object add --in alpine.terrane --name tower --kind cylinder --position 0.52,0.47 \
+  --radius 5 --height 30 --segments 16 --json
+terrane object add --in alpine.terrane --name beacon --kind cone --position 0.59,0.55 \
+  --radius 9 --height 34 --json
+terrane object add --in alpine.terrane --name shrine --kind obj --position 0.36,0.58 \
+  --obj shrine.obj --scale 1.6 --json
+terrane object list --in alpine.terrane --json
+terrane object move --in alpine.terrane --name tower --position 0.5,0.5 --rotation 45 --json
+terrane object remove --in alpine.terrane --name beacon --json
+terrane export --in alpine.terrane --out scene.obj --format obj --json    # terrain + objects
+terrane export --in alpine.terrane --out terrain.stl --format stl --no-objects --json
+terrane render --in alpine.terrane --out objects.png --mode colour --width 1440 --height 900 --json
+
 # Node graph, info, export and render
 terrane graph validate --file graph.json --json
 terrane graph run --file graph.json --out graph.terrane --size 512 --json
-terrane info --in graph.terrane --json          # format_version 4, textures, albedo, masks, splat, graph summary
+terrane info --in graph.terrane --json          # format_version 5, rivers, roads, objects, textures, albedo, masks, splat, graph summary
 terrane brush --in graph.terrane --out brushed.terrane \
   --tool raise --x 0.5 --y 0.5 --radius 0.15 --strength 0.2 --json
 terrane maps --in alpine.terrane --out-dir maps
 terrane render --in alpine.terrane --out alpine.png --mode colour --width 1440 --height 900
 
-# MCP server over stdio (26 tools)
+# MCP server over stdio (36 tools)
 terrane mcp
 ```
 
 All commands accept `--json`. `terrane batch --file plan.json` runs a list of
 jobs in one process, including `graph`, `brush`, `mask`, `splat`, `texture`,
-`albedo` and `bake` jobs. See
+`albedo`, `river`, `road`, `object` and `bake` jobs. See
 [docs/CLI.md](docs/CLI.md), [docs/MCP.md](docs/MCP.md) and
-[docs/SPEC.md](docs/SPEC.md) for the texture, albedo, mask, splat and graph schemas.
+[docs/SPEC.md](docs/SPEC.md) for the carving, object, texture, albedo, mask,
+splat and graph schemas.
 
 ## Showcase
 
-All images come from the release binary through
+All 36 images come from the release binary through
 [`scripts/build-showcase.sh`](scripts/build-showcase.sh). The editor images are
 rendered by `terrane-app --snapshot` with the same layout and draw code as the
-window:
+window.
+
+New in 0.5.0:
+
+| River-carved landscape | Road over a hill |
+| --- | --- |
+| ![River-carved landscape](examples/renders/river-carved.png) | ![Road over a hill](examples/renders/road-over-hill.png) |
+
+| Terrain with mesh objects | Object render close-up |
+| --- | --- |
+| ![Terrain with mesh objects](examples/renders/objects-terrain.png) | ![Editor objects panel](examples/renders/editor-objects.png) |
+
+| Editor River tool and view | Editor Road tool and view |
+| --- | --- |
+| ![Editor river view](examples/renders/editor-river.png) | ![Editor road view](examples/renders/editor-road.png) |
+
+Carved corridor masks exported from the project:
+
+| River mask | Road mask |
+| --- | --- |
+| ![River mask](examples/renders/mask-river.png) | ![Road mask](examples/renders/mask-road.png) |
+
+From 0.4.0:
 
 | Textured and colour-splatted terrain | Textured close-up |
 | --- | --- |
@@ -263,6 +327,22 @@ Renders, previews and editor snapshots ran on **llvmpipe (LLVM 20.1.2,
 shared VM adds run-to-run noise. Full tables and caveats are in
 [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
 
+Carving, mesh objects and object renders (0.5.0, same VM, 1024x1024 base):
+
+| Task (Freebuff cloud VM: 2 vCPU Ryzen 7 3800X, 3.8 GiB RAM, llvmpipe) | Time |
+| --- | --- |
+| River carve 1024x1024, main channel with mask (13,515 cells, max cut 116.7 m) | 685 ms |
+| River carve 1024x1024, tributary with mask (8,903 cells) | 351 ms |
+| Road carve 1024x1024, both mode with mask (18,679 cells: 9,246 cut, 9,433 fill) | 2,786 ms |
+| Road carve 1024x1024, fill-only causeway with mask (7,806 cells) | 1,345 ms |
+| Mesh object add box / cylinder / cone / imported OBJ (each incl. save) | 60 / 60 / 57 / 86 ms |
+| Object list / move watchtower | 32 / 59 ms |
+| Scene export OBJ / STL with 4 objects, 1024x1024 `--max-vertices 512` | 209 / 57 ms |
+| Colour render 1280x800 with 4 mesh objects (llvmpipe) | 1,923 ms |
+| Info load v5 project with 3 masks and 4 objects (16.8 MB) | 42 ms |
+
+
+
 Textures, albedo layers and bake (0.4.0, same VM, 1024x1024):
 
 | Task (Freebuff cloud VM: 2 vCPU Ryzen 7 3800X, 3.8 GiB RAM, llvmpipe) | Time |
@@ -321,18 +401,29 @@ Hardware GPU timing (render or editor) has **not** been measured.
   been tried by hand on a desktop, on a physical GPU, or on macOS/Windows. On
   llvmpipe a reduced preview frame takes about 70 to 80 ms after warm-up, so
   interaction is usable but not smooth on software rendering.
-- **Not built yet.** Road and river carving, mesh objects, prompt tools and
-  EXR/TIFF exports are later milestones in `docs/ROADMAP.md` (v0.5.0 is next).
-  There is no normal-map generator in 0.4.0: normal and roughness maps are
-  imported PNGs, and triplanar blending is a weighted blend, not a full
-  tangent-space normal reconstruction. Textures are stored uncompressed in
-  `.terrane` files, and the editor imports textures only through projects
-  prepared with the CLI or MCP (no PNG file picker). The editor panels are
-  mouse-only for cycling and actions; Open/Save use a path text prompt, not a
-  native file dialog; graph parameter rows have no scrolling, so long lists
-  show the rows that fit above the status line at the 960x640 minimum.
+- **Mesh objects and carving limits.** Mesh objects are boxes, cylinders,
+  cones and imported OBJ meshes. There is no constructive solid geometry
+  (subtract/union), no STL import, no object material or texture editing, no
+  per-object delete inside the renderer, and the editor's live 3D viewport
+  does not draw object geometry (its Objects view shows footprints; use
+  `terrane render`, the Objects panel and the offscreen snapshots instead).
+  Wireframe renders do not draw objects. River and road carving are one-pass
+  heightfield edits: carving again accumulates on the already carved terrain,
+  `remove` deletes only the stored spec (it does not restore terrain), and
+  erosion masks that make carved roads and rivers resist later erosion do not
+  exist yet. Carving stores at most one combined mask per call.
+- **Not built yet.** Prompt-to-heightmap tools, EXR/TIFF exports and a
+  normal-map generator are later milestones in `docs/ROADMAP.md` (v0.6.0 is
+  next). Normal and roughness maps are imported PNGs, and triplanar blending
+  is a weighted blend, not a full tangent-space normal reconstruction.
+  Textures are stored uncompressed in `.terrane` files, and the editor imports
+  textures and OBJ files only by path or through projects prepared with the
+  CLI or MCP (no native file picker). The editor panels are mouse-only for
+  cycling and actions; Open/Save use a path text prompt, not a native file
+  dialog; graph parameter rows have no scrolling, so long lists show the rows
+  that fit above the status line at the 960x640 minimum.
 - **Platforms.** The Linux archive was unpacked and run on this VM
-  (`terrane --version` prints `terrane 0.4.0`). The macOS arm64 and Windows
+  (`terrane --version` prints `terrane 0.5.0`). The macOS arm64 and Windows
   x86_64 archives are built by GitHub Actions runners and were not executed on
   this VM, so they are unverified at runtime. Binaries are not code-signed or
   notarised. The prebuilt archives contain `terrane` and `terrane-mcp`;
@@ -361,12 +452,12 @@ Hardware GPU timing (render or editor) has **not** been measured.
 
 ## Documentation
 
-- [docs/SPEC.md](docs/SPEC.md) - formats (v1/v2/v3/v4), texture, albedo, mask and splat schema, graph schema, brush formulas, algorithms and guarantees
+- [docs/SPEC.md](docs/SPEC.md) - formats (v1 to v5), carving, mesh object, texture, albedo, mask and splat schema, graph schema, brush formulas, algorithms and guarantees
 - [docs/ROADMAP.md](docs/ROADMAP.md) - what shipped and what ships next, up to v1.0.0
-- [docs/CHANGELOG.md](docs/CHANGELOG.md) - release notes for 0.4.0, 0.3.0, 0.2.0 and 0.1.0
+- [docs/CHANGELOG.md](docs/CHANGELOG.md) - release notes for 0.5.0, 0.4.0, 0.3.0, 0.2.0 and 0.1.0
 - [docs/DECISIONS.md](docs/DECISIONS.md) - design choices and why
 - [docs/CLI.md](docs/CLI.md) - every command and flag
-- [docs/MCP.md](docs/MCP.md) - MCP protocol and all 26 tools
+- [docs/MCP.md](docs/MCP.md) - MCP protocol and all 36 tools
 - [docs/PERFORMANCE.md](docs/PERFORMANCE.md) - benchmark method and full results
 - [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) - build, test and style rules
 - [docs/BRAND.md](docs/BRAND.md) - Meridian palette, editor look and brand rules

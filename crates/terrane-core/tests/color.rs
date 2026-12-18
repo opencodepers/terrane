@@ -538,7 +538,7 @@ fn v4_saves_textures_and_albedo_and_rewrites_old_versions() {
     let path = dir.path().join("v4.terrane");
     format::save_project(&path, &project).unwrap();
     let (version, header) = format::read_header(&path).unwrap();
-    assert_eq!(version, 4);
+    assert_eq!(version, 5);
     assert_eq!(header["textures"][0]["name"], "tile");
     assert_eq!(header["textures"][0]["kind"], "albedo");
     assert_eq!(header["albedo"]["layers"][0]["name"], "tile");
@@ -574,7 +574,7 @@ fn v4_saves_textures_and_albedo_and_rewrites_old_versions() {
     let rewritten = dir.path().join("rewritten.terrane");
     format::save_project(&rewritten, &old).unwrap();
     let (v, hdr) = format::read_header(&rewritten).unwrap();
-    assert_eq!(v, 4);
+    assert_eq!(v, 5);
     assert!(hdr.get("textures").is_none());
     assert!(hdr.get("albedo").is_none());
     assert_eq!(format::load_project(&rewritten).unwrap(), old);

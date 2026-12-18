@@ -48,7 +48,7 @@ fn gpu_available() -> bool {
 fn version_prints_crate_version() {
     let out = run_ok(&["--version"]);
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("0.4.0"), "version output: {text}");
+    assert!(text.contains("0.5.0"), "version output: {text}");
     assert!(text.contains("terrane"));
 }
 
@@ -58,7 +58,8 @@ fn help_lists_all_commands() {
     let text = String::from_utf8_lossy(&out.stdout);
     for cmd in [
         "new", "gen", "erode", "thermal", "info", "maps", "export", "render", "set-meta", "graph",
-        "brush", "mask", "splat", "texture", "albedo", "bake", "batch", "mcp", "presets",
+        "brush", "mask", "splat", "texture", "albedo", "bake", "batch", "mcp", "presets", "river",
+        "road", "object",
     ] {
         assert!(text.contains(cmd), "help is missing command {cmd}");
     }
@@ -69,6 +70,12 @@ fn presets_json_lists_five_terrain_and_erosion_presets() {
     let v = run_json(&["presets", "--json"]);
     assert_eq!(v["terrain_presets"].as_array().unwrap().len(), 5);
     assert_eq!(v["erosion_presets"].as_array().unwrap().len(), 5);
+    assert_eq!(v["river_presets"].as_array().unwrap().len(), 2);
+    assert_eq!(v["road_presets"].as_array().unwrap().len(), 2);
+    assert_eq!(v["object_presets"].as_array().unwrap().len(), 3);
+    assert!(v["river_presets"][0]["meander"].as_f64().unwrap() > 0.0);
+    assert_eq!(v["road_presets"][0]["mode"], "both");
+    assert_eq!(v["object_presets"][0]["kind"]["type"], "box");
 }
 
 #[test]
@@ -851,7 +858,7 @@ fn graph_validate_run_and_embed_roundtrip() {
     assert_eq!(ran["graph"]["order"], serde_json::json!(["gen", "out"]));
 
     let info = run_json(&["info", "--in", &s(&project), "--json"]);
-    assert_eq!(info["format_version"], 4);
+    assert_eq!(info["format_version"], 5);
     assert_eq!(info["graph"]["nodes"], 2);
     assert_eq!(info["graph"]["connections"], 1);
     assert_eq!(info["graph"]["output"], "out");
@@ -1022,7 +1029,7 @@ fn brush_cli_tools_are_deterministic_and_keep_graph() {
     assert!(v["brush"]["max_delta"].as_f64().unwrap() > 0.2);
     assert_eq!(v["graph_embedded"], true);
     let after = run_json(&["info", "--in", &s(&raised), "--json"]);
-    assert_eq!(after["format_version"], 4);
+    assert_eq!(after["format_version"], 5);
     assert!(after["graph"]["nodes"].as_u64().unwrap() == 2);
     assert!(after["max"].as_f64().unwrap() > before["max"].as_f64().unwrap());
 
@@ -1286,7 +1293,7 @@ fn mask_generators_operations_paint_and_export() {
     assert_eq!(reader.info().width, 48);
 
     let info = run_json(&["info", "--in", &s(&project), "--json"]);
-    assert_eq!(info["format_version"], 4);
+    assert_eq!(info["format_version"], 5);
     assert_eq!(info["masks"].as_array().unwrap().len(), 14);
 
     // Unknown generator, op and mask are clean errors.
@@ -1430,7 +1437,7 @@ fn splat_assign_paint_list_and_export_pngs() {
 
     let info = run_json(&["info", "--in", &s(&project), "--json"]);
     assert_eq!(info["splat"]["materials"].as_array().unwrap().len(), 3);
-    assert_eq!(info["format_version"], 4);
+    assert_eq!(info["format_version"], 5);
 
     let bad = run(&[
         "splat",
@@ -1653,7 +1660,7 @@ fn v2_project_opens_and_rewrites_as_v3() {
     ]);
     assert_eq!(painted["masks"], 1);
     let info = run_json(&["info", "--in", &s(&out), "--json"]);
-    assert_eq!(info["format_version"], 4);
+    assert_eq!(info["format_version"], 5);
     assert_eq!(info["width"], 16);
     assert_eq!(info["min"], 0.0);
     assert!((info["max"].as_f64().unwrap() - 0.255).abs() < 1e-5);
@@ -1681,7 +1688,7 @@ fn batch_runs_mask_and_splat_jobs() {
     assert_eq!(v["count"], 7);
     assert_eq!(v["jobs"][1]["result"]["name"], "slope");
     assert_eq!(v["jobs"][2]["result"]["op"], "invert");
-    assert_eq!(v["jobs"][6]["result"]["format_version"], 4);
+    assert_eq!(v["jobs"][6]["result"]["format_version"], 5);
     assert_eq!(v["jobs"][6]["result"]["masks"].as_array().unwrap().len(), 2);
     assert!(out_dir.join("p-rock.png").exists());
     assert!(out_dir.join("p-grass.png").exists());
@@ -2345,14 +2352,14 @@ fn albedo_channels_clear_bake_and_export_options() {
 
     // Info reports textures and albedo.
     let info = run_json(&["info", "--in", &s(&project), "--json"]);
-    assert_eq!(info["format_version"], 4);
+    assert_eq!(info["format_version"], 5);
     assert_eq!(info["textures"].as_array().unwrap().len(), 3);
     assert_eq!(info["albedo"]["layers"][0]["name"], "rock");
     assert_eq!(info["albedo"]["roughness"]["texture"]["texture"], "rough");
     assert_eq!(info["albedo"]["normal"]["strength"], 1.5);
     let text = run_ok(&["info", "--in", &s(&project)]);
     let text = String::from_utf8_lossy(&text.stdout);
-    assert!(text.contains(".terrane v4"));
+    assert!(text.contains(".terrane v5"));
     assert!(text.contains("Textures:"));
     assert!(text.contains("Albedo:"));
 
@@ -2436,7 +2443,7 @@ fn batch_runs_texture_albedo_and_bake_jobs() {
     assert_eq!(v["jobs"][8]["result"]["layers"], 2);
     assert_eq!(v["jobs"][10]["result"]["count"], 2);
     assert_eq!(v["jobs"][11]["result"]["removed"], 2);
-    assert_eq!(v["jobs"][12]["result"]["format_version"], 4);
+    assert_eq!(v["jobs"][12]["result"]["format_version"], 5);
     assert!(png_sig(&bake_png));
     assert!(png_sig(&bake_n));
     assert!(maps_dir.join("albedo.png").exists());
@@ -2488,7 +2495,7 @@ fn v3_project_opens_and_rewrites_as_v4_with_textures() {
         "rock",
     ]);
     let after = run_json(&["info", "--in", &s(&project), "--json"]);
-    assert_eq!(after["format_version"], 4);
+    assert_eq!(after["format_version"], 5);
     assert_eq!(after["textures"][0]["name"], "rock");
     assert_eq!(after["albedo"]["layers"][0]["name"], "surface");
     let baked = run_json(&[
@@ -2500,4 +2507,750 @@ fn v3_project_opens_and_rewrites_as_v4_with_textures() {
         "--json",
     ]);
     assert_eq!(baked["layers"], 1);
+}
+#[test]
+fn river_carve_list_replace_and_remove_with_mask() {
+    let dir = tempdir().unwrap();
+    let file = dir.path().join("river.terrane");
+    run_json(&["new", "--out", &s(&file), "--size", "64", "--json"]);
+
+    let v = run_json(&[
+        "river",
+        "carve",
+        "--in",
+        &s(&file),
+        "--name",
+        "main",
+        "--points",
+        "0.05,0.5;0.95,0.5",
+        "--width",
+        "300",
+        "--depth",
+        "120",
+        "--meander",
+        "20",
+        "--bank-falloff",
+        "40",
+        "--flow-detail",
+        "0.6",
+        "--mask",
+        "river",
+        "--json",
+    ]);
+    assert_eq!(v["command"], "river carve");
+    assert_eq!(v["name"], "main");
+    assert_eq!(v["mask"], "river");
+    assert_eq!(v["rivers"], 1);
+    assert_eq!(v["masks"], 1);
+    assert_eq!(v["replaced"], false);
+    assert!(v["carved_cells"].as_u64().unwrap() > 10);
+    assert!(v["max_cut_m"].as_f64().unwrap() > 50.0);
+    assert_eq!(v["report"]["name"], "main");
+    assert!(v["report"]["mean_cut_m"].as_f64().unwrap() > 1.0);
+
+    let info = run_json(&["info", "--in", &s(&file), "--json"]);
+    assert_eq!(info["format_version"], 5);
+    assert_eq!(info["rivers"].as_array().unwrap().len(), 1);
+    assert_eq!(info["rivers"][0]["name"], "main");
+    assert_eq!(info["masks"].as_array().unwrap().len(), 1);
+    assert!(info["min"].as_f64().unwrap() < 0.5);
+
+    // A second river given as JSON points, without a mask.
+    let v = run_json(&[
+        "river",
+        "carve",
+        "--in",
+        &s(&file),
+        "--name",
+        "trib",
+        "--points",
+        "[[0.5,0.1],[0.6,0.3],[0.5,0.9]]",
+        "--width",
+        "120",
+        "--depth",
+        "60",
+        "--json",
+    ]);
+    assert_eq!(v["rivers"], 2);
+    assert_eq!(v["masks"], 1);
+    assert!(v["mask"].is_null());
+
+    let list = run_json(&["river", "list", "--in", &s(&file), "--json"]);
+    assert_eq!(list["count"], 2);
+    assert_eq!(list["rivers"][0]["name"], "main");
+    assert_eq!(list["rivers"][1]["name"], "trib");
+    assert_eq!(list["rivers"][0]["points"], 2);
+
+    // Same name replaces the stored spec.
+    let v = run_json(&[
+        "river",
+        "carve",
+        "--in",
+        &s(&file),
+        "--name",
+        "main",
+        "--points",
+        "0.05,0.4;0.95,0.4",
+        "--width",
+        "260",
+        "--depth",
+        "100",
+        "--json",
+    ]);
+    assert_eq!(v["rivers"], 2);
+    assert_eq!(v["replaced"], true);
+
+    let v = run_json(&[
+        "river",
+        "remove",
+        "--in",
+        &s(&file),
+        "--name",
+        "main",
+        "--json",
+    ]);
+    assert_eq!(v["command"], "river remove");
+    assert_eq!(v["rivers"], 1);
+    let list = run_json(&["river", "list", "--in", &s(&file), "--json"]);
+    assert_eq!(list["count"], 1);
+    assert_eq!(list["rivers"][0]["name"], "trib");
+
+    // Errors.
+    let out = run(&["river", "remove", "--in", &s(&file), "--name", "missing"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("not found"));
+    let out = run(&[
+        "river",
+        "carve",
+        "--in",
+        &s(&file),
+        "--name",
+        "bad",
+        "--points",
+        "0.1,0.5;1.4,0.5",
+        "--width",
+        "100",
+        "--depth",
+        "20",
+    ]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("outside"));
+    let out = run(&[
+        "river",
+        "carve",
+        "--in",
+        &s(&file),
+        "--name",
+        "bad",
+        "--points",
+        "0.1,0.5",
+        "--width",
+        "100",
+        "--depth",
+        "20",
+    ]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("at least 2"));
+}
+
+#[test]
+fn road_carve_cut_fill_both_list_and_remove() {
+    let dir = tempdir().unwrap();
+    let seed = dir.path().join("hills.terrane");
+    run_json(&[
+        "gen",
+        "--out",
+        &s(&seed),
+        "--generator",
+        "fbm",
+        "--size",
+        "64",
+        "--seed",
+        "5",
+        "--frequency",
+        "2.0",
+        "--json",
+    ]);
+
+    let both = dir.path().join("both.terrane");
+    let v = run_json(&[
+        "road",
+        "carve",
+        "--in",
+        &s(&seed),
+        "--out",
+        &s(&both),
+        "--name",
+        "pass",
+        "--points",
+        "0.05,0.25;0.5,0.5;0.95,0.75",
+        "--width",
+        "150",
+        "--shoulder",
+        "20",
+        "--mode",
+        "both",
+        "--max-cut-slope",
+        "0.8",
+        "--max-fill-slope",
+        "0.8",
+        "--crown",
+        "0.1",
+        "--smoothing",
+        "30",
+        "--mask",
+        "road",
+        "--json",
+    ]);
+    assert_eq!(v["command"], "road carve");
+    assert_eq!(v["name"], "pass");
+    assert_eq!(v["mode"], "both");
+    assert_eq!(v["mask"], "road");
+    assert_eq!(v["roads"], 1);
+    assert_eq!(v["masks"], 1);
+    assert!(v["changed_cells"].as_u64().unwrap() > 0);
+    assert_eq!(
+        v["cut_cells"].as_u64().unwrap() + v["fill_cells"].as_u64().unwrap(),
+        v["changed_cells"].as_u64().unwrap()
+    );
+
+    let cut = dir.path().join("cut.terrane");
+    let v = run_json(&[
+        "road",
+        "carve",
+        "--in",
+        &s(&seed),
+        "--out",
+        &s(&cut),
+        "--name",
+        "cut",
+        "--points",
+        "0.05,0.25;0.5,0.5;0.95,0.75",
+        "--width",
+        "150",
+        "--mode",
+        "cut",
+        "--json",
+    ]);
+    assert!(v["cut_cells"].as_u64().unwrap() > 0);
+    assert_eq!(v["fill_cells"], 0);
+    assert!(v["report"]["max_cut_m"].as_f64().unwrap() > 0.0);
+
+    let fill_seed = dir.path().join("flat.terrane");
+    run_json(&["new", "--out", &s(&fill_seed), "--size", "48", "--json"]);
+    let fill = dir.path().join("fill.terrane");
+    let v = run_json(&[
+        "road",
+        "carve",
+        "--in",
+        &s(&fill_seed),
+        "--out",
+        &s(&fill),
+        "--name",
+        "causeway",
+        "--points",
+        "0.1,0.5;0.9,0.5",
+        "--width",
+        "120",
+        "--mode",
+        "fill",
+        "--json",
+    ]);
+    assert!(v["fill_cells"].as_u64().unwrap() > 0);
+    assert_eq!(v["cut_cells"], 0);
+    assert!(v["report"]["max_fill_m"].as_f64().unwrap() > 0.0);
+
+    let info = run_json(&["info", "--in", &s(&both), "--json"]);
+    assert_eq!(info["format_version"], 5);
+    assert_eq!(info["roads"].as_array().unwrap().len(), 1);
+    assert_eq!(info["roads"][0]["name"], "pass");
+    assert_eq!(info["roads"][0]["mode"], "both");
+    assert_eq!(info["masks"].as_array().unwrap().len(), 1);
+
+    let list = run_json(&["road", "list", "--in", &s(&both), "--json"]);
+    assert_eq!(list["count"], 1);
+    assert_eq!(list["roads"][0]["shoulder"], 20.0);
+
+    let v = run_json(&[
+        "road",
+        "remove",
+        "--in",
+        &s(&both),
+        "--name",
+        "pass",
+        "--json",
+    ]);
+    assert_eq!(v["roads"], 0);
+    let list = run_json(&["road", "list", "--in", &s(&both), "--json"]);
+    assert_eq!(list["count"], 0);
+
+    let out = run(&["road", "remove", "--in", &s(&both), "--name", "pass"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("not found"));
+    let out = run(&[
+        "road",
+        "carve",
+        "--in",
+        &s(&seed),
+        "--name",
+        "bad",
+        "--points",
+        "0.1,0.5;0.9,0.5",
+        "--width",
+        "100",
+        "--mode",
+        "sideways",
+    ]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("unknown road mode"));
+}
+
+#[test]
+fn object_add_kinds_list_move_remove_and_errors() {
+    let dir = tempdir().unwrap();
+    let file = dir.path().join("objects.terrane");
+    run_json(&["new", "--out", &s(&file), "--size", "48", "--json"]);
+    let obj_file = dir.path().join("tetra.obj");
+    fs::write(
+        &obj_file,
+        "v 0 0 0\nv 8 0 0\nv 0 0 8\nv 0 8 0\nf 1 3 2\nf 1 2 4\nf 2 3 4\nf 3 1 4\n",
+    )
+    .unwrap();
+
+    let box_v = run_json(&[
+        "object",
+        "add",
+        "--in",
+        &s(&file),
+        "--name",
+        "crate",
+        "--kind",
+        "box",
+        "--position",
+        "0.25,0.3",
+        "--width",
+        "12",
+        "--depth",
+        "8",
+        "--height",
+        "6",
+        "--rotation",
+        "15",
+        "--scale",
+        "1.2",
+        "--offset",
+        "0.5",
+        "--json",
+    ]);
+    assert_eq!(box_v["command"], "object add");
+    assert_eq!(box_v["objects"], 1);
+    assert_eq!(box_v["object"]["kind"]["type"], "box");
+    assert_eq!(box_v["object"]["rotation_deg"], 15.0);
+    assert!((box_v["object"]["scale"].as_f64().unwrap() - 1.2).abs() < 1e-6);
+    assert_eq!(box_v["object"]["snap_to_terrain"], true);
+    assert_eq!(box_v["object"]["offset_m"], 0.5);
+
+    let cyl = run_json(&[
+        "object",
+        "add",
+        "--in",
+        &s(&file),
+        "--name",
+        "tower",
+        "--kind",
+        "cylinder",
+        "--position",
+        "0.5,0.5",
+        "--radius",
+        "4",
+        "--height",
+        "20",
+        "--segments",
+        "12",
+        "--json",
+    ]);
+    assert_eq!(cyl["objects"], 2);
+    assert_eq!(cyl["object"]["kind"]["type"], "cylinder");
+    assert_eq!(cyl["object"]["kind"]["segments"], 12);
+
+    let cone = run_json(&[
+        "object",
+        "add",
+        "--in",
+        &s(&file),
+        "--name",
+        "spire",
+        "--kind",
+        "cone",
+        "--position",
+        "0.7,0.6",
+        "--radius",
+        "6",
+        "--height",
+        "18",
+        "--json",
+    ]);
+    assert_eq!(cone["objects"], 3);
+    assert_eq!(cone["object"]["kind"]["type"], "cone");
+    assert_eq!(cone["object"]["kind"]["segments"], 16);
+
+    let imported = run_json(&[
+        "object",
+        "add",
+        "--in",
+        &s(&file),
+        "--name",
+        "tetra",
+        "--kind",
+        "obj",
+        "--position",
+        "0.8,0.2",
+        "--obj",
+        &s(&obj_file),
+        "--no-snap",
+        "--json",
+    ]);
+    assert_eq!(imported["objects"], 4);
+    assert_eq!(imported["object"]["kind"]["type"], "obj");
+    assert_eq!(imported["object"]["kind"]["vertices"], 4);
+    assert_eq!(imported["object"]["kind"]["triangles"], 4);
+    assert_eq!(imported["object"]["snap_to_terrain"], false);
+
+    let list = run_json(&["object", "list", "--in", &s(&file), "--json"]);
+    assert_eq!(list["count"], 4);
+    let names: Vec<&str> = list["objects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, vec!["crate", "tower", "spire", "tetra"]);
+
+    let info = run_json(&["info", "--in", &s(&file), "--json"]);
+    assert_eq!(info["format_version"], 5);
+    assert_eq!(info["objects"].as_array().unwrap().len(), 4);
+    assert_eq!(info["objects"][3]["kind"]["triangles"], 4);
+
+    let moved = run_json(&[
+        "object",
+        "move",
+        "--in",
+        &s(&file),
+        "--name",
+        "tower",
+        "--position",
+        "0.4,0.6",
+        "--rotation",
+        "45",
+        "--offset",
+        "2.5",
+        "--no-snap",
+        "--json",
+    ]);
+    assert_eq!(moved["command"], "object move");
+    let pos = moved["object"]["position"].as_array().unwrap();
+    assert!((pos[0].as_f64().unwrap() - 0.4).abs() < 1e-6);
+    assert!((pos[1].as_f64().unwrap() - 0.6).abs() < 1e-6);
+    assert_eq!(moved["object"]["rotation_deg"], 45.0);
+    assert_eq!(moved["object"]["offset_m"], 2.5);
+    assert_eq!(moved["object"]["snap_to_terrain"], false);
+    assert_eq!(moved["object"]["scale"], 1.0);
+
+    let moved = run_json(&[
+        "object",
+        "move",
+        "--in",
+        &s(&file),
+        "--name",
+        "tower",
+        "--scale",
+        "2",
+        "--snap",
+        "--json",
+    ]);
+    assert_eq!(moved["object"]["scale"], 2.0);
+    assert_eq!(moved["object"]["snap_to_terrain"], true);
+    let pos = moved["object"]["position"].as_array().unwrap();
+    assert!((pos[0].as_f64().unwrap() - 0.4).abs() < 1e-6);
+    assert!((pos[1].as_f64().unwrap() - 0.6).abs() < 1e-6);
+
+    let removed = run_json(&[
+        "object",
+        "remove",
+        "--in",
+        &s(&file),
+        "--name",
+        "tetra",
+        "--json",
+    ]);
+    assert_eq!(removed["objects"], 3);
+    let list = run_json(&["object", "list", "--in", &s(&file), "--json"]);
+    assert_eq!(list["count"], 3);
+
+    // Errors: duplicate, missing fields, bad kind, bad position, unknown object.
+    let out = run(&[
+        "object",
+        "add",
+        "--in",
+        &s(&file),
+        "--name",
+        "tower",
+        "--kind",
+        "box",
+        "--position",
+        "0.5,0.5",
+        "--width",
+        "1",
+        "--depth",
+        "1",
+        "--height",
+        "1",
+    ]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("already exists"));
+    let out = run(&[
+        "object",
+        "add",
+        "--in",
+        &s(&file),
+        "--name",
+        "half",
+        "--kind",
+        "box",
+        "--position",
+        "0.5,0.5",
+        "--width",
+        "1",
+        "--height",
+        "1",
+    ]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--depth"));
+    let out = run(&[
+        "object",
+        "add",
+        "--in",
+        &s(&file),
+        "--name",
+        "blob",
+        "--kind",
+        "sphere",
+        "--position",
+        "0.5,0.5",
+    ]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("unknown object kind"));
+    let out = run(&[
+        "object",
+        "add",
+        "--in",
+        &s(&file),
+        "--name",
+        "far",
+        "--kind",
+        "cone",
+        "--position",
+        "1.2,0.5",
+        "--radius",
+        "1",
+        "--height",
+        "1",
+    ]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("outside"));
+    let out = run(&[
+        "object",
+        "move",
+        "--in",
+        &s(&file),
+        "--name",
+        "ghost",
+        "--scale",
+        "2",
+    ]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("not found"));
+    let out = run(&["object", "remove", "--in", &s(&file), "--name", "ghost"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("not found"));
+}
+
+#[test]
+fn export_includes_objects_and_no_objects_flag_omits_them() {
+    let dir = tempdir().unwrap();
+    let file = dir.path().join("export.terrane");
+    run_json(&["new", "--out", &s(&file), "--size", "33", "--json"]);
+    run_json(&[
+        "object",
+        "add",
+        "--in",
+        &s(&file),
+        "--name",
+        "crate",
+        "--kind",
+        "box",
+        "--position",
+        "0.5,0.5",
+        "--width",
+        "20",
+        "--depth",
+        "20",
+        "--height",
+        "10",
+        "--json",
+    ]);
+
+    let obj = dir.path().join("scene.obj");
+    let v = run_json(&[
+        "export",
+        "--in",
+        &s(&file),
+        "--out",
+        &s(&obj),
+        "--format",
+        "obj",
+        "--stride",
+        "2",
+        "--json",
+    ]);
+    assert_eq!(v["objects"], 1);
+    let text = fs::read_to_string(&obj).unwrap();
+    assert!(text.contains("o terrain"));
+    assert!(text.contains("o crate"));
+    assert!(text.contains("# objects 12"));
+    let faces_with = text.lines().filter(|l| l.starts_with("f ")).count();
+
+    let plain = dir.path().join("plain.obj");
+    let v = run_json(&[
+        "export",
+        "--in",
+        &s(&file),
+        "--out",
+        &s(&plain),
+        "--format",
+        "obj",
+        "--stride",
+        "2",
+        "--no-objects",
+        "--json",
+    ]);
+    assert_eq!(v["objects"], 0);
+    let plain_text = fs::read_to_string(&plain).unwrap();
+    assert!(!plain_text.contains("o crate"));
+    assert!(!plain_text.contains("# objects"));
+    let faces_plain = plain_text.lines().filter(|l| l.starts_with("f ")).count();
+    assert_eq!(faces_with, faces_plain + 12);
+
+    let stl = dir.path().join("scene.stl");
+    let v = run_json(&[
+        "export",
+        "--in",
+        &s(&file),
+        "--out",
+        &s(&stl),
+        "--format",
+        "stl",
+        "--stride",
+        "2",
+        "--json",
+    ]);
+    assert_eq!(v["objects"], 1);
+    let with_len = fs::read(&stl).unwrap().len();
+    let plain_stl = dir.path().join("plain.stl");
+    run_json(&[
+        "export",
+        "--in",
+        &s(&file),
+        "--out",
+        &s(&plain_stl),
+        "--format",
+        "stl",
+        "--stride",
+        "2",
+        "--no-objects",
+        "--json",
+    ]);
+    let plain_len = fs::read(&plain_stl).unwrap().len();
+    assert_eq!(with_len, plain_len + 12 * 50);
+
+    // A project without objects still reports zero and stays byte-stable.
+    let empty = dir.path().join("empty.terrane");
+    run_json(&["new", "--out", &s(&empty), "--size", "33", "--json"]);
+    let empty_obj = dir.path().join("empty.obj");
+    let v = run_json(&[
+        "export",
+        "--in",
+        &s(&empty),
+        "--out",
+        &s(&empty_obj),
+        "--format",
+        "obj",
+        "--stride",
+        "2",
+        "--json",
+    ]);
+    assert_eq!(v["objects"], 0);
+}
+
+#[test]
+fn info_text_and_json_report_empty_v5_lists() {
+    let dir = tempdir().unwrap();
+    let file = dir.path().join("empty.terrane");
+    run_json(&["new", "--out", &s(&file), "--size", "32", "--json"]);
+    let info = run_json(&["info", "--in", &s(&file), "--json"]);
+    assert_eq!(info["format_version"], 5);
+    assert_eq!(info["rivers"].as_array().unwrap().len(), 0);
+    assert_eq!(info["roads"].as_array().unwrap().len(), 0);
+    assert_eq!(info["objects"].as_array().unwrap().len(), 0);
+    let out = run_ok(&["info", "--in", &s(&file)]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("Format:     .terrane v5"), "{text}");
+    assert!(text.contains("Rivers:     none"), "{text}");
+    assert!(text.contains("Roads:      none"), "{text}");
+    assert!(text.contains("Objects:    none"), "{text}");
+}
+
+#[test]
+fn batch_runs_river_road_and_object_jobs() {
+    let dir = tempdir().unwrap();
+    let project = dir.path().join("batch-v5.terrane");
+    let plan = dir.path().join("plan.json");
+    let plan_json = serde_json::json!({
+        "jobs": [
+            {"cmd": "gen", "out": s(&project), "size": 48, "seed": 4},
+            {"cmd": "river", "action": "carve", "in": s(&project), "name": "creek",
+             "points": "0.1,0.3;0.5,0.5;0.9,0.7", "width": 160, "depth": 60, "mask": "creek_mask"},
+            {"cmd": "road", "action": "carve", "in": s(&project), "name": "track",
+             "points": "0.1,0.7;0.9,0.3", "width": 120, "mode": "fill"},
+            {"cmd": "object", "action": "add", "in": s(&project), "name": "crate",
+             "kind": "box", "position": "0.4,0.4", "width": 10, "depth": 8, "height": 6},
+            {"cmd": "object", "action": "add", "in": s(&project), "name": "tower",
+             "kind": "cylinder", "position": "0.6,0.5", "radius": 4, "height": 15},
+            {"cmd": "object", "action": "move", "in": s(&project), "name": "crate",
+             "position": "0.45,0.45", "rotation": 30},
+            {"cmd": "info", "in": s(&project)}
+        ]
+    });
+    fs::write(&plan, serde_json::to_string(&plan_json).unwrap()).unwrap();
+    let v = run_json(&["batch", "--file", &s(&plan), "--json"]);
+    assert_eq!(v["count"], 7);
+    assert_eq!(v["jobs"][1]["result"]["command"], "river carve");
+    assert_eq!(v["jobs"][2]["result"]["command"], "road carve");
+    assert_eq!(v["jobs"][3]["result"]["command"], "object add");
+    assert_eq!(v["jobs"][5]["result"]["command"], "object move");
+    let info = &v["jobs"][6]["result"];
+    assert_eq!(info["format_version"], 5);
+    assert_eq!(info["rivers"].as_array().unwrap().len(), 1);
+    assert_eq!(info["roads"].as_array().unwrap().len(), 1);
+    assert_eq!(info["objects"].as_array().unwrap().len(), 2);
+    let pos = info["objects"][0]["position"].as_array().unwrap();
+    assert!((pos[0].as_f64().unwrap() - 0.45).abs() < 1e-6);
+    assert!((pos[1].as_f64().unwrap() - 0.45).abs() < 1e-6);
+    let masks: Vec<&str> = info["masks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(masks, vec!["creek_mask"]);
 }

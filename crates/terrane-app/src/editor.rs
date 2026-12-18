@@ -5,6 +5,10 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 use terrane_core::brush::{apply_brush, BrushReport, BrushStroke, BrushTool};
+use terrane_core::carve::{
+    carve_rivers, carve_roads, validate_rivers, validate_roads, CutFillMode, RiverReport,
+    RiverSpec, RoadReport, RoadSpec,
+};
 use terrane_core::color::{
     bake_color, AlbedoConfig, AlbedoKind, AlbedoLayer, BakedColor, BlendMode, Texture, TextureKind,
 };
@@ -17,6 +21,9 @@ use terrane_core::graph::{Connection, Endpoint, Node, NodeGraph, NodeKind, PortT
 use terrane_core::mask::{
     apply_mask_op_sized, paint_mask, MaskCombine, MaskGenerator, MaskLayer, MaskOp,
     MaskPaintReport, SplatMap,
+};
+use terrane_core::objects::{
+    load_obj_file, object_footprint_mask, validate_objects, MeshObject, MeshObjectKind,
 };
 use terrane_core::{ErosionParams, Heightfield, Meta, ThermalParams};
 use terrane_render::MaterialMaps;
@@ -38,11 +45,17 @@ pub enum Tool {
     PaintMask,
     /// Paint the active material weight.
     PaintSplat,
+    /// Draw a river polyline and carve the channel.
+    River,
+    /// Draw a road polyline and cut/fill the road surface.
+    Road,
+    /// Place the selected mesh object on the terrain.
+    Object,
 }
 
 impl Tool {
     /// All tools in toolbar order.
-    pub const ALL: [Tool; 7] = [
+    pub const ALL: [Tool; 10] = [
         Tool::Orbit,
         Tool::Raise,
         Tool::Lower,
@@ -50,6 +63,9 @@ impl Tool {
         Tool::Flatten,
         Tool::PaintMask,
         Tool::PaintSplat,
+        Tool::River,
+        Tool::Road,
+        Tool::Object,
     ];
 
     /// Display label.
@@ -62,6 +78,9 @@ impl Tool {
             Tool::Flatten => "Flatten",
             Tool::PaintMask => "Mask",
             Tool::PaintSplat => "Splat",
+            Tool::River => "River",
+            Tool::Road => "Road",
+            Tool::Object => "Object",
         }
     }
 
@@ -75,13 +94,21 @@ impl Tool {
             Tool::Flatten => "5",
             Tool::PaintMask => "6",
             Tool::PaintSplat => "7",
+            Tool::River => "8",
+            Tool::Road => "9",
+            Tool::Object => "0",
         }
     }
 
-    /// Brush tool used by this tool, or `None` for orbit, mask and splat.
+    /// Brush tool used by this tool, or `None` for non-brush tools.
     pub fn brush_tool(self) -> Option<BrushTool> {
         match self {
-            Tool::Orbit | Tool::PaintMask | Tool::PaintSplat => None,
+            Tool::Orbit
+            | Tool::PaintMask
+            | Tool::PaintSplat
+            | Tool::River
+            | Tool::Road
+            | Tool::Object => None,
             Tool::Raise => Some(BrushTool::Raise),
             Tool::Lower => Some(BrushTool::Lower),
             Tool::Smooth => Some(BrushTool::Smooth),
@@ -99,6 +126,9 @@ impl Tool {
             "flatten" => Some(Tool::Flatten),
             "mask" | "paint_mask" => Some(Tool::PaintMask),
             "splat" | "paint_splat" => Some(Tool::PaintSplat),
+            "river" => Some(Tool::River),
+            "road" => Some(Tool::Road),
+            "object" | "objects" | "place" => Some(Tool::Object),
             _ => None,
         }
     }
@@ -115,6 +145,12 @@ pub enum ViewMode {
     Splat,
     /// Baked albedo colour map.
     Texture,
+    /// Carved river corridors.
+    River,
+    /// Road corridors.
+    Road,
+    /// Mesh object footprints.
+    Objects,
 }
 
 impl ViewMode {
@@ -125,6 +161,9 @@ impl ViewMode {
             ViewMode::Mask => "Mask",
             ViewMode::Splat => "Splat",
             ViewMode::Texture => "Texture",
+            ViewMode::River => "River",
+            ViewMode::Road => "Road",
+            ViewMode::Objects => "Objects",
         }
     }
 
@@ -135,6 +174,9 @@ impl ViewMode {
             "mask" | "masks" => Some(ViewMode::Mask),
             "splat" | "splats" => Some(ViewMode::Splat),
             "texture" | "textures" | "colour" | "color" | "albedo" => Some(ViewMode::Texture),
+            "river" | "rivers" => Some(ViewMode::River),
+            "road" | "roads" => Some(ViewMode::Road),
+            "object" | "objects" | "mesh" => Some(ViewMode::Objects),
             _ => None,
         }
     }
@@ -145,7 +187,10 @@ impl ViewMode {
             ViewMode::Terrain => ViewMode::Mask,
             ViewMode::Mask => ViewMode::Splat,
             ViewMode::Splat => ViewMode::Texture,
-            ViewMode::Texture => ViewMode::Terrain,
+            ViewMode::Texture => ViewMode::River,
+            ViewMode::River => ViewMode::Road,
+            ViewMode::Road => ViewMode::Objects,
+            ViewMode::Objects => ViewMode::Terrain,
         }
     }
 }
@@ -213,6 +258,9 @@ struct Snapshot {
     splat: Option<SplatMap>,
     textures: Vec<Texture>,
     albedo: AlbedoConfig,
+    rivers: Vec<RiverSpec>,
+    roads: Vec<RoadSpec>,
+    objects: Vec<MeshObject>,
 }
 
 /// The editor document and interaction state.
@@ -250,6 +298,50 @@ pub struct Editor {
     pub textures: Vec<Texture>,
     /// Albedo layer stack and material channel settings.
     pub albedo: AlbedoConfig,
+    /// River definitions stored in the project.
+    pub rivers: Vec<RiverSpec>,
+    /// Road definitions stored in the project.
+    pub roads: Vec<RoadSpec>,
+    /// Mesh objects stored in the project.
+    pub objects: Vec<MeshObject>,
+    /// True when the Objects panel is open in the left panel.
+    pub show_objects_panel: bool,
+    /// Selected object name for the Objects panel and placement tool.
+    pub selected_object: Option<String>,
+    /// Points of the river path being drawn.
+    pub river_points: Vec<[f32; 2]>,
+    /// River name used when the path is finished.
+    pub river_name: String,
+    /// River channel width in metres.
+    pub river_width: f32,
+    /// River carve depth in metres.
+    pub river_depth: f32,
+    /// River bed slope in metres per metre.
+    pub river_bed_slope: f32,
+    /// River meander amplitude in metres.
+    pub river_meander: f32,
+    /// River bank falloff in metres.
+    pub river_bank_falloff: f32,
+    /// River flow-aligned bed detail in 0..=1.
+    pub river_flow_detail: f32,
+    /// Points of the road path being drawn.
+    pub road_points: Vec<[f32; 2]>,
+    /// Road name used when the path is finished.
+    pub road_name: String,
+    /// Road surface width in metres.
+    pub road_width: f32,
+    /// Road shoulder blend width in metres.
+    pub road_shoulder: f32,
+    /// Road cut/fill mode.
+    pub road_mode: CutFillMode,
+    /// Maximum road cut slope (rise over run).
+    pub road_max_cut_slope: f32,
+    /// Maximum road fill slope (rise over run).
+    pub road_max_fill_slope: f32,
+    /// Road crown height in metres.
+    pub road_crown: f32,
+    /// Road profile smoothing in metres.
+    pub road_smoothing: f32,
     /// Current viewport display mode.
     pub view_mode: ViewMode,
     /// Active mask layer name used for painting and mask view.
@@ -297,6 +389,28 @@ impl Editor {
             splat: None,
             textures: Vec::new(),
             albedo: AlbedoConfig::default(),
+            rivers: Vec::new(),
+            roads: Vec::new(),
+            objects: Vec::new(),
+            show_objects_panel: false,
+            selected_object: None,
+            river_points: Vec::new(),
+            river_name: "river".to_string(),
+            river_width: 60.0,
+            river_depth: 18.0,
+            river_bed_slope: 0.01,
+            river_meander: 12.0,
+            river_bank_falloff: 25.0,
+            river_flow_detail: 0.5,
+            road_points: Vec::new(),
+            road_name: "road".to_string(),
+            road_width: 14.0,
+            road_shoulder: 6.0,
+            road_mode: CutFillMode::Both,
+            road_max_cut_slope: 1.0,
+            road_max_fill_slope: 1.0,
+            road_crown: 0.08,
+            road_smoothing: 30.0,
             view_mode: ViewMode::Terrain,
             active_mask: String::new(),
             active_material: String::new(),
@@ -375,6 +489,28 @@ impl Editor {
             splat: project.splat,
             textures: project.textures,
             albedo: project.albedo,
+            rivers: project.rivers,
+            roads: project.roads,
+            objects: project.objects,
+            show_objects_panel: false,
+            selected_object: None,
+            river_points: Vec::new(),
+            river_name: "river".to_string(),
+            river_width: 60.0,
+            river_depth: 18.0,
+            river_bed_slope: 0.01,
+            river_meander: 12.0,
+            river_bank_falloff: 25.0,
+            river_flow_detail: 0.5,
+            road_points: Vec::new(),
+            road_name: "road".to_string(),
+            road_width: 14.0,
+            road_shoulder: 6.0,
+            road_mode: CutFillMode::Both,
+            road_max_cut_slope: 1.0,
+            road_max_fill_slope: 1.0,
+            road_crown: 0.08,
+            road_smoothing: 30.0,
             view_mode: ViewMode::Terrain,
             active_mask: String::new(),
             active_material: String::new(),
@@ -424,6 +560,11 @@ impl Editor {
                 .map(|l| l.name.clone())
                 .unwrap_or_default();
         }
+        if let Some(name) = &self.selected_object {
+            if !self.objects.iter().any(|o| &o.name == name) {
+                self.selected_object = None;
+            }
+        }
     }
 
     /// Open a `.terrane` file. Version 1 files load and get a starter graph.
@@ -444,8 +585,8 @@ impl Editor {
         Ok(())
     }
 
-    /// Save the project (heightfield, graph, masks, splat, textures and albedo)
-    /// as `.terrane` v4.
+    /// Save the project (heightfield, graph, masks, splat, textures, albedo,
+    /// rivers, roads and objects) as `.terrane` v5.
     pub fn save(&mut self, path: &Path) -> Result<(), String> {
         let project = Project {
             heightfield: self.heightfield.clone(),
@@ -454,6 +595,9 @@ impl Editor {
             splat: self.splat.clone(),
             textures: self.textures.clone(),
             albedo: self.albedo.clone(),
+            rivers: self.rivers.clone(),
+            roads: self.roads.clone(),
+            objects: self.objects.clone(),
         };
         format::save_project(path, &project).map_err(|e| e.to_string())?;
         self.file_path = Some(path.to_path_buf());
@@ -503,6 +647,9 @@ impl Editor {
             splat: self.splat.clone(),
             textures: self.textures.clone(),
             albedo: self.albedo.clone(),
+            rivers: self.rivers.clone(),
+            roads: self.roads.clone(),
+            objects: self.objects.clone(),
         }
     }
 
@@ -513,7 +660,15 @@ impl Editor {
         self.splat = snap.splat;
         self.textures = snap.textures;
         self.albedo = snap.albedo;
+        self.rivers = snap.rivers;
+        self.roads = snap.roads;
+        self.objects = snap.objects;
         self.sync_selection();
+        if let Some(name) = &self.selected_object {
+            if !self.objects.iter().any(|o| &o.name == name) {
+                self.selected_object = self.objects.first().map(|o| o.name.clone());
+            }
+        }
         self.heightfield_rev += 1;
         if let Some(id) = &self.selected_node {
             if self.graph.node(id).is_none() {
@@ -548,6 +703,9 @@ impl Editor {
                 || before.splat != self.splat
                 || before.textures != self.textures
                 || before.albedo != self.albedo
+                || before.rivers != self.rivers
+                || before.roads != self.roads
+                || before.objects != self.objects
             {
                 let masks_changed = before.masks != self.masks;
                 self.undo_stack.push(before);
@@ -1343,7 +1501,475 @@ impl Editor {
                         .collect(),
                 )
             }
+            ViewMode::River => Some(self.corridor_overlay(true)),
+            ViewMode::Road => Some(self.corridor_overlay(false)),
+            ViewMode::Objects => {
+                let cells = self.heightfield.cells();
+                let mask = if self.objects.is_empty() {
+                    vec![0.0f32; cells]
+                } else {
+                    object_footprint_mask(&self.heightfield, &self.objects).ok()?
+                };
+                Some(
+                    mask.iter()
+                        .map(|&v| {
+                            let v = v.clamp(0.0, 1.0);
+                            [
+                                (v * 255.0).round() as u8,
+                                (v * 150.0).round() as u8,
+                                (v * 40.0).round() as u8,
+                            ]
+                        })
+                        .collect(),
+                )
+            }
         }
+    }
+
+    fn corridor_overlay(&self, rivers: bool) -> Vec<[u8; 3]> {
+        let cells = self.heightfield.cells();
+        let names: Vec<&str> = if rivers {
+            self.rivers.iter().map(|r| r.name.as_str()).collect()
+        } else {
+            self.roads.iter().map(|r| r.name.as_str()).collect()
+        };
+        let mut union = vec![0.0f32; cells];
+        let mut found = false;
+        for layer in &self.masks {
+            if names.contains(&layer.name.as_str()) && layer.data.len() == cells {
+                found = true;
+                for (u, &v) in union.iter_mut().zip(&layer.data) {
+                    if v > *u {
+                        *u = v;
+                    }
+                }
+            }
+        }
+        if !found && !names.is_empty() {
+            // Projects without stored masks still show their carved corridor.
+            let mut copy = self.heightfield.clone();
+            let label = if rivers { "river-view" } else { "road-view" };
+            let mask = if rivers {
+                carve_rivers(&mut copy, &self.rivers, Some(label))
+                    .ok()
+                    .and_then(|r| r.mask)
+            } else {
+                carve_roads(&mut copy, &self.roads, Some(label))
+                    .ok()
+                    .and_then(|r| r.mask)
+            };
+            if let Some(m) = mask {
+                if m.data.len() == cells {
+                    union = m.data;
+                }
+            }
+        }
+        union
+            .iter()
+            .map(|&v| {
+                let v = v.clamp(0.0, 1.0);
+                if rivers {
+                    [
+                        (v * 50.0).round() as u8,
+                        (v * 140.0).round() as u8,
+                        (v * 235.0).round() as u8,
+                    ]
+                } else {
+                    [
+                        (v * 235.0).round() as u8,
+                        (v * 175.0).round() as u8,
+                        (v * 50.0).round() as u8,
+                    ]
+                }
+            })
+            .collect()
+    }
+
+    /// Toggle the Objects panel.
+    pub fn toggle_objects_panel(&mut self) {
+        self.show_objects_panel = !self.show_objects_panel;
+    }
+
+    /// True when the Objects panel should replace the node area in the left
+    /// panel.
+    pub fn objects_panel_visible(&self) -> bool {
+        self.show_objects_panel || self.tool == Tool::Object || self.view_mode == ViewMode::Objects
+    }
+
+    /// Add a point to the river path being drawn.
+    pub fn river_click(&mut self, x: f32, y: f32) -> bool {
+        let p = [x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)];
+        if let Some(last) = self.river_points.last() {
+            if (last[0] - p[0]).abs() < 0.002 && (last[1] - p[1]).abs() < 0.002 {
+                return false;
+            }
+        }
+        self.river_points.push(p);
+        self.status = format!(
+            "River: {} point(s), Enter to carve",
+            self.river_points.len()
+        );
+        self.heightfield_rev += 1;
+        true
+    }
+
+    /// Remove the last river point. Returns true if one was removed.
+    pub fn undo_river_point(&mut self) -> bool {
+        let removed = self.river_points.pop().is_some();
+        if removed {
+            self.status = format!("River: {} point(s)", self.river_points.len());
+        }
+        removed
+    }
+
+    /// Discard the river path being drawn.
+    pub fn cancel_river(&mut self) {
+        self.river_points.clear();
+        self.status = "River path cancelled".to_string();
+    }
+
+    /// Carve the river path with the current settings as one undo step.
+    pub fn finish_river(&mut self) -> Result<RiverReport, String> {
+        let name = if self.river_name.trim().is_empty() {
+            "river".to_string()
+        } else {
+            self.river_name.trim().to_string()
+        };
+        let spec = RiverSpec {
+            name: name.clone(),
+            points: self.river_points.clone(),
+            width: self.river_width,
+            depth: self.river_depth,
+            bed_slope: self.river_bed_slope,
+            meander: self.river_meander,
+            meander_frequency: 2.0,
+            meander_seed: 1,
+            bank_falloff: self.river_bank_falloff,
+            flow_detail: self.river_flow_detail,
+            enabled: true,
+        };
+        validate_rivers(&[spec.clone()]).map_err(|e| e.to_string())?;
+        self.record();
+        let result = carve_rivers(&mut self.heightfield, &[spec.clone()], Some(&name));
+        let res = match result {
+            Ok(r) => r,
+            Err(e) => {
+                self.undo_stack.pop();
+                return Err(e.to_string());
+            }
+        };
+        let report = res
+            .reports
+            .into_iter()
+            .next()
+            .ok_or_else(|| "river carve produced no report".to_string())?;
+        self.rivers.retain(|r| r.name != name);
+        self.rivers.push(spec);
+        if let Some(mask) = res.mask {
+            self.masks.retain(|m| m.name != name);
+            self.masks.push(mask);
+            self.active_mask = name.clone();
+        }
+        self.river_points.clear();
+        self.heightfield_rev += 1;
+        self.dirty = true;
+        self.status = format!(
+            "River {}: {} cells, max cut {:.1} m",
+            name, report.carved_cells, report.max_cut_m
+        );
+        Ok(report)
+    }
+
+    /// Add a point to the road path being drawn.
+    pub fn road_click(&mut self, x: f32, y: f32) -> bool {
+        let p = [x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)];
+        if let Some(last) = self.road_points.last() {
+            if (last[0] - p[0]).abs() < 0.002 && (last[1] - p[1]).abs() < 0.002 {
+                return false;
+            }
+        }
+        self.road_points.push(p);
+        self.status = format!("Road: {} point(s), Enter to carve", self.road_points.len());
+        self.heightfield_rev += 1;
+        true
+    }
+
+    /// Remove the last road point. Returns true if one was removed.
+    pub fn undo_road_point(&mut self) -> bool {
+        let removed = self.road_points.pop().is_some();
+        if removed {
+            self.status = format!("Road: {} point(s)", self.road_points.len());
+        }
+        removed
+    }
+
+    /// Discard the road path being drawn.
+    pub fn cancel_road(&mut self) {
+        self.road_points.clear();
+        self.status = "Road path cancelled".to_string();
+    }
+
+    /// Cycle the road cut/fill mode.
+    pub fn cycle_road_mode(&mut self) {
+        self.road_mode = match self.road_mode {
+            CutFillMode::Cut => CutFillMode::Fill,
+            CutFillMode::Fill => CutFillMode::Both,
+            CutFillMode::Both => CutFillMode::Cut,
+        };
+    }
+
+    /// Carve the road path with the current settings as one undo step.
+    pub fn finish_road(&mut self) -> Result<RoadReport, String> {
+        let name = if self.road_name.trim().is_empty() {
+            "road".to_string()
+        } else {
+            self.road_name.trim().to_string()
+        };
+        let spec = RoadSpec {
+            name: name.clone(),
+            points: self.road_points.clone(),
+            width: self.road_width,
+            shoulder: self.road_shoulder,
+            mode: self.road_mode,
+            max_cut_slope: self.road_max_cut_slope,
+            max_fill_slope: self.road_max_fill_slope,
+            crown: self.road_crown,
+            smoothing: self.road_smoothing,
+            enabled: true,
+        };
+        validate_roads(&[spec.clone()]).map_err(|e| e.to_string())?;
+        self.record();
+        let result = carve_roads(&mut self.heightfield, &[spec.clone()], Some(&name));
+        let res = match result {
+            Ok(r) => r,
+            Err(e) => {
+                self.undo_stack.pop();
+                return Err(e.to_string());
+            }
+        };
+        let report = res
+            .reports
+            .into_iter()
+            .next()
+            .ok_or_else(|| "road carve produced no report".to_string())?;
+        self.roads.retain(|r| r.name != name);
+        self.roads.push(spec);
+        if let Some(mask) = res.mask {
+            self.masks.retain(|m| m.name != name);
+            self.masks.push(mask);
+            self.active_mask = name.clone();
+        }
+        self.road_points.clear();
+        self.heightfield_rev += 1;
+        self.dirty = true;
+        self.status = format!(
+            "Road {}: {} cells ({} cut, {} fill), max cut {:.1} m fill {:.1} m",
+            name,
+            report.changed_cells,
+            report.cut_cells,
+            report.fill_cells,
+            report.max_cut_m,
+            report.max_fill_m
+        );
+        Ok(report)
+    }
+
+    /// Add or replace a mesh object as one undo step.
+    pub fn add_object(&mut self, obj: MeshObject) -> Result<String, String> {
+        let name = obj.name.clone();
+        if name.trim().is_empty() {
+            return Err("object name must not be empty".to_string());
+        }
+        let mut next: Vec<MeshObject> = self
+            .objects
+            .iter()
+            .filter(|o| o.name != name)
+            .cloned()
+            .collect();
+        next.push(obj);
+        validate_objects(&next).map_err(|e| e.to_string())?;
+        self.record();
+        self.objects = next;
+        self.selected_object = Some(name.clone());
+        self.show_objects_panel = true;
+        self.heightfield_rev += 1;
+        self.dirty = true;
+        self.status = format!("Added object {name}");
+        Ok(name)
+    }
+
+    fn unique_object_name(&self, base: &str) -> String {
+        for i in 1..=9999 {
+            let name = format!("{base}{i}");
+            if !self.objects.iter().any(|o| o.name == name) {
+                return name;
+            }
+        }
+        format!("{base}_{}", self.objects.len() + 1)
+    }
+
+    /// Add a primitive object (box, cylinder or cone) at the tile centre.
+    pub fn add_primitive(&mut self, kind: &str) -> Result<String, String> {
+        let base = kind.to_ascii_lowercase();
+        let (shape, prefix) = match base.as_str() {
+            "box" | "cube" => (
+                MeshObjectKind::Box {
+                    width: 60.0,
+                    depth: 60.0,
+                    height: 40.0,
+                },
+                "box",
+            ),
+            "cylinder" | "cyl" => (
+                MeshObjectKind::Cylinder {
+                    radius: 20.0,
+                    height: 60.0,
+                    segments: 16,
+                },
+                "cylinder",
+            ),
+            "cone" => (
+                MeshObjectKind::Cone {
+                    radius: 25.0,
+                    height: 50.0,
+                    segments: 16,
+                },
+                "cone",
+            ),
+            _ => {
+                return Err(format!(
+                    "unknown primitive '{kind}' (choose box, cylinder or cone)"
+                ))
+            }
+        };
+        let name = self.unique_object_name(prefix);
+        let obj = MeshObject::new(name, shape, [0.5, 0.5]);
+        self.add_object(obj)
+    }
+
+    /// Import a Wavefront OBJ file as a placed mesh object.
+    pub fn import_obj(&mut self, path: &Path) -> Result<String, String> {
+        let kind = load_obj_file(path).map_err(|e| e.to_string())?;
+        let stem: String = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("obj")
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+            .collect();
+        let base = if stem.is_empty() {
+            "obj".to_string()
+        } else {
+            stem
+        };
+        let mut name = base.clone();
+        let mut i = 1;
+        while self.objects.iter().any(|o| o.name == name) {
+            i += 1;
+            name = format!("{base}{i}");
+        }
+        let obj = MeshObject::new(name, kind, [0.5, 0.5]);
+        self.add_object(obj)
+    }
+
+    /// Select an object by name.
+    pub fn select_object(&mut self, name: &str) -> bool {
+        if self.objects.iter().any(|o| o.name == name) {
+            self.selected_object = Some(name.to_string());
+            self.show_objects_panel = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn edit_object(&mut self, name: &str, f: impl FnOnce(&mut MeshObject)) -> Result<(), String> {
+        let idx = self
+            .objects
+            .iter()
+            .position(|o| o.name == name)
+            .ok_or_else(|| format!("no object '{name}'"))?;
+        let mut next = self.objects.clone();
+        f(&mut next[idx]);
+        validate_objects(&next).map_err(|e| e.to_string())?;
+        if next == self.objects {
+            return Ok(());
+        }
+        self.record();
+        self.objects = next;
+        self.selected_object = Some(name.to_string());
+        self.heightfield_rev += 1;
+        self.dirty = true;
+        self.status = format!("Moved object {name}");
+        Ok(())
+    }
+
+    /// Move or edit a stored object. Any field set to `None` is unchanged.
+    pub fn move_object(
+        &mut self,
+        name: &str,
+        position: Option<[f32; 2]>,
+        rotation_deg: Option<f32>,
+        scale: Option<f32>,
+        offset_m: Option<f32>,
+        snap_to_terrain: Option<bool>,
+    ) -> Result<(), String> {
+        self.edit_object(name, |o| {
+            if let Some(p) = position {
+                o.position = p;
+            }
+            if let Some(r) = rotation_deg {
+                o.rotation_deg = r;
+            }
+            if let Some(s) = scale {
+                o.scale = s;
+            }
+            if let Some(off) = offset_m {
+                o.offset_m = off;
+            }
+            if let Some(snap) = snap_to_terrain {
+                o.snap_to_terrain = snap;
+            }
+        })
+    }
+
+    /// Remove an object by name as one undo step.
+    pub fn remove_object(&mut self, name: &str) -> Result<(), String> {
+        if !self.objects.iter().any(|o| o.name == name) {
+            return Err(format!("no object '{name}'"));
+        }
+        self.record();
+        self.objects.retain(|o| o.name != name);
+        if self.selected_object.as_deref() == Some(name) {
+            self.selected_object = self.objects.first().map(|o| o.name.clone());
+        }
+        self.heightfield_rev += 1;
+        self.dirty = true;
+        self.status = format!("Removed object {name}");
+        Ok(())
+    }
+
+    /// Place the selected object at normalized coordinates on the terrain.
+    /// With no selected object a box is added there.
+    pub fn place_object_click(&mut self, x: f32, y: f32) -> Result<(), String> {
+        let p = [x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)];
+        if let Some(name) = self.selected_object.clone() {
+            if self.objects.iter().any(|o| o.name == name) {
+                return self.move_object(&name, Some(p), None, None, None, None);
+            }
+        }
+        let name = self.unique_object_name("box");
+        let obj = MeshObject::new(
+            name,
+            MeshObjectKind::Box {
+                width: 60.0,
+                depth: 60.0,
+                height: 40.0,
+            },
+            p,
+        );
+        self.add_object(obj)?;
+        Ok(())
     }
 
     /// Apply the active brush at normalized viewport coordinates. Returns
@@ -1785,6 +2411,9 @@ mod tests {
                 textures: Vec::new(),
 
                 albedo: Default::default(),
+                rivers: Vec::new(),
+                roads: Vec::new(),
+                objects: Vec::new(),
             },
             None,
         );
@@ -2021,6 +2650,9 @@ mod tests {
                 textures: Vec::new(),
 
                 albedo: Default::default(),
+                rivers: Vec::new(),
+                roads: Vec::new(),
+                objects: Vec::new(),
             },
             None,
         );
@@ -2120,7 +2752,7 @@ mod tests {
         let v2 = dir.path().join("upgraded.terrane");
         opened.save(&v2).unwrap();
         let (version, header) = format::read_header(&v2).unwrap();
-        assert_eq!(version, 4);
+        assert_eq!(version, 5);
         assert!(header.get("graph").is_some());
         let reloaded = format::load_project(&v2).unwrap();
         assert_eq!(reloaded.heightfield.data, hf.data);
@@ -2172,6 +2804,18 @@ mod tests {
         assert!(!ed.has_material());
         assert!(ed.material_maps().is_none());
         ed.cycle_view_mode();
+        assert_eq!(ed.view_mode, ViewMode::River);
+        let river_ov = ed.overlay_rgb().unwrap();
+        assert_eq!(river_ov.len(), ed.heightfield.cells());
+        ed.cycle_view_mode();
+        assert_eq!(ed.view_mode, ViewMode::Road);
+        assert!(ed.overlay_rgb().is_some());
+        ed.cycle_view_mode();
+        assert_eq!(ed.view_mode, ViewMode::Objects);
+        let obj_ov = ed.overlay_rgb().unwrap();
+        assert_eq!(obj_ov.len(), ed.heightfield.cells());
+        assert!(obj_ov.iter().all(|c| *c == [0, 0, 0]));
+        ed.cycle_view_mode();
         assert_eq!(ed.view_mode, ViewMode::Terrain);
         let first_mask = ed.active_mask.clone();
         ed.cycle_active_mask();
@@ -2182,7 +2826,13 @@ mod tests {
         assert_eq!(ViewMode::parse("mask"), Some(ViewMode::Mask));
         assert_eq!(ViewMode::parse("texture"), Some(ViewMode::Texture));
         assert_eq!(ViewMode::parse("colour"), Some(ViewMode::Texture));
-        assert_eq!(Tool::ALL.len(), 7);
+        assert_eq!(ViewMode::parse("river"), Some(ViewMode::River));
+        assert_eq!(ViewMode::parse("road"), Some(ViewMode::Road));
+        assert_eq!(ViewMode::parse("objects"), Some(ViewMode::Objects));
+        assert_eq!(Tool::parse("river"), Some(Tool::River));
+        assert_eq!(Tool::parse("road"), Some(Tool::Road));
+        assert_eq!(Tool::parse("object"), Some(Tool::Object));
+        assert_eq!(Tool::ALL.len(), 10);
     }
 
     #[test]
@@ -2329,6 +2979,9 @@ mod tests {
                 textures: Vec::new(),
 
                 albedo: Default::default(),
+                rivers: Vec::new(),
+                roads: Vec::new(),
+                objects: Vec::new(),
             },
             None,
         );
@@ -2482,6 +3135,9 @@ mod tests {
                 textures: Vec::new(),
 
                 albedo: Default::default(),
+                rivers: Vec::new(),
+                roads: Vec::new(),
+                objects: Vec::new(),
             },
             None,
         );
@@ -2510,7 +3166,7 @@ mod tests {
         let path = dir.path().join("v3.terrane");
         ed.save(&path).unwrap();
         let (version, header) = format::read_header(&path).unwrap();
-        assert_eq!(version, 4);
+        assert_eq!(version, 5);
         assert!(header["masks"].is_array());
         assert!(header["splat"]["materials"].is_array());
         let opened = format::load_project(&path).unwrap();
@@ -2550,7 +3206,7 @@ mod tests {
         let out = dir.path().join("v2-upgraded.terrane");
         up.save(&out).unwrap();
         let (version, _) = format::read_header(&out).unwrap();
-        assert_eq!(version, 4);
+        assert_eq!(version, 5);
         assert_eq!(format::load(&out).unwrap().data, hf.data);
     }
 
@@ -2690,6 +3346,9 @@ mod tests {
                     png_texture("tile-b", [40, 80, 200, 255]),
                 ],
                 albedo: Default::default(),
+                rivers: Vec::new(),
+                roads: Vec::new(),
+                objects: Vec::new(),
             },
             None,
         );
@@ -2735,7 +3394,7 @@ mod tests {
         let path = dir.path().join("textured.terrane");
         ed.save(&path).unwrap();
         let (version, header) = format::read_header(&path).unwrap();
-        assert_eq!(version, 4);
+        assert_eq!(version, 5);
         assert_eq!(header["textures"].as_array().unwrap().len(), 2);
         assert_eq!(header["albedo"]["layers"][0]["name"], "texture-1");
         let mut reopened = Editor::new_default_for_test();
@@ -2745,15 +3404,263 @@ mod tests {
         assert_eq!(reopened.active_colour_layer, "texture-1");
     }
 
+    #[test]
+    fn river_tool_carves_stores_mask_and_undoes_as_one_step() {
+        let mut ed = editor_with(simple_graph(5));
+        ed.masks.clear();
+        ed.tool = Tool::River;
+        ed.river_width = 30.0;
+        ed.river_depth = 10.0;
+        ed.river_meander = 5.0;
+        assert!(ed.river_click(0.1, 0.5));
+        assert!(ed.river_click(0.5, 0.52));
+        assert!(ed.river_click(0.9, 0.5));
+        assert!(!ed.river_click(0.9, 0.5));
+        assert_eq!(ed.river_points.len(), 3);
+        assert!(ed.undo_river_point());
+        assert!(ed.river_click(0.9, 0.5));
+        let before = ed.heightfield.data.clone();
+        let report = ed.finish_river().unwrap();
+        assert_eq!(report.name, "river");
+        assert!(report.carved_cells > 10);
+        assert!(report.max_cut_m > 1.0);
+        assert_ne!(ed.heightfield.data, before);
+        assert_eq!(ed.rivers.len(), 1);
+        assert_eq!(ed.rivers[0].name, "river");
+        assert!(ed.rivers[0].points.len() >= 2);
+        assert!(ed.masks.iter().any(|m| m.name == "river"));
+        assert_eq!(ed.active_mask, "river");
+        assert!(ed.river_points.is_empty());
+        assert!(ed.dirty);
+        assert_eq!(ed.undo_depth(), 1);
+
+        ed.view_mode = ViewMode::River;
+        let ov = ed.overlay_rgb().unwrap();
+        assert!(ov.iter().any(|c| c[2] > c[0]));
+
+        assert!(ed.undo());
+        assert_eq!(ed.heightfield.data, before);
+        assert!(ed.rivers.is_empty());
+        assert!(ed.masks.is_empty());
+        assert!(ed.redo());
+        assert_eq!(ed.rivers.len(), 1);
+        assert!(ed.masks.iter().any(|m| m.name == "river"));
+        assert_ne!(ed.heightfield.data, before);
+
+        // A second river with the same name replaces the first.
+        ed.cancel_river();
+        ed.river_click(0.2, 0.2);
+        ed.river_click(0.8, 0.2);
+        ed.finish_river().unwrap();
+        assert_eq!(ed.rivers.len(), 1);
+        assert_eq!(ed.rivers[0].points[0], [0.2, 0.2]);
+
+        // A single point cannot be finished and does not add an undo step.
+        let depth = ed.undo_depth();
+        ed.cancel_river();
+        ed.river_click(0.5, 0.5);
+        assert!(ed.finish_river().is_err());
+        assert_eq!(ed.undo_depth(), depth);
+        ed.cancel_river();
+        assert!(ed.river_points.is_empty());
+    }
+
+    #[test]
+    fn road_tool_carves_cut_fill_and_undoes() {
+        let mut ed = editor_with(simple_graph(5));
+        ed.masks.clear();
+        ed.tool = Tool::Road;
+        ed.road_width = 20.0;
+        ed.road_shoulder = 4.0;
+        ed.road_mode = terrane_core::CutFillMode::Fill;
+        ed.road_smoothing = 20.0;
+        assert!(ed.road_click(0.1, 0.5));
+        assert!(ed.road_click(0.5, 0.5));
+        assert!(ed.road_click(0.9, 0.5));
+        let before = ed.heightfield.data.clone();
+        let report = ed.finish_road().unwrap();
+        assert_eq!(report.name, "road");
+        assert!(report.changed_cells > 10);
+        assert_eq!(report.cut_cells, 0);
+        assert!(report.fill_cells > 0);
+        assert_ne!(ed.heightfield.data, before);
+        assert_eq!(ed.roads.len(), 1);
+        assert_eq!(ed.roads[0].mode, terrane_core::CutFillMode::Fill);
+        assert!(ed.masks.iter().any(|m| m.name == "road"));
+        assert!(ed.road_points.is_empty());
+        assert_eq!(ed.undo_depth(), 1);
+
+        ed.view_mode = ViewMode::Road;
+        let ov = ed.overlay_rgb().unwrap();
+        assert!(ov.iter().any(|c| c[0] > c[2]));
+
+        // Cycle mode and carve a cut-only replacement over the same name.
+        ed.cycle_road_mode();
+        assert_eq!(ed.road_mode, terrane_core::CutFillMode::Both);
+        ed.cycle_road_mode();
+        assert_eq!(ed.road_mode, terrane_core::CutFillMode::Cut);
+        assert!(ed.undo());
+        assert!(ed.roads.is_empty());
+        assert_eq!(ed.heightfield.data, before);
+        assert!(ed.redo());
+        assert_eq!(ed.roads.len(), 1);
+    }
+
+    #[test]
+    fn objects_add_move_place_remove_undo_and_overlay() {
+        let mut ed = Editor::new_default_for_test();
+        ed.masks.clear();
+        let a = ed.add_primitive("box").unwrap();
+        let b = ed.add_primitive("cylinder").unwrap();
+        let c = ed.add_primitive("cone").unwrap();
+        assert_eq!(
+            (a.as_str(), b.as_str(), c.as_str()),
+            ("box1", "cylinder1", "cone1")
+        );
+        assert_eq!(ed.objects.len(), 3);
+        assert_eq!(ed.selected_object.as_deref(), Some("cone1"));
+        assert!(ed.objects_panel_visible());
+
+        let depth = ed.undo_depth();
+        ed.move_object(
+            "box1",
+            Some([0.25, 0.75]),
+            Some(45.0),
+            Some(2.0),
+            Some(3.0),
+            Some(false),
+        )
+        .unwrap();
+        let o = ed.objects.iter().find(|o| o.name == "box1").unwrap();
+        assert_eq!(o.position, [0.25, 0.75]);
+        assert_eq!(o.rotation_deg, 45.0);
+        assert_eq!(o.scale, 2.0);
+        assert_eq!(o.offset_m, 3.0);
+        assert!(!o.snap_to_terrain);
+        assert_eq!(ed.undo_depth(), depth + 1);
+        assert!(ed.undo());
+        let o = ed.objects.iter().find(|o| o.name == "box1").unwrap();
+        assert_eq!(o.position, [0.5, 0.5]);
+        assert!(ed.redo());
+        assert_eq!(
+            ed.objects
+                .iter()
+                .find(|o| o.name == "box1")
+                .unwrap()
+                .position,
+            [0.25, 0.75]
+        );
+
+        // Invalid edits are rejected without adding undo steps.
+        let depth = ed.undo_depth();
+        assert!(ed
+            .move_object("box1", Some([2.0, 0.5]), None, None, None, None)
+            .is_err());
+        assert!(ed
+            .move_object("missing", None, None, None, None, None)
+            .is_err());
+        assert_eq!(ed.undo_depth(), depth);
+
+        // Placement tool moves the selected object on a viewport click.
+        ed.tool = Tool::Object;
+        ed.select_object("cylinder1");
+        ed.place_object_click(0.3, 0.4).unwrap();
+        assert_eq!(
+            ed.objects
+                .iter()
+                .find(|o| o.name == "cylinder1")
+                .unwrap()
+                .position,
+            [0.3, 0.4]
+        );
+
+        ed.view_mode = ViewMode::Objects;
+        let ov = ed.overlay_rgb().unwrap();
+        assert_eq!(ov.len(), ed.heightfield.cells());
+        assert!(ov.iter().any(|c| c[0] > 200 && c[1] > 100));
+
+        assert!(ed.remove_object("cone1").is_ok());
+        assert_eq!(ed.objects.len(), 2);
+        assert!(ed.remove_object("cone1").is_err());
+        assert!(ed.undo());
+        assert_eq!(ed.objects.len(), 3);
+        assert!(ed.redo());
+        assert_eq!(ed.objects.len(), 2);
+    }
+
+    #[test]
+    fn obj_import_and_v5_save_reopen_keep_carves_and_objects() {
+        let dir = tempfile::tempdir().unwrap();
+        let obj_path = dir.path().join("shrine.obj");
+        std::fs::write(
+            &obj_path,
+            "v 0 0 0\nv 2 0 0\nv 0 2 0\nv 0 0 2\nf 1 2 3\nf 1 2 4\nf 2 3 4\nf 1 3 4\n",
+        )
+        .unwrap();
+        let mut ed = Editor::new_default_for_test();
+        ed.masks.clear();
+        let name = ed.import_obj(&obj_path).unwrap();
+        assert_eq!(name, "shrine");
+        assert_eq!(ed.objects.len(), 1);
+        assert_eq!(ed.objects[0].kind.as_str(), "obj");
+        assert!(ed.import_obj(&dir.path().join("missing.obj")).is_err());
+        assert!(ed.add_primitive("sphere").is_err());
+
+        ed.tool = Tool::River;
+        ed.river_width = 24.0;
+        ed.river_depth = 8.0;
+        ed.river_click(0.1, 0.3);
+        ed.river_click(0.9, 0.3);
+        ed.finish_river().unwrap();
+        ed.tool = Tool::Road;
+        ed.road_width = 12.0;
+        ed.road_click(0.1, 0.7);
+        ed.road_click(0.9, 0.7);
+        ed.finish_road().unwrap();
+        ed.add_primitive("cone").unwrap();
+
+        let path = dir.path().join("v5.terrane");
+        ed.save(&path).unwrap();
+        let (version, header) = format::read_header(&path).unwrap();
+        assert_eq!(version, 5);
+        assert_eq!(header["rivers"][0]["name"], "river");
+        assert_eq!(header["roads"][0]["name"], "road");
+        assert_eq!(header["objects"].as_array().unwrap().len(), 2);
+
+        let mut reopened = Editor::new_default_for_test();
+        reopened.open(&path).unwrap();
+        assert_eq!(reopened.rivers, ed.rivers);
+        assert_eq!(reopened.roads, ed.roads);
+        assert_eq!(reopened.objects, ed.objects);
+        assert!(reopened.masks.iter().any(|m| m.name == "river"));
+        assert!(reopened.masks.iter().any(|m| m.name == "road"));
+        let loaded = format::load_project(&path).unwrap();
+        assert_eq!(loaded.rivers, ed.rivers);
+        assert_eq!(loaded.roads, ed.roads);
+        assert_eq!(loaded.objects, ed.objects);
+
+        // Views work from a reopened project, with and without stored masks.
+        reopened.masks.clear();
+        reopened.view_mode = ViewMode::River;
+        let ov = reopened.overlay_rgb().unwrap();
+        assert!(ov.iter().any(|c| c[2] > c[0]));
+        reopened.view_mode = ViewMode::Road;
+        let ov = reopened.overlay_rgb().unwrap();
+        assert!(ov.iter().any(|c| c[0] > c[2]));
+    }
+
     impl Editor {
         fn new_default_for_test() -> Editor {
             Editor::from_project(
                 Project {
-                    heightfield: flat(16),
+                    heightfield: flat(64),
                     graph: None,
                     masks: Vec::new(),
                     splat: None,
                     albedo: Default::default(),
+                    rivers: Vec::new(),
+                    roads: Vec::new(),
+                    objects: Vec::new(),
                     textures: Vec::new(),
                 },
                 None,

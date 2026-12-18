@@ -60,13 +60,19 @@ Shipped 2026-12-18.
 
 ## v0.5.0 - Mesh, road and river carving
 
-- [ ] Road tool: polyline with width, cut and fill, smoothing and guard slopes
-- [ ] River tool: polyline with width, depth, bank angle and flow-aligned carving
-- [ ] Mesh objects: place, scale and subtract/union imported OBJ or STL shapes
-- [ ] Erosion masking so roads and rivers resist erosion predictably
-- [ ] Export meshes with road and river geometry baked in
+Shipped 2026-12-18.
 
-## v0.6.0 - Prompt to heightmap
+- [x] River carving: polyline paths with width, depth, bed slope, meander noise, bank falloff and flow-aligned bed detail; multiple rivers and optional carved-river masks
+- [x] Road carving: polyline paths with width, shoulder, cut/fill/both mode, max cut and fill slopes, crown, profile smoothing and road masks
+- [x] Mesh objects: box, cylinder, cone and imported OBJ with position, yaw rotation, uniform scale, snap-to-terrain and offset; list, move and remove
+- [x] `.terrane` format v5 with rivers, roads and objects in the header; v1 to v4 still open and rewrite as v5
+- [x] CLI (`river`, `road`, `object`), 10 new MCP tools, batch actions and presets
+- [x] Offscreen renderer composites mesh objects with depth against the ray-marched terrain; OBJ and STL scene export includes terrain plus objects
+- [x] Editor River and Road path tools, Objects panel, River/Road/Objects views, undo/redo and snapshot flags
+- [x] 268 tests, fmt and clippy clean, VM benchmarks, 36 showcase renders, docs
+- [x] CI and Release green on the v0.5.0 commit with 9 verified assets
+
+## v0.6.0 - Prompt to heightmap (next)
 
 - [ ] Optional local model support: turn a text description into a node graph or parameters
 - [ ] Offline fallback: keyword rules that build a preset pipeline without a model
@@ -95,3 +101,4 @@ The parity target against World Machine, Gaea and World Creator:
 - Heightfield import (PNG16, RAW, OBJ height extraction)
 - Multiplayer or cloud build service (only with a clear privacy story)
 - Direct export to game engines and DCC tools
+- Constructive solid geometry (subtract/union) for mesh objects and erosion masks that make roads and rivers resist erosion

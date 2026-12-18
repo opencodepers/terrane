@@ -89,17 +89,18 @@ editor smoke test under Xvfb on `ubuntu-24.04`.
   render only; do not put UI logic in them. Graph evaluation must go through
   `terrane-core::graph` so the editor, CLI and MCP stay bit-for-bit identical.
 
-## Tests (236 tests in 0.4.0)
+## Tests (268 tests in 0.5.0)
 
 - Core tests live in `crates/terrane-core/tests/` and cover heightfields,
-  file format v1/v2/v3/v4 corruption and project round trips, texture import
+  file format v1 to v5 corruption and project round trips, texture import
   and sampling, albedo layers and blend modes, material channels and
-  deterministic bake, generator and
+  deterministic bake, river and road carving, mesh objects and scene export,
+  generator and
   operation rules, erosion determinism across thread counts, thermal erosion
   and hardness, map sanity, mesh geometry, node graph validation/evaluation,
   brush tools, every mask generator and operation, mask inputs on generator,
   operation, hydraulic and thermal erosion, splat normalization and 8-bit PNG
-  export, v2 to v3 and v3 to v4 round trips.
+  export, v2 to v3, v3 to v4 and v4 to v5 round trips.
 - CLI tests in `crates/terrane-cli/tests/cli.rs` run the built binary end to end.
 - MCP tests in `crates/terrane-mcp/tests/protocol.rs` start the server and send
   JSON-RPC lines.
@@ -107,8 +108,8 @@ editor smoke test under Xvfb on `ubuntu-24.04`.
   backend selection and PNG output when a Vulkan adapter is present.
 - Editor tests live in `crates/terrane-app/src/editor.rs` and `main.rs`
   (headless state: graph edits, undo/redo, brush, mask and splat editing,
-  colour and texture layers with undo, Texture view, view modes, masked
-  erosion, save/reopen, layout and font) and run with plain
+  colour and texture layers with undo, river and road tools, objects panel,
+  River/Road/Objects views, masked erosion, v5 save/reopen, layout and font) and run with plain
   `cargo test --workspace`.
 - Add a test for every new behavior and every fixed bug. Keep tests fast; use
   small grids (64, 96, 128) except where resolution is the point.

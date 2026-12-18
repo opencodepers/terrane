@@ -25,14 +25,18 @@ Commands:
   splat     Assign material weights and export splat maps
   texture   Import and list PNG textures in a project
   albedo    Edit the albedo colour layer stack and material channels
+  river     Carve and manage rivers in a project (carve, list, remove)
+  road      Carve and manage roads in a project (carve, list, remove)
+  object    Place, list, move and remove mesh objects (add, list, move, remove)
   bake      Bake colour, roughness and normal maps at grid resolution
   batch     Run a JSON file of jobs
   mcp       Run the built-in MCP server over stdio
-  presets   List built-in terrain and erosion presets
+  presets   List built-in terrain, erosion, river, road and object presets
 ```
 
-There are 19 top-level commands; `graph`, `mask`, `splat`, `texture` and
-`albedo` have subcommands.
+There are 22 top-level commands; `graph`, `mask`, `splat`, `texture`,
+`albedo`, `river`, `road` and `object` have subcommands. Files are written in
+the `.terrane` v5 format; v1 to v4 files still load and rewrite as v5.
 
 ## Common conventions
 
@@ -131,13 +135,14 @@ Print grid size, metadata, height range, statistics and stored maps.
 terrane info --in hills.terrane --json
 ```
 
-Flags: `--in` (required), `--json`. The JSON includes `format_version` (`4`
-for files written by this build; older v1, v2 and v3 files load and rewrite as
-v4), `masks`, `splat` material summaries, `textures` (name, kind, width,
-height), `albedo` (`layers`, `roughness`, `normal`) and, when the project
-embeds a node graph, `graph` with `nodes`, `connections`, `output`,
-`evaluated_nodes` and `node_types` counts. Plain text output prints the format
-version, mask/splat/texture/albedo and graph summaries.
+Flags: `--in` (required), `--json`. The JSON includes `format_version` (`5`
+for files written by this build; older v1 to v4 files load and rewrite as v5),
+`masks`, `splat` material summaries, `textures` (name, kind, width, height),
+`albedo` (`layers`, `roughness`, `normal`), `rivers`, `roads` and `objects`
+summaries and, when the project embeds a node graph, `graph` with `nodes`,
+`connections`, `output`, `evaluated_nodes` and `node_types` counts. Plain text
+output prints the format version, mask/splat/texture/albedo, river, road,
+object and graph summaries.
 
 ## graph validate
 
@@ -156,7 +161,7 @@ section 2.1 for the schema. An invalid graph prints the report and exits 1.
 
 ## graph run
 
-Evaluate a node graph with `terrane-core` and save a `.terrane` v4 project with
+Evaluate a node graph with `terrane-core` and save a `.terrane` v5 project with
 the graph embedded in the header.
 
 ```bash
@@ -249,7 +254,7 @@ terrane splat list --in hills.terrane --json
 ## texture
 
 Import PNG images into a project and list the stored textures. Textures are
-stored as RGBA8 inside the `.terrane` v4 file and keep the project
+stored as RGBA8 inside the `.terrane` v5 file and keep the project
 deterministic.
 
 ```bash
@@ -349,6 +354,7 @@ terrane export --in hills.terrane --out hills.r32 --format raw32 --json
 terrane export --in hills.terrane --out flow.png --format png8 --map flow --json
 terrane export --in hills.terrane --out albedo.png --format png8 --map albedo --json
 terrane export --in hills.terrane --out hills.obj --format obj --max-vertices 512 --json
+terrane export --in hills.terrane --out plain.obj --format obj --no-objects --json
 ```
 
 Flags: `--in`, `--out`, `--format` (required; `png16`, `png8`, `raw16`, `raw32`,
@@ -356,11 +362,16 @@ Flags: `--in`, `--out`, `--format` (required; `png16`, `png8`, `raw16`, `raw32`,
 `flow`, `erosion`, `deposition`, `wetness`; `albedo` writes the baked colour
 map), `--stride` (mesh vertex stride), `--grey`
 (grayscale for `png8` derivative maps), `--max-vertices` (default 512, chooses
-the stride when `--stride` is absent), `--json`.
+the stride when `--stride` is absent), `--no-objects` (omit stored mesh objects
+from OBJ/STL), `--json`.
 
 Formats: `png16` writes a 16-bit grayscale PNG; `raw16` writes little-endian
 `u16` samples; `raw32` writes little-endian `f32`; `obj` writes a text mesh;
-`stl` writes binary STL. Mesh heights are scaled by `height_scale_m`.
+`stl` writes binary STL. Mesh heights are scaled by `height_scale_m`. By default
+`obj` and `stl` exports include the terrain plus every stored mesh object in
+world coordinates: OBJ adds one `o <name>` group per object with face normals,
+STL appends its triangles. The JSON result reports the number of included
+objects in `objects`.
 
 ## render
 
@@ -382,8 +393,10 @@ Flags: `--in`, `--out` (required), `--width` (default 1280), `--height`
 (0 to 1, default 0.35), `--backend` (`auto`, `vulkan`, `gl`; default `auto`),
 `--json`.
 
-The JSON result contains `output`, `width`, `height`, `mode`, `elapsed_ms`,
-`adapter` and `backend`.
+Stored mesh objects are passed to the offscreen renderer and composited with
+the terrain using per-pixel depth, so they appear at their snapped positions.
+The JSON result contains `output`, `width`, `height`, `mode`, `objects`,
+`elapsed_ms`, `adapter` and `backend`.
 
 ## set-meta
 
@@ -396,6 +409,99 @@ terrane set-meta --in hills.terrane --name "Alpine range" --sea-level 120 --json
 Flags: `--in`, `--out`, `--name`, `--world-size`, `--height-scale`,
 `--sea-level`, `--seed`, `--json`. With no metadata flag it reports the current
 metadata.
+
+## river
+
+Carve a river channel into the project heightfield and manage stored river
+specs.
+
+```bash
+terrane river carve --in hills.terrane --name main --points "0.05,0.2;0.5,0.45;0.95,0.85" \
+  --width 140 --depth 28 --bed-slope 0.012 --meander 35 --bank-falloff 30 --flow-detail 0.6 \
+  --mask river --json
+terrane river list --in hills.terrane --json
+terrane river remove --in hills.terrane --name main --json
+```
+
+`river carve` flags: `--in`, `--out` (default overwrite input), `--name`
+(replaces a stored river with the same name), `--points` (`"x,y;x,y"` pairs,
+whitespace-separated pairs, or JSON `[[x,y],...]`; at least two points inside
+`0..=1`), `--width` (full channel width, metres), `--depth` (metres),
+`--bed-slope` (metres per metre, default 0.01), `--meander` (lateral amplitude,
+metres, default 0), `--meander-frequency` (cycles per 1000 m, default 2),
+`--meander-seed` (default 1), `--bank-falloff` (metres, default 25),
+`--flow-detail` (0..1 bed ripple strength, default 0.5), `--mask NAME`
+(adds or replaces a stored mask layer for the carved corridor; omit for no
+mask), `--json`. The supplied spec is carved once into the current
+heightfield and stored in `rivers`; carving never raises terrain. The JSON
+result includes `command`, `name`, `replaced`, `report` (`carved_cells`,
+`max_cut_m`, `mean_cut_m`), `carved_cells`, `max_cut_m`, `mask`, `rivers` and
+`masks`.
+
+`river list` prints stored river specs. `river remove` removes a stored spec
+only; the terrain stays carved. Both take `--in` and `--json` (`remove` also
+takes `--out`).
+
+## road
+
+Carve a crowned road with shoulders and cut/fill slopes, and manage stored
+road specs.
+
+```bash
+terrane road carve --in hills.terrane --name pass --points "0.04,0.7;0.35,0.5;0.7,0.4;0.96,0.25" \
+  --width 16 --shoulder 8 --mode both --max-cut-slope 1.0 --max-fill-slope 1.0 \
+  --crown 0.08 --smoothing 30 --mask road --json
+terrane road list --in hills.terrane --json
+terrane road remove --in hills.terrane --name pass --json
+```
+
+`road carve` flags: `--in`, `--out` (default overwrite input), `--name`
+(replaces a stored road with the same name), `--points` (same syntax as
+`river carve`), `--width` (surface width, metres), `--shoulder` (metres,
+default 6), `--mode` (`cut`, `fill` or `both`; default `both`), `--max-cut-slope`
+and `--max-fill-slope` (rise per run, default 1), `--crown` (centre crown,
+metres, default 0.08), `--smoothing` (path profile smoothing distance, metres,
+default 30, 0 disables), `--mask NAME` (optional road mask), `--json`. `cut`
+only lowers terrain and `fill` only raises it. The JSON result includes
+`command`, `name`, `replaced`, `report` (`changed_cells`, `cut_cells`,
+`fill_cells`, `max_cut_m`, `max_fill_m`), `changed_cells`, `cut_cells`,
+`fill_cells`, `mode`, `mask`, `roads` and `masks`.
+
+`road list` prints stored road specs. `road remove` removes a stored spec only;
+the terrain stays carved.
+
+## object
+
+Place, list, move and remove mesh objects stored in the project.
+
+```bash
+terrane object add --in scene.terrane --name crate --kind box --position 0.4,0.5 \
+  --width 12 --depth 8 --height 6 --rotation 20 --scale 1.2 --json
+terrane object add --in scene.terrane --name tower --kind cylinder --position 0.55,0.45 \
+  --radius 4 --height 22 --segments 16 --json
+terrane object add --in scene.terrane --name spire --kind cone --position 0.65,0.6 \
+  --radius 7 --height 26 --json
+terrane object add --in scene.terrane --name shrine --kind obj --position 0.3,0.7 \
+  --obj shrine.obj --no-snap --offset 1.5 --json
+terrane object list --in scene.terrane --json
+terrane object move --in scene.terrane --name tower --position 0.5,0.5 --rotation 45 --no-snap --json
+terrane object remove --in scene.terrane --name spire --json
+```
+
+Kinds are `box` (`--width`, `--depth`, `--height`), `cylinder` and `cone`
+(`--radius`, `--height`, optional `--segments` default 16) and `obj` (Wavefront
+OBJ file via `--obj`; vertices and triangles are embedded in the project).
+Common flags: `--in`, `--out` (default overwrite input), `--name` (unique for
+`add`), `--position "x,y"` in normalized `0..=1` tile coordinates,
+`--rotation` (yaw degrees, default 0), `--scale` (default 1), `--offset`
+(metres after snapping, default 0), `--no-snap` (keep the base at y = 0
+instead of snapping to terrain; snapping is on by default), `--json`.
+
+`object move` takes `--name` and any of `--position`, `--rotation`, `--scale`,
+`--offset`, `--snap`, `--no-snap`; omitted fields stay unchanged. `object list`
+and `object remove` take `--in` and `--json` (`remove` also takes `--out`).
+Stored objects are rendered by `render` and included by default in OBJ/STL
+`export`.
 
 ## batch
 
@@ -422,17 +528,23 @@ failure with the job index and command in the error. `batch` and `mcp` cannot be
 nested. The JSON result has `file`, `count` and `jobs` (each with `index`,
 `cmd`, `result`).
 
-`graph`, `brush`, `mask`, `splat`, `texture` and `albedo` jobs use the same
-argument names as their flags. A graph job needs `"action": "validate"` or
-`"action": "run"`; mask, splat, texture and albedo jobs need `"action"`
-matching their subcommand (`generate`, `op`, `paint`, `export`, `list`,
-`assign`, `import`, `layer`, `roughness`, `normal`, `clear`), for example
+`graph`, `brush`, `mask`, `splat`, `texture`, `albedo`, `river`, `road` and
+`object` jobs use the same argument names as their flags. A graph job needs
+`"action": "validate"` or `"action": "run"`; mask, splat, texture, albedo,
+river, road and object jobs need `"action"` matching their subcommand
+(`generate`, `op`, `paint`, `export`, `list`, `assign`, `import`, `layer`,
+`roughness`, `normal`, `clear`, `carve`, `remove`, `add`, `move`), for example
 `{"cmd":"mask","action":"generate","in":"work/base.terrane","name":"slope","kind":"slope"}`,
 `{"cmd":"splat","action":"assign","in":"work/base.terrane","material":"rock","mask":"slope"}`,
 `{"cmd":"texture","action":"import","in":"work/base.terrane","png":"rock.png","name":"rock","kind":"albedo"}`
 and
 `{"cmd":"albedo","action":"layer","in":"work/base.terrane","name":"rock","kind":"texture","texture":"rock"}`.
 Top-level `bake` jobs take `in`, `out` and optional `roughness` and `normal`.
+Carve and object jobs accept the same fields, for example
+`{"cmd":"river","action":"carve","in":"work/base.terrane","name":"creek","points":"0.1,0.3;0.9,0.7","width":160,"depth":60,"mask":"creek_mask"}`,
+`{"cmd":"road","action":"carve","in":"work/base.terrane","name":"track","points":"0.1,0.7;0.9,0.3","width":120,"mode":"fill"}`
+and
+`{"cmd":"object","action":"add","in":"work/base.terrane","name":"crate","kind":"box","position":"0.4,0.4","width":10,"depth":8,"height":6}`.
 
 ```json
 {
@@ -445,13 +557,18 @@ Top-level `bake` jobs take `in`, `out` and optional `roughness` and `normal`.
 
 ## presets
 
-List terrain and erosion presets with their full parameters.
+List terrain, erosion, river, road and object presets with their full
+parameters.
 
 ```bash
 terrane presets --json
 ```
 
-Flags: `--json`.
+Flags: `--json`. The JSON has `terrain_presets`, `erosion_presets`,
+`river_presets` (`alpine-river`, `valley-creek`), `road_presets` (`hill-road`,
+`ridge-track`) and `object_presets` (`cabin`, `watchtower`, `spire`). The river,
+road and object entries are ready-to-use example specs for the carve and
+object commands.
 
 ## mcp
 

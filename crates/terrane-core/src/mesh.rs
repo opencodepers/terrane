@@ -1,7 +1,8 @@
 //! OBJ and STL mesh export with vertex stride for large grids.
 
 use crate::heightfield::Heightfield;
-use crate::{Result, TerraneError};
+use crate::objects::scene_meshes;
+use crate::{MeshObject, Result, TerraneError};
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
@@ -59,8 +60,22 @@ fn check_stride(stride: usize) -> Result<()> {
 ///
 /// `stride` samples every Nth grid vertex; 1 exports the full grid.
 pub fn export_obj(hf: &Heightfield, path: &Path, stride: usize) -> Result<()> {
+    export_obj_scene(hf, &[], path, stride)
+}
+
+/// Export a heightfield plus placed mesh objects as one Wavefront OBJ mesh.
+///
+/// Terrain comes first as `o terrain`; each object follows as its own `o`
+/// group in world coordinates (terrain spans `0..world_size_m` in X and Z).
+pub fn export_obj_scene(
+    hf: &Heightfield,
+    objects: &[MeshObject],
+    path: &Path,
+    stride: usize,
+) -> Result<()> {
     hf.validate()?;
     check_stride(stride)?;
+    let meshes = scene_meshes(hf, objects)?;
     let dx = hf.meta.world_size_m / (hf.width - 1).max(1) as f32;
     let dz = hf.meta.world_size_m / (hf.height - 1).max(1) as f32;
 
@@ -76,6 +91,8 @@ pub fn export_obj(hf: &Heightfield, path: &Path, stride: usize) -> Result<()> {
     let cols = xs.len();
     let rows = ys.len();
     let count = cols * rows;
+    let object_verts: usize = meshes.iter().map(|m| m.vertices.len()).sum();
+    let object_tris: usize = meshes.iter().map(|m| m.triangles.len()).sum();
 
     let file = File::create(path)?;
     let mut w = BufWriter::with_capacity(1 << 20, file);
@@ -86,7 +103,7 @@ pub fn export_obj(hf: &Heightfield, path: &Path, stride: usize) -> Result<()> {
         hf.width,
         hf.height,
         stride,
-        count
+        count + object_verts
     )?;
     writeln!(w, "o terrain")?;
     for &y in &ys {
@@ -112,6 +129,42 @@ pub fn export_obj(hf: &Heightfield, path: &Path, stride: usize) -> Result<()> {
             writeln!(w, "f {b}//{b} {cc}//{cc} {d}//{d}")?;
         }
     }
+    if !meshes.is_empty() {
+        writeln!(w, "# objects {object_tris}")?;
+    }
+    let mut vbase = count;
+    let mut nbase = count;
+    for m in &meshes {
+        writeln!(w, "o {}", m.name)?;
+        for v in &m.vertices {
+            writeln!(w, "v {:.4} {:.4} {:.4}", v[0], v[1], v[2])?;
+        }
+        let mut face_normals: Vec<[f32; 3]> = Vec::with_capacity(m.triangles.len());
+        for t in &m.triangles {
+            let a = m.vertices[t[0] as usize];
+            let b = m.vertices[t[1] as usize];
+            let c = m.vertices[t[2] as usize];
+            let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+            let nx = u[1] * v[2] - u[2] * v[1];
+            let ny = u[2] * v[0] - u[0] * v[2];
+            let nz = u[0] * v[1] - u[1] * v[0];
+            let len = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-12);
+            face_normals.push([nx / len, ny / len, nz / len]);
+        }
+        for n in &face_normals {
+            writeln!(w, "vn {:.5} {:.5} {:.5}", n[0], n[1], n[2])?;
+        }
+        for (i, t) in m.triangles.iter().enumerate() {
+            let a = vbase + t[0] as usize + 1;
+            let b = vbase + t[1] as usize + 1;
+            let c = vbase + t[2] as usize + 1;
+            let n = nbase + i + 1;
+            writeln!(w, "f {a}//{n} {b}//{n} {c}//{n}")?;
+        }
+        vbase += m.vertices.len();
+        nbase += m.triangles.len();
+    }
     w.flush()?;
     Ok(())
 }
@@ -120,8 +173,19 @@ pub fn export_obj(hf: &Heightfield, path: &Path, stride: usize) -> Result<()> {
 ///
 /// `stride` samples every Nth grid vertex; 1 exports the full grid.
 pub fn export_stl(hf: &Heightfield, path: &Path, stride: usize) -> Result<()> {
+    export_stl_scene(hf, &[], path, stride)
+}
+
+/// Export a heightfield plus placed mesh objects as one binary STL mesh.
+pub fn export_stl_scene(
+    hf: &Heightfield,
+    objects: &[MeshObject],
+    path: &Path,
+    stride: usize,
+) -> Result<()> {
     hf.validate()?;
     check_stride(stride)?;
+    let meshes = scene_meshes(hf, objects)?;
     let dx = hf.meta.world_size_m / (hf.width - 1).max(1) as f32;
     let dz = hf.meta.world_size_m / (hf.height - 1).max(1) as f32;
 
@@ -135,7 +199,8 @@ pub fn export_stl(hf: &Heightfield, path: &Path, stride: usize) -> Result<()> {
     }
     let cols = xs.len();
     let rows = ys.len();
-    let tris = ((cols - 1) * (rows - 1) * 2) as u32;
+    let object_tris: usize = meshes.iter().map(|m| m.triangles.len()).sum();
+    let tris = ((cols - 1) * (rows - 1) * 2 + object_tris) as u32;
 
     let file = File::create(path)?;
     let mut w = BufWriter::with_capacity(1 << 20, file);
@@ -171,6 +236,15 @@ pub fn export_stl(hf: &Heightfield, path: &Path, stride: usize) -> Result<()> {
             let d = vertex(hf, xs[c + 1], ys[r + 1]);
             write_tri(a, cc, b)?;
             write_tri(b, cc, d)?;
+        }
+    }
+    for m in &meshes {
+        for t in &m.triangles {
+            write_tri(
+                m.vertices[t[0] as usize],
+                m.vertices[t[1] as usize],
+                m.vertices[t[2] as usize],
+            )?;
         }
     }
     let _ = (dx, dz);

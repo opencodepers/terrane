@@ -118,7 +118,7 @@ Masks and splats extend the Meridian look without new accent colours.
   only the combined preview uses material colours. Mask previews in
   `examples/renders` (`mask-*.png`) are grayscale.
 
-## Editor look (v0.4.0)
+## Editor look (v0.5.0)
 
 Colour layers and textures extend the same panel family.
 
@@ -134,3 +134,18 @@ Colour layers and textures extend the same panel family.
   normal terrain renderer with baked material channels; the albedo and
   roughness bakes (`bake-colour.png`, `bake-roughness.png`) are grid-resolution
   8-bit PNGs written by `terrane bake`.
+
+River, road and object views extend the same palette:
+
+- **River view** draws carved river corridors in bright cyan-blue
+  (`rgb(50, 140, 235)` scaled by mask value), **Road view** draws road
+  corridors in warm amber (`rgb(235, 175, 50)` scaled by mask value), and
+  **Objects view** draws object footprints in warm orange (`rgb(255, 150, 40)`
+  scaled by footprint value). Draft river and road polylines are drawn over
+  the viewport in cyan and amber.
+- **Objects panel** replaces the node list in the left panel while active
+  (Ink/Deep surfaces, Sea active rows, Rock Dark hairlines, Meridian-outlined
+  action buttons), with compact paired action buttons for add, import, place,
+  remove, snap, rotation, scale and offset.
+- **Carve parameters** use the same compact `-` / `+` rows as the graph
+  parameters in the left panel, with Finish, Undo point and Cancel actions.
