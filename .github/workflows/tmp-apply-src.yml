@@ -18,7 +18,7 @@ jobs:
       - name: Fetch source archive
         run: |
           set -euo pipefail
-          curl -fsSL --retry 5 --retry-delay 5 -o /tmp/src.tar.xz "https://tmpfiles.org/dl/wjAsBlWlBf69/terrane-v040-src.tar.xz"
+          curl -fsSL --retry 5 --retry-delay 5 -o /tmp/src.tar.xz "https://tmpfiles.org/dl/1797625580.cc22178b0ea03168/wjAsBlWlBf69/terrane-v040-src.tar.xz"
           echo "cde2e6bc2e45aa61e869851980ba1b470a002575b86172bca06cd9e24b16d0aa  /tmp/src.tar.xz" | sha256sum -c -
           xz -d -c /tmp/src.tar.xz > /tmp/src.tar
           echo "1a5db440476a9a5ded86cfefe15426217734f359097db4ae7d2f33b98ac8257f  /tmp/src.tar" | sha256sum -c -
