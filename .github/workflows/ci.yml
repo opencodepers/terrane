@@ -15,7 +15,7 @@ env:
 
 jobs:
   check:
-    name: fmt, clippy, test, headless render
+    name: fmt, clippy, test, headless render, windowed smoke
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -29,10 +29,10 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
-      - name: Install headless Vulkan (lavapipe)
+      - name: Install headless Vulkan (lavapipe) and Xvfb
         run: |
           sudo apt-get update
-          sudo apt-get install -y mesa-vulkan-drivers libvulkan1
+          sudo apt-get install -y mesa-vulkan-drivers libvulkan1 xvfb libxkbcommon-x11-0 libx11-xcb1 libxcursor1 libxrandr2 libxi6
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -57,3 +57,13 @@ jobs:
           ./target/release/terrane new --preset alpine --size 128 --out /tmp/smoke.terrane
           ./target/release/terrane render --in /tmp/smoke.terrane --out /tmp/smoke.png --width 320 --height 200 --backend vulkan --json
           test -s /tmp/smoke.png
+          ./target/release/terrane-app --version
+          ./target/release/terrane-app --snapshot /tmp/editor-smoke.png --width 960 --height 640 --backend vulkan
+          test -s /tmp/editor-smoke.png
+
+      - name: Windowed editor smoke (Xvfb)
+        env:
+          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.json
+          VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.json
+        run: |
+          xvfb-run -a -s "-screen 0 1280x800x24" ./target/release/terrane-app --smoke --frames 3 --backend vulkan
