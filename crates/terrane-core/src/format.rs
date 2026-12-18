@@ -268,7 +268,7 @@ pub fn read_header(path: &Path) -> Result<(u32, serde_json::Value)> {
     let mut prefix = [0u8; 16];
     file.read_exact(&mut prefix)
         .map_err(|_| TerraneError::Format("file is too short to be a Terrane file".to_string()))?;
-    if &prefix[8..16] != &MAGIC[..] {
+    if &prefix[..8] != MAGIC {
         return Err(TerraneError::Format(
             "not a Terrane file (bad magic)".to_string(),
         ));
