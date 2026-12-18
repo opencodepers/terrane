@@ -12,6 +12,7 @@ struct Uniforms {
   bg_top: vec4<f32>,
   bg_bottom: vec4<f32>,
   grid: vec4<f32>,      // width, height, has maps, open sea
+  flags: vec4<f32>,     // x: overlay colour mode (editor mask/splat view)
 };
 
 @group(0) @binding(0) var<uniform> U: Uniforms;
@@ -457,7 +458,11 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let sh = sun_shadow(p + n * eps, L);
     let ao = horizon_ao(p, n);
     let shaded = U.params2.y > 0.5;
-    if (shaded) {
+    if (U.flags.x > 0.5) {
+      // Editor overlay view: data texture holds linear RGB mask or splat colours.
+      let alb = clamp(data.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+      color = shade_surface(alb, n, p, -rd, L, ao, sh, 0.03, 24.0);
+    } else if (shaded) {
       let alb = clay_material(h, n, curv);
       color = shade_surface(alb, n, p, -rd, L, ao, sh, 0.06, 24.0);
     } else {

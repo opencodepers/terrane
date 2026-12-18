@@ -1,20 +1,26 @@
-//! Native `.terrane` file format, version 2.
+//! Native `.terrane` file format, version 3.
 //!
 //! Layout (little endian):
 //! - 8 bytes magic `TERRANE\0`
-//! - u32 version (`2`; version `1` files still load)
+//! - u32 version (`3`; versions `1` and `2` still load and rewrite as `3`)
 //! - u32 header length in bytes
-//! - UTF-8 JSON header, optionally with an embedded node graph
+//! - UTF-8 JSON header, optionally with an embedded node graph, mask names
+//!   and splat material names
 //! - f32 payload, channels in header order (height first)
 //! - u32 CRC32 of every byte before the checksum
 //!
-//! Version 2 adds an optional `graph` field to the JSON header. A v1 file has
-//! no graph field and loads unchanged; saving it writes version 2.
+//! Version 2 added an optional `graph` field. Version 3 adds optional `masks`
+//! and `splat` metadata in the JSON header and stores each mask and splat
+//! weight plane as a float32 payload channel named `mask:<name>` or
+//! `splat:<material>`. Files without masks or splats are byte-compatible with
+//! the v2 payload layout apart from the version number.
 
 use crate::graph::NodeGraph;
 use crate::heightfield::{Heightfield, Maps, Meta};
+use crate::mask::{MaskLayer, SplatMap};
 use crate::{Result, TerraneError};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::{BufWriter, Read, Write};
 use std::path::Path;
@@ -22,14 +28,19 @@ use std::path::Path;
 /// File magic.
 pub const MAGIC: &[u8; 8] = b"TERRANE\0";
 /// Format version written by this build.
-pub const FORMAT_VERSION: u32 = 2;
+pub const FORMAT_VERSION: u32 = 3;
 /// Format versions this build can read.
-pub const SUPPORTED_VERSIONS: [u32; 2] = [1, 2];
+pub const SUPPORTED_VERSIONS: [u32; 3] = [1, 2, 3];
 /// Extension used by Terrane files.
 pub const EXTENSION: &str = "terrane";
 
 /// Channels in their canonical payload order.
 pub const CHANNELS: [&str; 5] = ["height", "erosion", "deposition", "flow", "wetness"];
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+struct SplatHeader {
+    materials: Vec<String>,
+}
 
 #[derive(Serialize, Deserialize, Debug)]
 struct FileHeader {
@@ -40,18 +51,39 @@ struct FileHeader {
     meta: Meta,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     graph: Option<NodeGraph>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    masks: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    splat: Option<SplatHeader>,
 }
 
-/// A `.terrane` project: a heightfield plus an optional embedded node graph.
+/// A `.terrane` project: a heightfield, optional node graph, editable masks
+/// and an optional splat map.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Project {
     /// The terrain grid.
     pub heightfield: Heightfield,
     /// Node graph stored in the file, when present.
     pub graph: Option<NodeGraph>,
+    /// Editable mask layers stored in the file.
+    pub masks: Vec<MaskLayer>,
+    /// Splat map stored in the file, when present.
+    pub splat: Option<SplatMap>,
 }
 
-/// Save a heightfield to a `.terrane` v2 file (without a graph).
+impl Project {
+    /// Create a project with no graph, masks or splat map.
+    pub fn new(heightfield: Heightfield) -> Self {
+        Project {
+            heightfield,
+            graph: None,
+            masks: Vec::new(),
+            splat: None,
+        }
+    }
+}
+
+/// Save a heightfield to a `.terrane` v3 file (without a graph, masks or splat).
 ///
 /// The write is buffered and writes one contiguous payload, so a 4096x4096
 /// heightfield saves in a single pass.
@@ -59,13 +91,57 @@ pub fn save(path: &Path, hf: &Heightfield) -> Result<()> {
     save_with_graph(path, hf, None)
 }
 
-/// Save a heightfield and optional node graph as a `.terrane` v2 project.
+/// Save a heightfield and optional node graph as a `.terrane` v3 project.
 pub fn save_with_graph(path: &Path, hf: &Heightfield, graph: Option<&NodeGraph>) -> Result<()> {
+    let project = Project {
+        heightfield: hf.clone(),
+        graph: graph.cloned(),
+        masks: Vec::new(),
+        splat: None,
+    };
+    write_project(path, &project)
+}
+
+/// Save a project (heightfield, graph, masks and splat map) as `.terrane` v3.
+pub fn save_project(path: &Path, project: &Project) -> Result<()> {
+    write_project(path, project)
+}
+
+fn write_project(path: &Path, project: &Project) -> Result<()> {
+    let hf = &project.heightfield;
     hf.validate()?;
-    if let Some(g) = graph {
+    if let Some(g) = &project.graph {
         g.validate()?;
     }
     let cells = hf.cells();
+    let mut mask_names = Vec::new();
+    let mut seen_masks = HashSet::new();
+    for mask in &project.masks {
+        mask.validate(hf.width, hf.height)?;
+        if mask.name.contains(':') {
+            return Err(TerraneError::Invalid(format!(
+                "mask name '{}' must not contain ':'",
+                mask.name
+            )));
+        }
+        if !seen_masks.insert(mask.name.as_str()) {
+            return Err(TerraneError::Invalid(format!(
+                "duplicate mask name '{}'",
+                mask.name
+            )));
+        }
+        mask_names.push(mask.name.clone());
+    }
+    if let Some(splat) = &project.splat {
+        splat.validate(cells)?;
+        for m in &splat.materials {
+            if m.contains(':') {
+                return Err(TerraneError::Invalid(format!(
+                    "splat material name '{m}' must not contain ':'"
+                )));
+            }
+        }
+    }
     let include_maps = hf.maps.erosion.len() == cells
         && hf.maps.deposition.len() == cells
         && hf.maps.flow.len() == cells
@@ -76,13 +152,25 @@ pub fn save_with_graph(path: &Path, hf: &Heightfield, graph: Option<&NodeGraph>)
             channels.push((*c).to_string());
         }
     }
+    for name in &mask_names {
+        channels.push(format!("mask:{name}"));
+    }
+    if let Some(splat) = &project.splat {
+        for m in &splat.materials {
+            channels.push(format!("splat:{m}"));
+        }
+    }
     let header = FileHeader {
         format: "terrane".to_string(),
         width: hf.width,
         height: hf.height,
         channels,
         meta: hf.meta.clone(),
-        graph: graph.cloned(),
+        graph: project.graph.clone(),
+        masks: mask_names,
+        splat: project.splat.as_ref().map(|s| SplatHeader {
+            materials: s.materials.clone(),
+        }),
     };
     let header_bytes = serde_json::to_vec(&header)
         .map_err(|e| TerraneError::Format(format!("cannot encode header: {e}")))?;
@@ -108,6 +196,18 @@ pub fn save_with_graph(path: &Path, hf: &Heightfield, graph: Option<&NodeGraph>)
             }
         }
     }
+    for mask in &project.masks {
+        for v in &mask.data {
+            buf.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    if let Some(splat) = &project.splat {
+        for plane in &splat.weights {
+            for v in plane {
+                buf.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+    }
     let checksum = crc32fast::hash(&buf);
     buf.extend_from_slice(&checksum.to_le_bytes());
 
@@ -118,13 +218,9 @@ pub fn save_with_graph(path: &Path, hf: &Heightfield, graph: Option<&NodeGraph>)
     Ok(())
 }
 
-/// Save a project (heightfield plus optional graph) as `.terrane` v2.
-pub fn save_project(path: &Path, project: &Project) -> Result<()> {
-    save_with_graph(path, &project.heightfield, project.graph.as_ref())
-}
-
-/// Load a heightfield from a `.terrane` file. Version 1 and 2 files both load;
-/// an embedded graph is ignored. Use [`load_project`] to keep the graph.
+/// Load a heightfield from a `.terrane` file. Versions 1, 2 and 3 all load;
+/// an embedded graph, masks and splat map are ignored. Use [`load_project`]
+/// to keep them.
 ///
 /// Returns clear errors for bad magic, unsupported versions, truncated data,
 /// malformed headers, unknown channels and checksum mismatches.
@@ -132,7 +228,7 @@ pub fn load(path: &Path) -> Result<Heightfield> {
     load_project(path).map(|p| p.heightfield)
 }
 
-/// Load a `.terrane` project including its embedded graph, when present.
+/// Load a `.terrane` project including its graph, masks and splat map.
 pub fn load_project(path: &Path) -> Result<Project> {
     let mut bytes = Vec::new();
     File::open(path)?.read_to_end(&mut bytes)?;
@@ -170,7 +266,7 @@ pub fn parse_project(bytes: &[u8]) -> Result<Project> {
             "this is an older or unknown Terrane version"
         };
         return Err(TerraneError::Format(format!(
-            "unsupported Terrane file version {version} (this build reads versions 1 and 2; {hint})"
+            "unsupported Terrane file version {version} (this build reads versions 1, 2 and 3; {hint})"
         )));
     }
     let header_len = u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]) as usize;
@@ -214,7 +310,37 @@ pub fn parse_project(bytes: &[u8]) -> Result<Project> {
         ));
     }
     let mut seen = [false; 5];
+    let mut mask_channels: Vec<(String, Vec<f32>)> = Vec::new();
+    let mut splat_channels: Vec<(String, Vec<f32>)> = Vec::new();
+    let mut seen_mask_channels: HashSet<String> = HashSet::new();
+    let mut seen_splat_channels: HashSet<String> = HashSet::new();
     for ch in &header.channels {
+        if let Some(name) = ch.strip_prefix("mask:") {
+            if version < 3 {
+                return Err(TerraneError::Format(format!(
+                    "mask channel '{ch}' is not valid in a version {version} file"
+                )));
+            }
+            if name.is_empty() || !seen_mask_channels.insert(name.to_string()) {
+                return Err(TerraneError::Format(format!(
+                    "invalid or duplicate mask channel '{ch}' in header"
+                )));
+            }
+            continue;
+        }
+        if let Some(name) = ch.strip_prefix("splat:") {
+            if version < 3 {
+                return Err(TerraneError::Format(format!(
+                    "splat channel '{ch}' is not valid in a version {version} file"
+                )));
+            }
+            if name.is_empty() || !seen_splat_channels.insert(name.to_string()) {
+                return Err(TerraneError::Format(format!(
+                    "invalid or duplicate splat channel '{ch}' in header"
+                )));
+            }
+            continue;
+        }
         let pos = CHANNELS
             .iter()
             .position(|c| c == ch)
@@ -234,6 +360,57 @@ pub fn parse_project(bytes: &[u8]) -> Result<Project> {
     if (seen[1] || seen[2] || seen[3] || seen[4]) && !(seen[1] && seen[2] && seen[3] && seen[4]) {
         return Err(TerraneError::Format(
             "erosion maps must be stored together (erosion, deposition, flow, wetness)".to_string(),
+        ));
+    }
+    let mut seen_names: HashSet<&str> = HashSet::new();
+    for name in &header.masks {
+        if name.is_empty() || name.contains(':') || !seen_names.insert(name.as_str()) {
+            return Err(TerraneError::Format(format!(
+                "invalid or duplicate mask name '{name}' in header"
+            )));
+        }
+        if !seen_mask_channels.contains(name) {
+            return Err(TerraneError::Format(format!(
+                "header lists mask '{name}' but payload has no 'mask:{name}' channel"
+            )));
+        }
+    }
+    for name in &seen_mask_channels {
+        if !header.masks.contains(name) {
+            return Err(TerraneError::Format(format!(
+                "payload has 'mask:{name}' channel but header masks list does not include it"
+            )));
+        }
+    }
+    if let Some(splat) = &header.splat {
+        if splat.materials.is_empty() {
+            return Err(TerraneError::Format(
+                "splat header needs at least one material".to_string(),
+            ));
+        }
+        let mut seen_mat: HashSet<&str> = HashSet::new();
+        for m in &splat.materials {
+            if m.is_empty() || m.contains(':') || !seen_mat.insert(m.as_str()) {
+                return Err(TerraneError::Format(format!(
+                    "invalid or duplicate splat material '{m}' in header"
+                )));
+            }
+            if !seen_splat_channels.contains(m) {
+                return Err(TerraneError::Format(format!(
+                    "header lists splat material '{m}' but payload has no 'splat:{m}' channel"
+                )));
+            }
+        }
+        for m in &seen_splat_channels {
+            if !splat.materials.contains(m) {
+                return Err(TerraneError::Format(format!(
+                    "payload has 'splat:{m}' channel but header splat list does not include it"
+                )));
+            }
+        }
+    } else if !seen_splat_channels.is_empty() {
+        return Err(TerraneError::Format(
+            "payload has splat channels but header has no splat metadata".to_string(),
         ));
     }
     let payload_len = header
@@ -289,15 +466,53 @@ pub fn parse_project(bytes: &[u8]) -> Result<Project> {
             values.push(v);
             offset += 4;
         }
-        match ch.as_str() {
-            "height" => data = values,
-            "erosion" => maps.erosion = values,
-            "deposition" => maps.deposition = values,
-            "flow" => maps.flow = values,
-            "wetness" => maps.wetness = values,
-            _ => unreachable!("channel list was checked above"),
+        if let Some(name) = ch.strip_prefix("mask:") {
+            mask_channels.push((name.to_string(), values));
+        } else if let Some(name) = ch.strip_prefix("splat:") {
+            splat_channels.push((name.to_string(), values));
+        } else {
+            match ch.as_str() {
+                "height" => data = values,
+                "erosion" => maps.erosion = values,
+                "deposition" => maps.deposition = values,
+                "flow" => maps.flow = values,
+                "wetness" => maps.wetness = values,
+                _ => unreachable!("channel list was checked above"),
+            }
         }
     }
+    let masks: Vec<MaskLayer> = header
+        .masks
+        .iter()
+        .map(|name| {
+            let (_, data) = mask_channels
+                .iter()
+                .find(|(n, _)| n == name)
+                .expect("mask channels were checked above");
+            MaskLayer {
+                name: name.clone(),
+                data: data.clone(),
+            }
+        })
+        .collect();
+    let splat = header.splat.as_ref().map(|sh| {
+        let weights: Vec<Vec<f32>> = sh
+            .materials
+            .iter()
+            .map(|m| {
+                splat_channels
+                    .iter()
+                    .find(|(n, _)| n == m)
+                    .expect("splat channels were checked above")
+                    .1
+                    .clone()
+            })
+            .collect();
+        SplatMap {
+            materials: sh.materials.clone(),
+            weights,
+        }
+    });
     let hf = Heightfield {
         width: header.width,
         height: header.height,
@@ -309,6 +524,8 @@ pub fn parse_project(bytes: &[u8]) -> Result<Project> {
     Ok(Project {
         heightfield: hf,
         graph: header.graph,
+        masks,
+        splat,
     })
 }
 

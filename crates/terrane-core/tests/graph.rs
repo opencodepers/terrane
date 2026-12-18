@@ -418,7 +418,7 @@ fn graph_json_roundtrips_through_serde_and_project_files() {
     assert_eq!(project.graph, Some(graph));
     assert_eq!(project.heightfield, hf);
     let (version, header) = format::read_header(&path).unwrap();
-    assert_eq!(version, 2);
+    assert_eq!(version, 3);
     assert!(header["graph"]["nodes"].is_array());
     assert!(header.get("graph").is_some());
 }

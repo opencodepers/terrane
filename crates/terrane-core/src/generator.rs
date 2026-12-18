@@ -922,6 +922,9 @@ pub struct OpInputs<'a> {
     pub clamp_min: Option<f32>,
     /// Mask value connected to the `max` port.
     pub clamp_max: Option<f32>,
+    /// Grid mask connected to the `mask` port; blends the result from the
+    /// original heightfield (0 keeps the input, 1 takes the operation result).
+    pub mask: Option<&'a [f32]>,
 }
 
 /// Apply one operation to a heightfield with optional port overrides.
@@ -962,6 +965,20 @@ pub fn apply_op(hf: &mut Heightfield, op: &Op, inputs: &OpInputs<'_>) -> Result<
             )));
         }
     }
+    if let Some(mask) = inputs.mask {
+        if mask.len() != cells {
+            return Err(TerraneError::Invalid(format!(
+                "connected mask has {} values, expected {cells}",
+                mask.len()
+            )));
+        }
+        if let Some((i, v)) = mask.iter().enumerate().find(|(_, v)| !v.is_finite()) {
+            return Err(TerraneError::Invalid(format!(
+                "connected mask value at index {i} is not finite ({v})"
+            )));
+        }
+    }
+    let before = inputs.mask.map(|_| hf.data.clone());
     match op {
         Op::Add { layer, scale } => {
             let scale = inputs.scale.unwrap_or(*scale);
@@ -1091,6 +1108,16 @@ pub fn apply_op(hf: &mut Heightfield, op: &Op, inputs: &OpInputs<'_>) -> Result<
         return Err(TerraneError::Invalid(
             "internal error: grid size changed during operations".to_string(),
         ));
+    }
+    if let (Some(before), Some(mask)) = (before, inputs.mask) {
+        hf.data
+            .par_iter_mut()
+            .zip(before.par_iter())
+            .zip(mask.par_iter())
+            .for_each(|((h, b), m)| {
+                let m = m.clamp(0.0, 1.0);
+                *h = *b + (*h - *b) * m;
+            });
     }
     Ok(())
 }

@@ -33,13 +33,16 @@ existing crates and uses `terrane-core` and `terrane-render`.
 - [x] 190 tests, fmt and clippy clean, VM benchmarks, editor renders, docs
 - [x] CI windowed smoke test under Xvfb and updated showcase workflow
 
-## v0.3.0 - Masks and splat maps
+## v0.3.0 - Masks and splat maps (shipped 2026-12-18)
 
-- [ ] Mask generators: slope, height, curvature, flow, wetness, noise, painted
-- [ ] Mask operations: combine, invert, blur, erode/dilate, levels
-- [ ] Mask inputs on generators, operations, erosion and thermal erosion
-- [ ] Splat maps that weight materials per cell and export as 8-bit PNGs
-- [ ] Mask and splat editing in the editor and via MCP
+- [x] Mask generators: slope, height, curvature, flow, wetness, noise, painted
+- [x] Mask operations: combine, invert, blur, erode/dilate, levels
+- [x] Mask inputs on generators, operations, erosion and thermal erosion
+- [x] Splat maps that weight materials per cell and export as 8-bit PNGs
+- [x] Mask and splat editing in the editor, CLI, batch jobs and MCP
+- [x] `.terrane` format v3 with masks and splat data; v1 and v2 still open
+- [x] 213 tests, fmt and clippy clean, VM benchmarks, new showcase renders, docs
+- [x] CI and Release green on the v0.3.0 commit with 9 verified assets
 
 ## v0.4.0 - Texture and colour splatting
 

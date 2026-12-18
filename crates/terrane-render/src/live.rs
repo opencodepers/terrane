@@ -28,6 +28,7 @@ struct LiveUniform {
     bg_top: [f32; 4],
     bg_bottom: [f32; 4],
     grid: [f32; 4],
+    flags: [f32; 4],
 }
 
 /// A terrain shader pipeline bound to an existing wgpu device.
@@ -40,6 +41,7 @@ pub struct LiveTerrain {
     data_tex: wgpu::Texture,
     width: usize,
     height: usize,
+    overlay_on: std::cell::Cell<bool>,
 }
 
 impl LiveTerrain {
@@ -140,6 +142,7 @@ impl LiveTerrain {
             data_tex,
             width: hf.width,
             height: hf.height,
+            overlay_on: std::cell::Cell::new(false),
         })
     }
 
@@ -167,6 +170,46 @@ impl LiveTerrain {
             );
         }
         write_textures(queue, &self.height_tex, &self.data_tex, hf);
+        self.overlay_on.set(false);
+        Ok(())
+    }
+
+    /// Show or clear an editor colour overlay (mask or splat view).
+    ///
+    /// When `overlay` is `Some`, one linear RGB colour per cell is written to
+    /// the data texture and the terrain shader uses it as albedo. When it is
+    /// `None`, the erosion maps are restored.
+    pub fn set_overlay(
+        &self,
+        queue: &wgpu::Queue,
+        hf: &Heightfield,
+        overlay: Option<&[[u8; 3]]>,
+    ) -> Result<()> {
+        match overlay {
+            Some(cols) => {
+                if cols.len() != hf.cells() {
+                    return Err(RenderError::Invalid(format!(
+                        "overlay has {} cells, expected {}",
+                        cols.len(),
+                        hf.cells()
+                    )));
+                }
+                let mut data = Vec::with_capacity(cols.len() * 4);
+                for c in cols {
+                    let lin = |v: u8| (v as f32 / 255.0).powf(2.2);
+                    data.extend_from_slice(&[lin(c[0]), lin(c[1]), lin(c[2]), 1.0]);
+                }
+                write_data_texture(queue, &self.data_tex, &data, hf.width, hf.height);
+                self.overlay_on.set(true);
+            }
+            None => {
+                if self.overlay_on.get() {
+                    let map_data = normalize_maps(hf);
+                    write_data_texture(queue, &self.data_tex, &map_data, hf.width, hf.height);
+                    self.overlay_on.set(false);
+                }
+            }
+        }
         Ok(())
     }
 
@@ -182,7 +225,7 @@ impl LiveTerrain {
         opts: &RenderOptions,
         hf: &Heightfield,
     ) {
-        let uniform = build_uniform(hf, opts, width, height);
+        let uniform = build_uniform(hf, opts, width, height, self.overlay_on.get());
         queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&uniform));
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("live terrain pass"),
@@ -221,6 +264,7 @@ fn zero_uniform() -> LiveUniform {
         bg_top: [0.0; 4],
         bg_bottom: [0.0; 4],
         grid: [0.0; 4],
+        flags: [0.0; 4],
     }
 }
 
@@ -297,6 +341,34 @@ fn write_textures(
     );
 }
 
+fn write_data_texture(
+    queue: &wgpu::Queue,
+    data_tex: &wgpu::Texture,
+    data: &[f32],
+    width: usize,
+    height: usize,
+) {
+    queue.write_texture(
+        wgpu::ImageCopyTexture {
+            texture: data_tex,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        bytemuck::cast_slice(data),
+        wgpu::ImageDataLayout {
+            offset: 0,
+            bytes_per_row: Some(width as u32 * 16),
+            rows_per_image: Some(height as u32),
+        },
+        wgpu::Extent3d {
+            width: width as u32,
+            height: height as u32,
+            depth_or_array_layers: 1,
+        },
+    );
+}
+
 fn make_bind_group(
     device: &wgpu::Device,
     bgl: &wgpu::BindGroupLayout,
@@ -326,7 +398,13 @@ fn make_bind_group(
     })
 }
 
-fn build_uniform(hf: &Heightfield, opts: &RenderOptions, width: u32, height: u32) -> LiveUniform {
+fn build_uniform(
+    hf: &Heightfield,
+    opts: &RenderOptions,
+    width: u32,
+    height: u32,
+    overlay_mode: bool,
+) -> LiveUniform {
     let (min_h, max_h) = hf.min_max();
     let exag = opts.exaggeration;
     let height_scale_eff = hf.meta.height_scale_m * exag;
@@ -410,6 +488,7 @@ fn build_uniform(hf: &Heightfield, opts: &RenderOptions, width: u32, height: u32
             if hf.maps.is_empty() { 0.0 } else { 1.0 },
             if open_sea { 1.0 } else { 0.0 },
         ],
+        flags: [if overlay_mode { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
     }
 }
 

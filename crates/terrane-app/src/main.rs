@@ -1,18 +1,23 @@
 //! Terrane editor: native window (winit + wgpu), orbit camera, live terrain
-//! preview, node graph editor, brush tools, undo/redo and `.terrane` v2
-//! projects. Also provides offscreen snapshot and preview benchmark modes.
+//! preview, node graph editor, mask and splat editing, brush tools, undo/redo
+//! and `.terrane` v3 projects. Also provides offscreen snapshot and preview
+//! benchmark modes.
 
 mod editor;
 mod font;
 mod ui;
 
-use editor::{cycle_generator, cycle_op, palette_kind, Editor, Tool};
+use editor::{
+    cycle_generator, cycle_mask_generator, cycle_mask_op, cycle_op, palette_kind, Editor, Tool,
+    ViewMode,
+};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use terrane_core::generator::{Generator, Op};
 use terrane_core::graph::{Endpoint, Node, NodeKind, PortType};
+use terrane_core::mask::{MaskGenerator, MaskOp};
 use terrane_render::{LiveTerrain, RenderMode, RenderOptions};
 use ui::{col, col_a, colours, UiRenderer};
 use winit::application::ApplicationHandler;
@@ -111,14 +116,14 @@ fn layout(w: f32, h: f32) -> Layout {
     }
 }
 
-fn tool_rects(l: &Layout) -> [Rect; 5] {
-    let mut out = [Rect::default(); 5];
+fn tool_rects(l: &Layout) -> [Rect; 7] {
+    let mut out = [Rect::default(); 7];
     for (i, r) in out.iter_mut().enumerate() {
         *r = Rect {
             x: l.left.x + 12.0,
-            y: l.left.y + 36.0 + i as f32 * 32.0,
+            y: l.left.y + 34.0 + i as f32 * 27.0,
             w: l.left.w - 24.0,
-            h: 28.0,
+            h: 25.0,
         };
     }
     out
@@ -129,13 +134,13 @@ fn slider_rects(l: &Layout) -> (Rect, Rect) {
     (
         Rect {
             x: l.left.x + 12.0,
-            y: l.left.y + 220.0,
+            y: l.left.y + 252.0,
             w,
             h: 8.0,
         },
         Rect {
             x: l.left.x + 12.0,
-            y: l.left.y + 262.0,
+            y: l.left.y + 294.0,
             w,
             h: 8.0,
         },
@@ -163,9 +168,9 @@ fn add_rects(l: &Layout) -> Vec<(&'static str, Rect)> {
             *name,
             Rect {
                 x: l.left.x + 12.0 + col as f32 * (cell_w + 6.0),
-                y: l.left.y + 308.0 + row as f32 * 32.0,
+                y: l.left.y + 336.0 + row as f32 * 29.0,
                 w: cell_w,
-                h: 28.0,
+                h: 26.0,
             },
         ));
     }
@@ -173,7 +178,92 @@ fn add_rects(l: &Layout) -> Vec<(&'static str, Rect)> {
 }
 
 fn selected_y(l: &Layout) -> f32 {
-    l.left.y + 464.0
+    l.left.y + 486.0
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MaskAction {
+    CycleView,
+    CycleMask,
+    CycleMaterial,
+    Assign,
+    GenNoise,
+    GenHeight,
+    Invert,
+    Blur,
+    AddMaskNode,
+    AddMaskOp,
+}
+
+const MASK_ACTIONS: [MaskAction; 10] = [
+    MaskAction::CycleView,
+    MaskAction::CycleMask,
+    MaskAction::CycleMaterial,
+    MaskAction::Assign,
+    MaskAction::GenNoise,
+    MaskAction::GenHeight,
+    MaskAction::Invert,
+    MaskAction::Blur,
+    MaskAction::AddMaskNode,
+    MaskAction::AddMaskOp,
+];
+
+fn mask_panel_rect(l: &Layout) -> Rect {
+    Rect {
+        x: l.viewport.x + 12.0,
+        y: l.viewport.y + 12.0,
+        w: (l.viewport.w - 24.0).clamp(60.0, 420.0),
+        h: 26.0 + 5.0 * 28.0 + 10.0,
+    }
+}
+
+fn mask_action_rects(l: &Layout) -> Vec<(MaskAction, Rect)> {
+    let p = mask_panel_rect(l);
+    let cw = ((p.w - 24.0 - 6.0) / 2.0).max(1.0);
+    MASK_ACTIONS
+        .iter()
+        .enumerate()
+        .map(|(i, action)| {
+            let row = i / 2;
+            let col = i % 2;
+            (
+                *action,
+                Rect {
+                    x: p.x + 12.0 + col as f32 * (cw + 6.0),
+                    y: p.y + 26.0 + row as f32 * 28.0,
+                    w: cw,
+                    h: 24.0,
+                },
+            )
+        })
+        .collect()
+}
+
+fn mask_action_label(action: MaskAction, editor: &Editor) -> String {
+    match action {
+        MaskAction::CycleView => format!("View: {}", editor.view_mode.label()),
+        MaskAction::CycleMask => {
+            if editor.active_mask.is_empty() {
+                "Mask: none".into()
+            } else {
+                format!("Mask: {}", editor.active_mask)
+            }
+        }
+        MaskAction::CycleMaterial => {
+            if editor.active_material.is_empty() {
+                "Mat: none".into()
+            } else {
+                format!("Mat: {}", editor.active_material)
+            }
+        }
+        MaskAction::Assign => "Assign mat".into(),
+        MaskAction::GenNoise => "New noise".into(),
+        MaskAction::GenHeight => "New height".into(),
+        MaskAction::Invert => "Invert mask".into(),
+        MaskAction::Blur => "Blur mask".into(),
+        MaskAction::AddMaskNode => "Mask gen node".into(),
+        MaskAction::AddMaskOp => "Mask op node".into(),
+    }
 }
 
 fn delete_rect(l: &Layout) -> Rect {
@@ -300,6 +390,8 @@ enum ParamAction {
     ThmIterations,
     ThmRate,
     ThmStrata,
+    MaskGenKind,
+    MaskOpKind,
     Value,
 }
 
@@ -698,6 +790,47 @@ fn param_rows(editor: &Editor, l: &Layout) -> Vec<ParamRow> {
                 Some(ParamAction::ThmStrata),
             ));
         }
+        NodeKind::MaskGenerator { generator } => {
+            items.push((
+                "generator".into(),
+                generator.kind().to_string(),
+                Some(ParamAction::MaskGenKind),
+            ));
+            if generator.needs_height() {
+                items.push(("input".into(), "height".into(), None));
+            }
+            if let MaskGenerator::Painted { name } = generator {
+                items.push(("layer".into(), name.clone(), None));
+            }
+        }
+        NodeKind::MaskOperation { op } => {
+            items.push((
+                "op".into(),
+                op.kind().to_string(),
+                Some(ParamAction::MaskOpKind),
+            ));
+            match op {
+                MaskOp::Combine { mode, amount } => {
+                    items.push(("mode".into(), format!("{mode:?}").to_lowercase(), None));
+                    items.push(("amount".into(), format!("{amount:.2}"), None));
+                }
+                MaskOp::Blur { radius } | MaskOp::Erode { radius } | MaskOp::Dilate { radius } => {
+                    items.push(("radius".into(), radius.to_string(), None));
+                }
+                MaskOp::Levels {
+                    in_low,
+                    in_high,
+                    gamma,
+                    out_low,
+                    out_high,
+                } => {
+                    items.push(("in".into(), format!("{in_low:.2}..{in_high:.2}"), None));
+                    items.push(("gamma".into(), format!("{gamma:.2}"), None));
+                    items.push(("out".into(), format!("{out_low:.2}..{out_high:.2}"), None));
+                }
+                MaskOp::Invert => {}
+            }
+        }
         NodeKind::Output => {}
     }
     let start_y = selected_y(l) + 24.0;
@@ -994,6 +1127,24 @@ fn adjust_param(editor: &mut Editor, action: &ParamAction, dir: f32) {
         (NodeKind::Mask { value }, ParamAction::Value) => {
             *value = (*value + step * 0.05).clamp(0.0, 1.0);
         }
+        (NodeKind::MaskGenerator { generator }, ParamAction::MaskGenKind) => {
+            if step < 0.0 {
+                for _ in 0..6 {
+                    *generator = cycle_mask_generator(generator);
+                }
+            } else {
+                *generator = cycle_mask_generator(generator);
+            }
+        }
+        (NodeKind::MaskOperation { op }, ParamAction::MaskOpKind) => {
+            if step < 0.0 {
+                for _ in 0..5 {
+                    *op = cycle_mask_op(op);
+                }
+            } else {
+                *op = cycle_mask_op(op);
+            }
+        }
         _ => {}
     }
     let _ = editor.set_node_kind(&id, kind);
@@ -1007,6 +1158,8 @@ fn node_title(kind: &NodeKind) -> &'static str {
         NodeKind::Operation { .. } => "Operation",
         NodeKind::Erosion { .. } => "Erosion",
         NodeKind::Thermal { .. } => "Thermal",
+        NodeKind::MaskGenerator { .. } => "Mask Gen",
+        NodeKind::MaskOperation { .. } => "Mask Op",
         NodeKind::Output => "Output",
     }
 }
@@ -1162,6 +1315,7 @@ enum Hit {
     GraphNode(String),
     GraphConn(usize),
     GraphBg,
+    Mask(MaskAction),
     Viewport,
 }
 
@@ -1169,6 +1323,11 @@ fn hit_test(editor: &Editor, l: &Layout, pan: (f32, f32), x: f32, y: f32) -> Hit
     for (action, r) in top_rects() {
         if r.contains(x, y) {
             return Hit::Top(action);
+        }
+    }
+    for (action, r) in mask_action_rects(l) {
+        if r.contains(x, y) {
+            return Hit::Mask(action);
         }
     }
     if l.left.contains(x, y) {
@@ -1273,7 +1432,7 @@ fn render_options(editor: &Editor, width: u32, height: u32) -> RenderOptions {
         sun_azimuth: 295.0,
         sun_altitude: 28.0,
         exaggeration: 1.0,
-        show_water: true,
+        show_water: editor.view_mode == ViewMode::Terrain,
         wire_stride: None,
         exposure: 1.0,
         haze: 0.35,
@@ -1305,6 +1464,8 @@ fn render_frame(
         let _ = terrain.update(device, queue, &editor.heightfield);
         *uploaded_rev = editor.heightfield_rev;
     }
+    let overlay = editor.overlay_rgb();
+    let _ = terrain.set_overlay(queue, &editor.heightfield, overlay.as_deref());
     let vp = l.viewport.scaled(scale);
     let sw = ((vp.w * preview_scale).round() as u32).max(32);
     let sh = ((vp.h * preview_scale).round() as u32).max(32);
@@ -1355,7 +1516,7 @@ fn draw_ui(
 
     // Viewport hints and brush cursor.
     let hint = if vp.w >= 500.0 * s {
-        "Right-drag orbit  Wheel zoom  Shift+right-drag pan  1-5 tools  Ctrl+Z undo"
+        "Right-drag orbit  Wheel zoom  Shift+right-drag pan  1-7 tools  V view  Ctrl+Z undo"
     } else {
         "Drag orbit  Wheel zoom  Shift+drag pan"
     };
@@ -1374,6 +1535,43 @@ fn draw_ui(
             ui.rect(px * s - 3.0 * s, py * s - 0.5 * s, 6.0 * s, 1.0 * s, snow);
             ui.rect(px * s - 0.5 * s, py * s - 3.0 * s, 1.0 * s, 6.0 * s, snow);
         }
+    }
+
+    // Mask and splat panel inside the viewport.
+    let mp = mask_panel_rect(l);
+    let mpr = mp.scaled(s);
+    ui.rect(mpr.x, mpr.y, mpr.w, mpr.h, col_a(colours::DEEP, 0.94));
+    ui.rect_outline(mpr.x, mpr.y, mpr.w, mpr.h, s, sea);
+    ui.text(
+        (mp.x + 10.0) * s,
+        (mp.y + 7.0) * s,
+        "MASKS / SPLATS",
+        2.0 * s,
+        shallow,
+    );
+    for (action, r) in mask_action_rects(l) {
+        let rr = r.scaled(s);
+        let bg = if hover(r) {
+            col(colours::SHALLOW)
+        } else if matches!(
+            action,
+            MaskAction::CycleView | MaskAction::CycleMask | MaskAction::CycleMaterial
+        ) {
+            sea
+        } else {
+            deep
+        };
+        ui.rect(rr.x, rr.y, rr.w, rr.h, bg);
+        ui.rect_outline(rr.x, rr.y, rr.w, rr.h, s, col(colours::SEA));
+        let label = mask_action_label(action, editor);
+        ui.text_clipped(
+            rr.x + 5.0 * s,
+            rr.y + 6.0 * s,
+            rr.w - 10.0 * s,
+            &label,
+            1.0 * s,
+            snow,
+        );
     }
 
     // Top bar.
@@ -1468,13 +1666,13 @@ fn draw_ui(
             ui,
             tool,
             (r.x + 20.0) * s,
-            (r.y + 14.0) * s,
+            (r.y + 12.5) * s,
             s,
             if active { meridian } else { shallow },
         );
         ui.text(
             (r.x + 38.0) * s,
-            (r.y + 6.0) * s,
+            (r.y + 5.0) * s,
             tool.label(),
             2.0 * s,
             snow,
@@ -1519,7 +1717,7 @@ fn draw_ui(
     );
     ui.text(
         12.0 * s,
-        (l.left.y + 284.0) * s,
+        (l.left.y + 318.0) * s,
         "NODE GRAPH",
         2.0 * s,
         shallow,
@@ -1563,7 +1761,7 @@ fn draw_ui(
     }
     ui.text(
         12.0 * s,
-        (l.left.y + 444.0) * s,
+        (l.left.y + 464.0) * s,
         "SELECTED NODE",
         2.0 * s,
         shallow,
@@ -1819,7 +2017,7 @@ fn draw_ui(
     let legend_y = (l.right.y + 10.0) * s;
     let _ = legend_y;
     // Small legend at bottom of graph canvas.
-    let legend = "heightfield  scalar  mask";
+    let legend = "heightfield  scalar  mask  mask field";
     ui.text(
         (canvas.x + 10.0) * s,
         (canvas.bottom() - 16.0) * s,
@@ -1948,6 +2146,22 @@ fn draw_tool_icon(ui: &mut UiRenderer, tool: Tool, cx: f32, cy: f32, s: f32, c: 
             ui.line(cx - 8.0 * s, cy, cx + 8.0 * s, cy, t, c);
             ui.line(cx - 8.0 * s, cy - 5.0 * s, cx + 8.0 * s, cy - 5.0 * s, t, c);
             ui.line(cx - 8.0 * s, cy + 5.0 * s, cx + 8.0 * s, cy + 5.0 * s, t, c);
+        }
+        Tool::PaintMask => {
+            ui.circle_outline(cx, cy, 7.0 * s, t, c, 20);
+            ui.disc(cx, cy, 3.0 * s, c);
+            ui.line(cx + 5.0 * s, cy + 5.0 * s, cx + 9.0 * s, cy + 9.0 * s, t, c);
+        }
+        Tool::PaintSplat => {
+            for (dx, dy) in [(-5.0f32, -5.0), (5.0, -5.0), (-5.0, 5.0), (5.0, 5.0)] {
+                ui.rect(
+                    cx + (dx - 3.0) * s,
+                    cy + (dy - 3.0) * s,
+                    6.0 * s,
+                    6.0 * s,
+                    c,
+                );
+            }
         }
     }
 }
@@ -2101,6 +2315,9 @@ struct Args {
     smoke: bool,
     select: Option<String>,
     tool: Option<String>,
+    view: Option<String>,
+    mask_name: Option<String>,
+    material: Option<String>,
     backend: String,
     version: bool,
     help: bool,
@@ -2117,6 +2334,9 @@ fn parse_args() -> Result<Args, String> {
         smoke: false,
         select: None,
         tool: None,
+        view: None,
+        mask_name: None,
+        material: None,
         backend: "auto".to_string(),
         version: false,
         help: false,
@@ -2155,6 +2375,9 @@ fn parse_args() -> Result<Args, String> {
             "--smoke" => args.smoke = true,
             "--select" => args.select = Some(it.next().ok_or("--select needs a node id")?),
             "--tool" => args.tool = Some(it.next().ok_or("--tool needs a name")?),
+            "--view" => args.view = Some(it.next().ok_or("--view needs a value")?),
+            "--mask-name" => args.mask_name = Some(it.next().ok_or("--mask-name needs a name")?),
+            "--material" => args.material = Some(it.next().ok_or("--material needs a name")?),
             "--backend" => args.backend = it.next().ok_or("--backend needs a value")?,
             other => return Err(format!("unknown argument '{other}' (try --help)")),
         }
@@ -2196,8 +2419,31 @@ fn load_editor_for(args: &Args) -> Result<Editor, String> {
     }
     if let Some(tool) = &args.tool {
         editor.tool = Tool::parse(tool).ok_or_else(|| {
-            format!("unknown tool '{tool}' (choose orbit, raise, lower, smooth, flatten)")
+            format!(
+                "unknown tool '{tool}' (choose orbit, raise, lower, smooth, flatten, mask, splat)"
+            )
         })?;
+    }
+    if let Some(view) = &args.view {
+        editor.view_mode = ViewMode::parse(view)
+            .ok_or_else(|| format!("unknown view '{view}' (choose terrain, mask, splat)"))?;
+    }
+    if let Some(name) = &args.mask_name {
+        if !editor.masks.iter().any(|m| &m.name == name) {
+            return Err(format!("no mask '{name}' in the project"));
+        }
+        editor.active_mask = name.clone();
+    }
+    if let Some(mat) = &args.material {
+        let ok = editor
+            .splat
+            .as_ref()
+            .map(|s| s.materials.iter().any(|m| m == mat))
+            .unwrap_or(false);
+        if !ok {
+            return Err(format!("no splat material '{mat}' in the project"));
+        }
+        editor.active_material = mat.clone();
     }
     Ok(editor)
 }
@@ -2255,6 +2501,15 @@ fn run_snapshot(args: &Args, out: &Path) -> Result<(), String> {
             "connections": editor.graph.connections.len(),
             "selected": editor.selected_node,
             "tool": editor.tool.label().to_lowercase(),
+            "view": editor.view_mode.label().to_lowercase(),
+            "mask": editor.active_mask,
+            "material": editor.active_material,
+            "masks": editor.masks.iter().map(|m| m.name.clone()).collect::<Vec<_>>(),
+            "splat_materials": editor
+                .splat
+                .as_ref()
+                .map(|s| s.materials.clone())
+                .unwrap_or_default(),
             "elapsed_ms": elapsed,
         }))
         .unwrap()
@@ -2267,6 +2522,18 @@ fn run_bench(args: &Args) -> Result<(), String> {
     let eval_started = Instant::now();
     editor.evaluate()?;
     let eval_ms = eval_started.elapsed().as_secs_f64() * 1000.0;
+    let paint_started = Instant::now();
+    for i in 0..10 {
+        let t = i as f32 / 10.0;
+        editor.paint_mask_at(0.2 + 0.6 * t, 0.3 + 0.4 * t);
+    }
+    let mask_paint_ms = paint_started.elapsed().as_secs_f64() * 1000.0;
+    let splat_started = Instant::now();
+    for i in 0..10 {
+        let t = i as f32 / 10.0;
+        editor.splat_paint_at(0.2 + 0.6 * t, 0.3 + 0.4 * t);
+    }
+    let splat_paint_ms = splat_started.elapsed().as_secs_f64() * 1000.0;
     let backends = backends_for(&args.backend)?;
     let instance = instance_for(backends);
     let (adapter, device, queue) = create_device(&instance, None)?;
@@ -2357,6 +2624,10 @@ fn run_bench(args: &Args) -> Result<(), String> {
             "window": [args.width, args.height],
             "viewport": [vp.w, vp.h],
             "graph_eval_ms": eval_ms,
+            "mask_paint_10_ms": mask_paint_ms,
+            "mask_paint_avg_ms": mask_paint_ms / 10.0,
+            "splat_paint_10_ms": splat_paint_ms,
+            "splat_paint_avg_ms": splat_paint_ms / 10.0,
             "interactive_frames": interactive_frames,
             "interactive_avg_ms": avg_interactive,
             "refine_065_ms": refine_mid,
@@ -2429,8 +2700,112 @@ impl WindowState {
         if l.viewport.contains(px, py) {
             let u = (px - l.viewport.x) / l.viewport.w;
             let v = (py - l.viewport.y) / l.viewport.h;
-            self.editor.brush_at(u, v);
+            match self.editor.tool {
+                Tool::PaintMask => {
+                    self.editor.paint_mask_at(u, v);
+                }
+                Tool::PaintSplat => {
+                    self.editor.splat_paint_at(u, v);
+                }
+                _ => {
+                    self.editor.brush_at(u, v);
+                }
+            }
         }
+    }
+
+    fn mask_action(&mut self, action: MaskAction) {
+        match action {
+            MaskAction::CycleView => self.editor.cycle_view_mode(),
+            MaskAction::CycleMask => self.editor.cycle_active_mask(),
+            MaskAction::CycleMaterial => self.editor.cycle_active_material(),
+            MaskAction::Assign => {
+                if let Err(e) = self.editor.assign_material_from_active_mask(0.8) {
+                    self.editor.status = format!("Assign failed: {e}");
+                } else {
+                    self.editor.view_mode = ViewMode::Splat;
+                }
+            }
+            MaskAction::GenNoise => {
+                let seed = self.editor.heightfield.meta.seed;
+                if let Err(e) = self.editor.generate_mask(
+                    MaskGenerator::Noise {
+                        seed,
+                        frequency: 4.0,
+                        octaves: 5,
+                        lacunarity: 2.0,
+                        gain: 0.5,
+                        offset: 0.0,
+                    },
+                    None,
+                ) {
+                    self.editor.status = format!("Mask error: {e}");
+                } else {
+                    self.editor.view_mode = ViewMode::Mask;
+                }
+            }
+            MaskAction::GenHeight => {
+                if let Err(e) = self.editor.generate_mask(
+                    MaskGenerator::Height {
+                        low: 0.25,
+                        high: 0.85,
+                    },
+                    None,
+                ) {
+                    self.editor.status = format!("Mask error: {e}");
+                } else {
+                    self.editor.view_mode = ViewMode::Mask;
+                }
+            }
+            MaskAction::Invert => {
+                if let Err(e) = self.editor.invert_active_mask() {
+                    self.editor.status = format!("Mask error: {e}");
+                }
+            }
+            MaskAction::Blur => {
+                let name = self.editor.active_mask.clone();
+                if let Err(e) = self
+                    .editor
+                    .run_mask_op(&name, MaskOp::Blur { radius: 2 }, None)
+                {
+                    self.editor.status = format!("Mask error: {e}");
+                }
+            }
+            MaskAction::AddMaskNode => {
+                let seed = self.editor.heightfield.meta.seed;
+                self.editor.add_node(NodeKind::MaskGenerator {
+                    generator: MaskGenerator::Noise {
+                        seed,
+                        frequency: 4.0,
+                        octaves: 5,
+                        lacunarity: 2.0,
+                        gain: 0.5,
+                        offset: 0.0,
+                    },
+                });
+            }
+            MaskAction::AddMaskOp => {
+                let n = self
+                    .editor
+                    .graph
+                    .nodes
+                    .iter()
+                    .filter(|n| matches!(n.kind, NodeKind::MaskOperation { .. }))
+                    .count();
+                let mut op = MaskOp::Invert;
+                for _ in 0..n {
+                    op = cycle_mask_op(&op);
+                }
+                self.editor.add_node(NodeKind::MaskOperation { op });
+            }
+        }
+        self.heightfield_rev_guard();
+        self.mark_interacting();
+    }
+
+    fn heightfield_rev_guard(&mut self) {
+        // Editor methods bump the revision; this ensures view switches redraw.
+        self.editor.heightfield_rev = self.editor.heightfield_rev.wrapping_add(1);
     }
 
     fn confirm_modal(&mut self) {
@@ -2557,6 +2932,7 @@ impl WindowState {
                     }
                 }
             }
+            Hit::Mask(action) => self.mask_action(action),
             Hit::GraphPort {
                 node,
                 port,
@@ -2836,6 +3212,12 @@ impl WindowState {
                 "3" => self.editor.tool = Tool::Lower,
                 "4" => self.editor.tool = Tool::Smooth,
                 "5" => self.editor.tool = Tool::Flatten,
+                "6" => self.editor.tool = Tool::PaintMask,
+                "7" => self.editor.tool = Tool::PaintSplat,
+                "v" | "V" => {
+                    self.editor.cycle_view_mode();
+                    self.mark_interacting();
+                }
                 "g" | "G" => self.top_action(TopAction::Eval),
                 "r" | "R" => {
                     self.editor.camera.reset();
@@ -2909,7 +3291,7 @@ impl ApplicationHandler for App {
             return;
         }
         let attrs = Window::default_attributes()
-            .with_title("Terrane - Interactive editor and node graph")
+            .with_title("Terrane - Masks and splat maps editor")
             .with_inner_size(LogicalSize::new(
                 self.args.width as f64,
                 self.args.height as f64,
@@ -3198,8 +3580,8 @@ fn print_help() {
     println!(
         "terrane-app {APP_VERSION} - Terrane interactive editor and node graph\n\n\
 Usage:\n  terrane-app [options]\n\n\
-Options:\n  --open PATH          Open a .terrane project at startup\n  --width N            Window or snapshot width (default {DEFAULT_W})\n  --height N           Window or snapshot height (default {DEFAULT_H})\n  --backend NAME       auto, vulkan or gl (default auto)\n  --snapshot PATH      Render the editor UI offscreen to a PNG and exit\n  --select ID          Select a graph node in snapshot mode\n  --tool NAME          orbit, raise, lower, smooth or flatten\n  --bench-preview      Benchmark the offscreen preview path and exit\n  --frames N           Frame count for --smoke or --bench-preview\n  --smoke              Open the window, render a few frames, test brush/undo, exit\n  --version            Print the version\n  --help               Print this help\n\n\
-Controls:\n  Right-drag orbit, Shift+right-drag pan, wheel zoom, 1-5 tools\n  Left-drag paints with a brush tool, or orbits with the Orbit tool\n  Graph: drag nodes, drag from a port to a port to connect, right-click a link to delete\n  Ctrl+Z undo, Ctrl+Shift+Z / Ctrl+Y redo, Ctrl+S save, Ctrl+O open, Ctrl+N new\n  G evaluate graph, M colour/shaded, R reset camera, Delete removes selected node"
+Options:\n  --open PATH          Open a .terrane project at startup\n  --width N            Window or snapshot width (default {DEFAULT_W})\n  --height N           Window or snapshot height (default {DEFAULT_H})\n  --backend NAME       auto, vulkan or gl (default auto)\n  --snapshot PATH      Render the editor UI offscreen to a PNG and exit\n  --select ID          Select a graph node in snapshot mode\n  --tool NAME          orbit, raise, lower, smooth, flatten, mask or splat\n  --view NAME          terrain, mask or splat viewport view\n  --mask-name NAME     Active mask layer for mask view and painting\n  --material NAME      Active splat material for assignment and painting\n  --bench-preview      Benchmark the offscreen preview path and exit\n  --frames N           Frame count for --smoke or --bench-preview\n  --smoke              Open the window, render a few frames, test brush/undo, exit\n  --version            Print the version\n  --help               Print this help\n\n\
+Controls:\n  Right-drag orbit, Shift+right-drag pan, wheel zoom, 1-7 tools, V cycles view\n  Left-drag paints height, mask or splat with the active brush, or orbits with Orbit\n  Graph: drag nodes, drag from a port to a port to connect, right-click a link to delete\n  Ctrl+Z undo, Ctrl+Shift+Z / Ctrl+Y redo, Ctrl+S save, Ctrl+O open, Ctrl+N new\n  G evaluate graph, M colour/shaded, R reset camera, Delete removes selected node"
     );
 }
 
@@ -3293,6 +3675,13 @@ mod tests {
             for r in tool_rects(&l) {
                 assert!(r.x >= l.left.x && r.right() <= l.left.right());
                 assert!(r.y >= l.left.y && r.bottom() <= l.left.bottom());
+            }
+            let mp = mask_panel_rect(&l);
+            assert!(mp.x >= l.viewport.x && mp.right() <= l.viewport.right());
+            assert!(mp.y >= l.viewport.y && mp.bottom() <= l.viewport.bottom());
+            for (_, r) in mask_action_rects(&l) {
+                assert!(r.x >= mp.x && r.right() <= mp.right());
+                assert!(r.y >= mp.y && r.bottom() <= mp.bottom());
             }
         }
     }

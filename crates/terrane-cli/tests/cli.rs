@@ -48,7 +48,7 @@ fn gpu_available() -> bool {
 fn version_prints_crate_version() {
     let out = run_ok(&["--version"]);
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("0.2.0"), "version output: {text}");
+    assert!(text.contains("0.3.0"), "version output: {text}");
     assert!(text.contains("terrane"));
 }
 
@@ -58,7 +58,7 @@ fn help_lists_all_commands() {
     let text = String::from_utf8_lossy(&out.stdout);
     for cmd in [
         "new", "gen", "erode", "thermal", "info", "maps", "export", "render", "set-meta", "graph",
-        "brush", "batch", "mcp", "presets",
+        "brush", "mask", "splat", "batch", "mcp", "presets",
     ] {
         assert!(text.contains(cmd), "help is missing command {cmd}");
     }
@@ -851,7 +851,7 @@ fn graph_validate_run_and_embed_roundtrip() {
     assert_eq!(ran["graph"]["order"], serde_json::json!(["gen", "out"]));
 
     let info = run_json(&["info", "--in", &s(&project), "--json"]);
-    assert_eq!(info["format_version"], 2);
+    assert_eq!(info["format_version"], 3);
     assert_eq!(info["graph"]["nodes"], 2);
     assert_eq!(info["graph"]["connections"], 1);
     assert_eq!(info["graph"]["output"], "out");
@@ -1022,7 +1022,7 @@ fn brush_cli_tools_are_deterministic_and_keep_graph() {
     assert!(v["brush"]["max_delta"].as_f64().unwrap() > 0.2);
     assert_eq!(v["graph_embedded"], true);
     let after = run_json(&["info", "--in", &s(&raised), "--json"]);
-    assert_eq!(after["format_version"], 2);
+    assert_eq!(after["format_version"], 3);
     assert!(after["graph"]["nodes"].as_u64().unwrap() == 2);
     assert!(after["max"].as_f64().unwrap() > before["max"].as_f64().unwrap());
 
@@ -1122,4 +1122,568 @@ fn batch_runs_graph_and_brush_jobs() {
     );
     let info = run_json(&["info", "--in", &s(&brushed), "--json"]);
     assert_eq!(info["graph"]["nodes"], 2);
+}
+
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in bytes {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+#[test]
+fn mask_generators_operations_paint_and_export() {
+    let dir = tempdir().unwrap();
+    let project = dir.path().join("masks.terrane");
+    run_ok(&[
+        "gen",
+        "--out",
+        &s(&project),
+        "--generator",
+        "fbm",
+        "--size",
+        "48",
+        "--seed",
+        "5",
+    ]);
+
+    for (i, kind) in ["slope", "height", "curvature", "flow", "wetness", "noise"]
+        .iter()
+        .enumerate()
+    {
+        let name = format!("m_{kind}");
+        let v = run_json(&[
+            "mask",
+            "generate",
+            "--in",
+            &s(&project),
+            "--name",
+            &name,
+            "--kind",
+            kind,
+            "--json",
+        ]);
+        assert_eq!(v["name"], name);
+        assert_eq!(v["masks"], i + 1);
+        let min = v["mask"]["min"].as_f64().unwrap();
+        let max = v["mask"]["max"].as_f64().unwrap();
+        assert!(min >= 0.0 && max <= 1.0, "{kind}: {min}..{max}");
+        assert!(max > min, "{kind} mask should not be constant");
+    }
+
+    // Painted: paint a source mask, then generate a copy from it.
+    let painted = run_json(&[
+        "mask",
+        "paint",
+        "--in",
+        &s(&project),
+        "--name",
+        "painted_src",
+        "--x",
+        "0.5",
+        "--y",
+        "0.5",
+        "--radius",
+        "0.35",
+        "--strength",
+        "1.0",
+        "--json",
+    ]);
+    assert!(painted["paint"]["changed_cells"].as_u64().unwrap() > 20);
+    assert!(painted["mask"]["max"].as_f64().unwrap() > 0.9);
+    let copied = run_json(&[
+        "mask",
+        "generate",
+        "--in",
+        &s(&project),
+        "--name",
+        "painted_copy",
+        "--kind",
+        "painted",
+        "--painted",
+        "painted_src",
+        "--json",
+    ]);
+    assert!(
+        (copied["mask"]["max"].as_f64().unwrap() - painted["mask"]["max"].as_f64().unwrap()).abs()
+            < 1e-6
+    );
+
+    let ops: Vec<Vec<&str>> = vec![
+        vec![
+            "--op", "combine", "--a", "m_slope", "--b", "m_noise", "--mode", "multiply",
+            "--amount", "0.8",
+        ],
+        vec!["--op", "invert", "--a", "m_curvature"],
+        vec!["--op", "blur", "--a", "m_slope", "--radius", "2"],
+        vec!["--op", "erode", "--a", "m_noise", "--radius", "1"],
+        vec!["--op", "dilate", "--a", "m_noise", "--radius", "1"],
+        vec![
+            "--op",
+            "levels",
+            "--a",
+            "m_wetness",
+            "--in-low",
+            "0.2",
+            "--in-high",
+            "0.8",
+            "--gamma",
+            "1.2",
+            "--out-low",
+            "0.1",
+            "--out-high",
+            "0.9",
+        ],
+    ];
+    for (i, extra) in ops.iter().enumerate() {
+        let name = format!("op_{i}");
+        let mut args = vec![
+            "mask".to_string(),
+            "op".into(),
+            "--in".into(),
+            s(&project),
+            "--name".into(),
+            name.clone(),
+            "--json".into(),
+        ];
+        for e in extra {
+            args.push((*e).to_string());
+        }
+        let refs: Vec<&str> = args.iter().map(|a| a.as_str()).collect();
+        let v = run_json(&refs);
+        assert_eq!(v["mask"]["name"], name);
+        let min = v["mask"]["min"].as_f64().unwrap();
+        let max = v["mask"]["max"].as_f64().unwrap();
+        assert!(min >= 0.0 && max <= 1.0, "{name}: {min}..{max}");
+    }
+
+    let list = run_json(&["mask", "list", "--in", &s(&project), "--json"]);
+    assert_eq!(list["masks"].as_array().unwrap().len(), 14);
+
+    let png = dir.path().join("slope.png");
+    let exported = run_json(&[
+        "mask",
+        "export",
+        "--in",
+        &s(&project),
+        "--name",
+        "m_slope",
+        "--out",
+        &s(&png),
+        "--json",
+    ]);
+    assert_eq!(exported["width"], 48);
+    let data = fs::read(&png).unwrap();
+    let dec = png::Decoder::new(std::io::Cursor::new(data));
+    let reader = dec.read_info().unwrap();
+    assert_eq!(reader.info().color_type, png::ColorType::Grayscale);
+    assert_eq!(reader.info().bit_depth, png::BitDepth::Eight);
+    assert_eq!(reader.info().width, 48);
+
+    let info = run_json(&["info", "--in", &s(&project), "--json"]);
+    assert_eq!(info["format_version"], 3);
+    assert_eq!(info["masks"].as_array().unwrap().len(), 14);
+
+    // Unknown generator, op and mask are clean errors.
+    let bad = run(&[
+        "mask",
+        "generate",
+        "--in",
+        &s(&project),
+        "--name",
+        "x",
+        "--kind",
+        "magic",
+    ]);
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("unknown mask generator"));
+    let bad = run(&[
+        "mask",
+        "op",
+        "--in",
+        &s(&project),
+        "--name",
+        "x",
+        "--op",
+        "invert",
+        "--a",
+        "nope",
+    ]);
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("does not exist"));
+}
+
+#[test]
+fn splat_assign_paint_list_and_export_pngs() {
+    let dir = tempdir().unwrap();
+    let project = dir.path().join("splat.terrane");
+    let out_dir = dir.path().join("splat-out");
+    run_ok(&[
+        "gen",
+        "--out",
+        &s(&project),
+        "--generator",
+        "fbm",
+        "--size",
+        "32",
+        "--seed",
+        "2",
+    ]);
+    run_ok(&[
+        "mask",
+        "generate",
+        "--in",
+        &s(&project),
+        "--name",
+        "noise",
+        "--kind",
+        "noise",
+        "--json",
+    ]);
+    let assigned = run_json(&[
+        "splat",
+        "assign",
+        "--in",
+        &s(&project),
+        "--material",
+        "grass",
+        "--mask",
+        "noise",
+        "--weight",
+        "1.0",
+        "--json",
+    ]);
+    assert_eq!(assigned["splat"]["materials"][0]["name"], "grass");
+    assert_eq!(assigned["splat"]["bad_cells"], 0);
+    let assigned = run_json(&[
+        "splat",
+        "assign",
+        "--in",
+        &s(&project),
+        "--material",
+        "rock",
+        "--json",
+    ]);
+    assert_eq!(assigned["splat"]["materials"].as_array().unwrap().len(), 2);
+    assert_eq!(assigned["splat"]["bad_cells"], 0);
+    let painted = run_json(&[
+        "splat",
+        "paint",
+        "--in",
+        &s(&project),
+        "--material",
+        "sand",
+        "--x",
+        "0.5",
+        "--y",
+        "0.5",
+        "--radius",
+        "0.3",
+        "--strength",
+        "0.9",
+        "--json",
+    ]);
+    assert!(painted["paint"]["changed_cells"].as_u64().unwrap() > 10);
+    assert_eq!(painted["splat"]["bad_cells"], 0);
+
+    let list = run_json(&["splat", "list", "--in", &s(&project), "--json"]);
+    assert_eq!(list["splat"]["materials"].as_array().unwrap().len(), 3);
+    assert_eq!(list["splat"]["bad_cells"], 0);
+
+    let exported = run_json(&[
+        "splat",
+        "export",
+        "--in",
+        &s(&project),
+        "--out-dir",
+        &s(&out_dir),
+        "--prefix",
+        "mat",
+        "--json",
+    ]);
+    assert_eq!(exported["files"].as_array().unwrap().len(), 4);
+    for name in [
+        "mat-grass.png",
+        "mat-rock.png",
+        "mat-sand.png",
+        "mat-preview.png",
+    ] {
+        assert!(out_dir.join(name).exists(), "missing {name}");
+    }
+    let grass = fs::read(out_dir.join("mat-grass.png")).unwrap();
+    let reader = png::Decoder::new(std::io::Cursor::new(grass))
+        .read_info()
+        .unwrap();
+    assert_eq!(reader.info().color_type, png::ColorType::Grayscale);
+    assert_eq!(reader.info().bit_depth, png::BitDepth::Eight);
+    let preview = fs::read(out_dir.join("mat-preview.png")).unwrap();
+    let reader = png::Decoder::new(std::io::Cursor::new(preview))
+        .read_info()
+        .unwrap();
+    assert_eq!(reader.info().color_type, png::ColorType::Rgb);
+    assert_eq!(reader.info().width, 32);
+
+    let info = run_json(&["info", "--in", &s(&project), "--json"]);
+    assert_eq!(info["splat"]["materials"].as_array().unwrap().len(), 3);
+    assert_eq!(info["format_version"], 3);
+
+    let bad = run(&[
+        "splat",
+        "assign",
+        "--in",
+        &s(&project),
+        "--material",
+        "grass",
+        "--mask",
+        "missing",
+    ]);
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("does not exist"));
+}
+
+#[test]
+fn gen_erode_and_thermal_accept_mask_inputs() {
+    let dir = tempdir().unwrap();
+    let base = dir.path().join("base.terrane");
+    let masked = dir.path().join("masked.terrane");
+    let kept = dir.path().join("kept.terrane");
+    let eroded = dir.path().join("eroded.terrane");
+    let therm = dir.path().join("thermal.terrane");
+    let mask_png = dir.path().join("keep.png");
+
+    run_ok(&[
+        "gen",
+        "--out",
+        &s(&base),
+        "--size",
+        "48",
+        "--seed",
+        "4",
+        "--json",
+    ]);
+    run_ok(&[
+        "mask",
+        "paint",
+        "--in",
+        &s(&base),
+        "--out",
+        &s(&kept),
+        "--name",
+        "keep",
+        "--x",
+        "0.5",
+        "--y",
+        "0.5",
+        "--radius",
+        "0.5",
+        "--strength",
+        "1.0",
+        "--json",
+    ]);
+    run_ok(&[
+        "mask",
+        "export",
+        "--in",
+        &s(&kept),
+        "--name",
+        "keep",
+        "--out",
+        &s(&mask_png),
+        "--json",
+    ]);
+
+    // gen --mask-png limits where the generated terrain applies.
+    run_ok(&[
+        "gen",
+        "--out",
+        &s(&masked),
+        "--size",
+        "48",
+        "--seed",
+        "4",
+        "--mask-png",
+        &s(&mask_png),
+        "--json",
+    ]);
+    let raw_a = dir.path().join("a.raw32");
+    let raw_b = dir.path().join("b.raw32");
+    run_ok(&[
+        "export",
+        "--in",
+        &s(&base),
+        "--out",
+        &s(&raw_a),
+        "--format",
+        "raw32",
+    ]);
+    run_ok(&[
+        "export",
+        "--in",
+        &s(&masked),
+        "--out",
+        &s(&raw_b),
+        "--format",
+        "raw32",
+    ]);
+    assert_ne!(fs::read(&raw_a).unwrap(), fs::read(&raw_b).unwrap());
+    let info = run_json(&["info", "--in", &s(&masked), "--json"]);
+    assert!(info["min"].as_f64().unwrap() >= 0.0);
+    assert!(info["max"].as_f64().unwrap() <= 1.0);
+
+    // Erode with a named project mask keeps the mask and graph in the project.
+    let er = run_json(&[
+        "erode",
+        "--in",
+        &s(&kept),
+        "--out",
+        &s(&eroded),
+        "--droplets",
+        "600",
+        "--max-steps",
+        "20",
+        "--wave-size",
+        "64",
+        "--mask",
+        "keep",
+        "--json",
+    ]);
+    assert_eq!(er["mask"], "keep");
+    assert_eq!(er["masks"], 1);
+    let info = run_json(&["info", "--in", &s(&eroded), "--json"]);
+    assert_eq!(info["masks"].as_array().unwrap().len(), 1);
+
+    // Erode with a PNG mask path.
+    run_ok(&[
+        "erode",
+        "--in",
+        &s(&kept),
+        "--out",
+        &s(&eroded),
+        "--droplets",
+        "600",
+        "--max-steps",
+        "20",
+        "--wave-size",
+        "64",
+        "--mask",
+        &s(&mask_png),
+        "--json",
+    ]);
+
+    // Thermal with a named mask.
+    let th = run_json(&[
+        "thermal",
+        "--in",
+        &s(&kept),
+        "--out",
+        &s(&therm),
+        "--iterations",
+        "5",
+        "--mask",
+        "keep",
+        "--strata",
+        "4",
+        "--json",
+    ]);
+    assert_eq!(th["mask"], "keep");
+    assert_eq!(th["masks"], 1);
+    let info = run_json(&["info", "--in", &s(&therm), "--json"]);
+    assert_eq!(info["masks"].as_array().unwrap().len(), 1);
+
+    let bad = run(&[
+        "erode",
+        "--in",
+        &s(&kept),
+        "--out",
+        &s(&eroded),
+        "--mask",
+        "nope",
+        "--droplets",
+        "10",
+    ]);
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("does not exist"));
+}
+
+#[test]
+fn v2_project_opens_and_rewrites_as_v3() {
+    let dir = tempdir().unwrap();
+    let v2 = dir.path().join("old-v2.terrane");
+    let header = serde_json::json!({
+        "format": "terrane",
+        "width": 16,
+        "height": 16,
+        "channels": ["height"],
+        "meta": {"name": "v2", "world_size_m": 100.0, "height_scale_m": 10.0, "sea_level_m": 0.0, "seed": 3}
+    });
+    let header_bytes = serde_json::to_vec(&header).unwrap();
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"TERRANE\0");
+    bytes.extend_from_slice(&2u32.to_le_bytes());
+    bytes.extend_from_slice(&(header_bytes.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&header_bytes);
+    for i in 0..256u32 {
+        bytes.extend_from_slice(&(i as f32 / 1000.0).to_le_bytes());
+    }
+    let crc = crc32(&bytes);
+    bytes.extend_from_slice(&crc.to_le_bytes());
+    fs::write(&v2, &bytes).unwrap();
+
+    let info = run_json(&["info", "--in", &s(&v2), "--json"]);
+    assert_eq!(info["format_version"], 2);
+    assert_eq!(info["width"], 16);
+
+    // Any editing command rewrites the file as v3 and keeps the heights.
+    let out = dir.path().join("new-v3.terrane");
+    let painted = run_json(&[
+        "mask",
+        "paint",
+        "--in",
+        &s(&v2),
+        "--out",
+        &s(&out),
+        "--name",
+        "m",
+        "--json",
+    ]);
+    assert_eq!(painted["masks"], 1);
+    let info = run_json(&["info", "--in", &s(&out), "--json"]);
+    assert_eq!(info["format_version"], 3);
+    assert_eq!(info["width"], 16);
+    assert_eq!(info["min"], 0.0);
+    assert!((info["max"].as_f64().unwrap() - 0.255).abs() < 1e-5);
+}
+
+#[test]
+fn batch_runs_mask_and_splat_jobs() {
+    let dir = tempdir().unwrap();
+    let project = dir.path().join("batch.terrane");
+    let out_dir = dir.path().join("splat");
+    let plan = dir.path().join("plan.json");
+    let plan_json = serde_json::json!({
+        "jobs": [
+            {"cmd": "gen", "out": s(&project), "size": 40, "seed": 6},
+            {"cmd": "mask", "action": "generate", "in": s(&project), "name": "slope", "kind": "slope"},
+            {"cmd": "mask", "action": "op", "in": s(&project), "name": "inv", "op": "invert", "a": "slope"},
+            {"cmd": "splat", "action": "assign", "in": s(&project), "material": "rock", "mask": "inv"},
+            {"cmd": "splat", "action": "paint", "in": s(&project), "material": "grass", "x": 0.5, "y": 0.5, "radius": 0.4},
+            {"cmd": "splat", "action": "export", "in": s(&project), "out_dir": s(&out_dir), "prefix": "p"},
+            {"cmd": "info", "in": s(&project)}
+        ]
+    });
+    fs::write(&plan, serde_json::to_string(&plan_json).unwrap()).unwrap();
+    let v = run_json(&["batch", "--file", &s(&plan), "--json"]);
+    assert_eq!(v["count"], 7);
+    assert_eq!(v["jobs"][1]["result"]["name"], "slope");
+    assert_eq!(v["jobs"][2]["result"]["op"], "invert");
+    assert_eq!(v["jobs"][6]["result"]["format_version"], 3);
+    assert_eq!(v["jobs"][6]["result"]["masks"].as_array().unwrap().len(), 2);
+    assert!(out_dir.join("p-rock.png").exists());
+    assert!(out_dir.join("p-grass.png").exists());
+    assert!(out_dir.join("p-preview.png").exists());
 }

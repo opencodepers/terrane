@@ -16,7 +16,7 @@ from another machine. No speed is claimed for hardware that was not measured.
 | GPU | none; Mesa lavapipe software Vulkan |
 | Renderer reported by wgpu | `llvmpipe (LLVM 20.1.2, 256 bits)`, backend Vulkan |
 | Toolchain | Rust 1.88.0, release profile (thin LTO, codegen-units 1, panic abort) |
-| Binary | `terrane 0.2.0` and `terrane-app 0.2.0` built on this VM (0.1.0 tables below were measured on the same VM in the 0.1.0 session) |
+| Binary | `terrane 0.3.0` and `terrane-app 0.3.0` built on this VM (0.1.0 and 0.2.0 tables below were measured on the same VM in their own sessions) |
 
 This is a shared cloud VM. Results are single runs from one session on
 2026-12-18, not averages, and they vary with host load: an earlier full run in
@@ -164,15 +164,108 @@ GitHub Actions CI on ubuntu-24.04 with lavapipe. It could not be run on the
 build VM itself (no X server and no root to install Xvfb), so its timing is not
 recorded here and the editor was run on one machine class only.
 
+## Masks, splats and masked erosion (v0.3.0)
+
+VM: **Freebuff cloud VM `tl9amwnysw` - 2 vCPU AMD Ryzen 7 3800X, 3.8 GiB RAM,
+Linux x86_64, no display, no hardware GPU**. Command:
+`scripts/bench-masks.sh`. Release build of `terrane 0.3.0` and
+`terrane-app 0.3.0`, single runs on 2026-12-18. The adapter reported by wgpu for
+the editor rows is `llvmpipe (LLVM 20.1.2, 256 bits)`, Vulkan backend (Mesa
+lavapipe software rasteriser). Every row is wall time from the shell around the
+whole command, so it includes loading and saving the project unless noted; JSON
+internal timings are shown where useful. These are CPU software-rasteriser
+numbers for one VM class and **not** hardware GPU timings.
+
+Base: fBm 1024x1024 (frequency 3, octaves 8, seed 7) with hydraulic erosion
+(150,000 droplets, seed 3) run first; that preparation took 12,988 ms and its
+four erosion maps are stored in the project.
+
+### Mask generators (1024x1024, each saves the project)
+
+| Task | Time |
+| --- | --- |
+| Mask generate `slope` (`min_deg` 0, `max_deg` 60) | 98 ms |
+| Mask generate `height` (`low` 0.2, `high` 0.8) | 101 ms |
+| Mask generate `curvature` (`strength` 8) | 131 ms |
+| Mask generate `flow` (stored erosion flow map) | 163 ms |
+| Mask generate `wetness` (`radius` 3, stored map) | 126 ms |
+| Mask generate `noise` (seed 5, frequency 4, 5 octaves) | 195 ms |
+| Mask paint one dab (center 0.5/0.5, radius 0.2, strength 0.8) | 175 ms |
+| Mask generate `painted` (copy stored layer) | 210 ms |
+
+### Mask operations (1024x1024, each saves the project)
+
+| Task | Time |
+| --- | --- |
+| Mask op `combine` multiply (slope x noise, amount 1.0) | 180 ms |
+| Mask op `invert` (slope) | 185 ms |
+| Mask op `blur` radius 3 (flow) | 221 ms |
+| Mask op `erode` radius 2 (noise) | 218 ms |
+| Mask op `dilate` radius 2 (noise) | 279 ms |
+| Mask op `levels` (height, inputs 0.1..0.9, gamma 1.2) | 250 ms |
+| Mask export `flow` 1024x1024 8-bit PNG | 203 ms |
+
+### Masked erosion (1024x1024)
+
+| Task | Time | JSON `elapsed_ms` | Notes |
+| --- | --- | --- | --- |
+| Hydraulic erosion, 150,000 droplets, height mask | 12,252 ms | 12,168.96 | 981,341 eroded cells, 977,739 deposited cells, 293 waves |
+| Thermal erosion, 40 iterations, strata 9, noise mask | 1,369 ms | 1,190.74 | 259,149 cells moved on the last iteration |
+
+The unmasked hydraulic run used to prepare the base took 12,988 ms in the same
+session; the masked run uses a height mask (`low` 0.35, `high` 0.75) and is not
+slower in this single run (differences are within shared-VM noise). Both runs
+use the same 150,000 droplets and seed 3.
+
+### Splat maps (1024x1024)
+
+| Task | Time | Output |
+| --- | --- | --- |
+| Splat assign `grass` constant | 299 ms | one material plane |
+| Splat assign `rock` from slope mask (weight 0.9) | 321 ms | normalized 2 planes |
+| Splat assign `snow` from height mask (weight 1.0) | 320 ms | normalized 3 planes |
+| Splat export 3 planes + combined preview (4 PNG8) | 563 ms | grass 673,150 B, rock 673,028 B, snow 40,495 B, preview 900,528 B |
+
+### Editor mask and splat painting (llvmpipe, 1440x900)
+
+`terrane-app --bench-preview --width 1440 --height 900 --frames 5 --backend
+vulkan` on the v0.3.0 default project (9-node graph, 512x512, three masks and a
+four-material splat):
+
+| Task | Time |
+| --- | --- |
+| Graph evaluation (9 nodes, 512x512, height-masked 30k-droplet erosion) | 2,031.1 ms |
+| Interactive frame at 0.4 preview scale, first frame | 465.1 ms |
+| Interactive frames after warm-up (4 frames) | 68.3 to 80.4 ms |
+| Interactive average across 5 frames (includes first-frame warm-up) | 150.9 ms |
+| Refine step at 0.65 scale | 148.2 ms |
+| Refine to full 1.0 scale | 318.6 ms |
+| Mask paint 10 dabs total | 3.09 ms |
+| Mask paint average per dab | 0.31 ms |
+| Splat paint 10 dabs total | 28.09 ms |
+| Splat paint average per dab | 2.81 ms |
+
+The graph-evaluation row is higher than the 0.2.0 row (1,560 ms for 8 nodes)
+because the default project now has 9 nodes and evaluates a height mask feeding
+hydraulic erosion. Mask and splat paint numbers are CPU brush updates from the
+offscreen benchmark path; they do not include GPU upload or display frame time.
+Showcase snapshots (1440x900) took about 3.2 s process wall time each on this
+session (for example `splat-terrain.png` reported `elapsed_ms` 3,213.9 ms apart
+from process start-up).
+
 ## What is not measured
 
-- Any hardware GPU (NVIDIA, AMD, Intel, Apple) render time.
+- Any hardware GPU (NVIDIA, AMD, Intel, Apple) render or editor time.
 - macOS arm64 and Windows x86_64 run time; those binaries were built in CI but
   not executed on this VM.
 - 8192x8192 grids (accepted by format and code, not benchmarked).
 - Erosion on 4096x4096 (generation and memory were measured at 4096, erosion
   was measured at 1024 and 2048 only).
+- Mask generators, mask ops, masked erosion and splat export at 2048x2048 or
+  larger; those tables measure 1024x1024 only.
 - Interactive editor frame rate on hardware GPUs, and windowed editor timing on
   the VM (the windowed smoke test runs only in CI under Xvfb).
-- Windows and macOS windowed editor runs; those binaries do not include the
-  editor in 0.2.0 (see DECISIONS.md and the README).
+- Windows and macOS windowed editor runs; the editor is source-only in the
+  archives and its windowed path was verified by the Xvfb smoke test only.
+- Not built in 0.3.0 and therefore not measured: textures, colour splatting
+  layers, road/river carving, prompt tools and EXR/TIFF exports.

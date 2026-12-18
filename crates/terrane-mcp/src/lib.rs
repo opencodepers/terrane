@@ -13,6 +13,9 @@ use terrane_core::generator::{
     Op, RidgedParams, TerracesParams,
 };
 use terrane_core::maps::{self, MapKind};
+use terrane_core::mask::{
+    apply_mask_op_sized, paint_mask, MaskCombine, MaskGenerator, MaskLayer, MaskOp, SplatMap,
+};
 use terrane_core::{
     apply_brush, erode_hydraulic, erode_thermal, format, generate, mesh, presets, strata_hardness,
     BrushStroke, BrushTool, ErosionParams, Heightfield, Meta, NodeGraph, ThermalParams, VERSION,
@@ -342,28 +345,58 @@ fn apply_meta_overrides(meta: &mut Meta, args: &Value) -> Result<(), String> {
     meta.validate().map_err(|e| e.to_string())
 }
 
+fn save_full_project_report(
+    project: &format::Project,
+    out: &str,
+    extra: Value,
+) -> Result<Value, String> {
+    format::save_project(Path::new(out), project).map_err(|e| e.to_string())?;
+    let hf = &project.heightfield;
+    let stats = hf.stats();
+    let mut obj = serde_json::Map::new();
+    obj.insert("output".into(), json!(out));
+    obj.insert("width".into(), json!(stats.width));
+    obj.insert("height".into(), json!(stats.height));
+    obj.insert("min".into(), json!(stats.min));
+    obj.insert("max".into(), json!(stats.max));
+    obj.insert("mean".into(), json!(stats.mean));
+    obj.insert("meta".into(), json!(stats.meta));
+    obj.insert("has_erosion_maps".into(), json!(stats.has_erosion_maps));
+    if let Value::Object(extra_map) = extra {
+        for (k, v) in extra_map {
+            obj.insert(k, v);
+        }
+    }
+    Ok(Value::Object(obj))
+}
+
 fn tool_erode(args: &Value) -> Result<ToolOutput, String> {
     let input = req_str(args, "input")?;
     let out = req_str(args, "output")?;
-    let mut hf = format::load(Path::new(&input)).map_err(|e| e.to_string())?;
+    let mut project = format::load_project(Path::new(&input)).map_err(|e| e.to_string())?;
     let default = if let Some(preset) = opt_str(args, "preset")? {
-        presets::erosion_preset(&preset, hf.meta.seed).map_err(|e| e.to_string())?
+        presets::erosion_preset(&preset, project.heightfield.meta.seed)
+            .map_err(|e| e.to_string())?
     } else {
         ErosionParams {
-            seed: hf.meta.seed,
+            seed: project.heightfield.meta.seed,
             ..ErosionParams::default()
         }
     };
     let params = erosion_params_from_args(args, default)?;
-    let report = erode_hydraulic(&mut hf, &params).map_err(|e| e.to_string())?;
-    let value = save_and_report(&hf, &out, json!({ "erosion": report, "params": params }))?;
+    let report = erode_hydraulic(&mut project.heightfield, &params).map_err(|e| e.to_string())?;
+    let value = save_full_project_report(
+        &project,
+        &out,
+        json!({ "erosion": report, "params": params }),
+    )?;
     Ok(ToolOutput { value, image: None })
 }
 
 fn tool_thermal(args: &Value) -> Result<ToolOutput, String> {
     let input = req_str(args, "input")?;
     let out = req_str(args, "output")?;
-    let mut hf = format::load(Path::new(&input)).map_err(|e| e.to_string())?;
+    let mut project = format::load_project(Path::new(&input)).map_err(|e| e.to_string())?;
     let params = ThermalParams {
         talus_angle_deg: opt_f32(args, "talus_angle_deg")?.unwrap_or(35.0),
         iterations: opt_u32(args, "iterations")?.unwrap_or(40),
@@ -372,19 +405,32 @@ fn tool_thermal(args: &Value) -> Result<ToolOutput, String> {
     params.validate().map_err(|e| e.to_string())?;
     let hardness = if let Some(path) = opt_str(args, "hardness_png")? {
         Some(
-            maps::load_hardness_png(Path::new(&path), hf.width, hf.height)
-                .map_err(|e| e.to_string())?,
+            maps::load_hardness_png(
+                Path::new(&path),
+                project.heightfield.width,
+                project.heightfield.height,
+            )
+            .map_err(|e| e.to_string())?,
         )
     } else if let Some(layers) = opt_u32(args, "strata_layers")? {
         Some(
-            strata_hardness(&hf, layers, hf.meta.seed.wrapping_add(41))
-                .map_err(|e| e.to_string())?,
+            strata_hardness(
+                &project.heightfield,
+                layers,
+                project.heightfield.meta.seed.wrapping_add(41),
+            )
+            .map_err(|e| e.to_string())?,
         )
     } else {
         None
     };
-    let report = erode_thermal(&mut hf, &params, hardness.as_deref()).map_err(|e| e.to_string())?;
-    let value = save_and_report(&hf, &out, json!({ "thermal": report, "params": params }))?;
+    let report = erode_thermal(&mut project.heightfield, &params, hardness.as_deref())
+        .map_err(|e| e.to_string())?;
+    let value = save_full_project_report(
+        &project,
+        &out,
+        json!({ "thermal": report, "params": params }),
+    )?;
     Ok(ToolOutput { value, image: None })
 }
 
@@ -404,6 +450,13 @@ fn tool_info(args: &Value) -> Result<ToolOutput, String> {
             "output": g.output_node().map(|n| n.id.clone()),
         })
     });
+    let masks: Vec<String> = project.masks.iter().map(|m| m.name.clone()).collect();
+    let splat = project.splat.as_ref().map(|s| {
+        json!({
+            "materials": s.materials,
+            "planes": s.weights.len(),
+        })
+    });
     let value = json!({
         "input": input,
         "format_version": format_version,
@@ -420,6 +473,8 @@ fn tool_info(args: &Value) -> Result<ToolOutput, String> {
             "flow": !hf.maps.flow.is_empty(),
             "wetness": !hf.maps.wetness.is_empty(),
         },
+        "masks": masks,
+        "splat": splat,
         "graph": graph,
     });
     Ok(ToolOutput { value, image: None })
@@ -699,10 +754,22 @@ fn tool_graph_run(args: &Value) -> Result<ToolOutput, String> {
     let size = opt_usize(args, "size")?;
     let w = opt_usize(args, "width")?.unwrap_or(size.unwrap_or(default_w));
     let h = opt_usize(args, "height")?.unwrap_or(size.unwrap_or(default_h));
-    let result = graph.run(w, h, meta).map_err(|e| e.to_string())?;
-    let value = save_project_report(
-        &result.heightfield,
-        Some(&graph),
+    let masks = project
+        .as_ref()
+        .map(|p| p.masks.clone())
+        .unwrap_or_default();
+    let splat = project.as_ref().and_then(|p| p.splat.clone());
+    let result = graph
+        .run_with_masks(w, h, meta, &masks)
+        .map_err(|e| e.to_string())?;
+    let out_project = format::Project {
+        heightfield: result.heightfield,
+        graph: Some(graph.clone()),
+        masks,
+        splat,
+    };
+    let value = save_full_project_report(
+        &out_project,
         &out,
         json!({
             "graph": {
@@ -729,19 +796,411 @@ fn tool_brush(args: &Value) -> Result<ToolOutput, String> {
         strength: opt_f32(args, "strength")?.unwrap_or(0.2),
         target: opt_f32(args, "target")?,
     };
-    let project = format::load_project(Path::new(&input)).map_err(|e| e.to_string())?;
-    let mut hf = project.heightfield;
-    let report = apply_brush(&mut hf, &stroke).map_err(|e| e.to_string())?;
-    let value = save_project_report(
-        &hf,
-        project.graph.as_ref(),
+    let mut project = format::load_project(Path::new(&input)).map_err(|e| e.to_string())?;
+    let report = apply_brush(&mut project.heightfield, &stroke).map_err(|e| e.to_string())?;
+    let graph_embedded = project.graph.is_some();
+    let value = save_full_project_report(
+        &project,
         &out,
         json!({
             "stroke": stroke,
             "brush": report,
-            "graph_embedded": project.graph.is_some(),
+            "graph_embedded": graph_embedded,
         }),
     )?;
+    Ok(ToolOutput { value, image: None })
+}
+
+fn mask_stats(mask: &MaskLayer, cells: usize) -> Value {
+    let mut min = f32::INFINITY;
+    let mut max = f32::NEG_INFINITY;
+    let mut sum = 0.0f64;
+    let mut nonzero = 0usize;
+    let mut above_half = 0usize;
+    for &v in &mask.data {
+        min = min.min(v);
+        max = max.max(v);
+        sum += v as f64;
+        if v > 0.0 {
+            nonzero += 1;
+        }
+        if v >= 0.5 {
+            above_half += 1;
+        }
+    }
+    let mean = if cells > 0 { sum / cells as f64 } else { 0.0 };
+    json!({
+        "min": if min.is_finite() { min } else { 0.0 },
+        "max": if max.is_finite() { max } else { 0.0 },
+        "mean": mean,
+        "nonzero_cells": nonzero,
+        "cells_above_half": above_half,
+        "cells": cells,
+    })
+}
+
+fn splat_stats(splat: &SplatMap, cells: usize) -> Value {
+    let materials: Vec<Value> = splat
+        .materials
+        .iter()
+        .enumerate()
+        .map(|(mi, name)| {
+            let plane = &splat.weights[mi];
+            let sum: f64 = plane.iter().map(|&v| v as f64).sum();
+            let max = plane.iter().copied().fold(0.0f32, f32::max);
+            let covered = plane.iter().filter(|&&v| v >= 0.5).count();
+            json!({
+                "material": name,
+                "mean": if cells > 0 { sum / cells as f64 } else { 0.0 },
+                "max": max,
+                "dominant_cells": covered,
+            })
+        })
+        .collect();
+    json!({"materials": splat.materials, "planes": splat.weights.len(), "stats": materials})
+}
+
+fn load_project_args(args: &Value) -> Result<(format::Project, String, String), String> {
+    let input = opt_str(args, "in")?
+        .or(opt_str(args, "input")?)
+        .ok_or_else(|| "missing required argument 'in'".to_string())?;
+    let out = opt_str(args, "out")?
+        .or(opt_str(args, "output")?)
+        .unwrap_or_else(|| input.clone());
+    let project = format::load_project(Path::new(&input)).map_err(|e| e.to_string())?;
+    Ok((project, input, out))
+}
+
+fn save_edit_project(project: &format::Project, out: &str, extra: Value) -> Result<Value, String> {
+    format::save_project(Path::new(out), project).map_err(|e| e.to_string())?;
+    let mut obj = serde_json::Map::new();
+    obj.insert("output".into(), json!(out));
+    obj.insert("width".into(), json!(project.heightfield.width));
+    obj.insert("height".into(), json!(project.heightfield.height));
+    if let Value::Object(extra_map) = extra {
+        for (k, v) in extra_map {
+            obj.insert(k, v);
+        }
+    }
+    Ok(Value::Object(obj))
+}
+
+fn mask_generator_from_args(args: &Value, name: &str) -> Result<MaskGenerator, String> {
+    let kind = req_str(args, "type")?;
+    let gen = match kind.to_ascii_lowercase().as_str() {
+        "slope" => MaskGenerator::Slope {
+            min_deg: opt_f32(args, "min_deg")?.unwrap_or(0.0),
+            max_deg: opt_f32(args, "max_deg")?.unwrap_or(60.0),
+        },
+        "height" => MaskGenerator::Height {
+            low: opt_f32(args, "low")?.unwrap_or(0.0),
+            high: opt_f32(args, "high")?.unwrap_or(1.0),
+        },
+        "curvature" => MaskGenerator::Curvature {
+            strength: opt_f32(args, "strength")?.unwrap_or(8.0),
+        },
+        "flow" => MaskGenerator::Flow,
+        "wetness" => MaskGenerator::Wetness {
+            radius: opt_u32(args, "radius")?.unwrap_or(3),
+        },
+        "noise" => MaskGenerator::Noise {
+            seed: opt_u64(args, "seed")?.unwrap_or(1),
+            frequency: opt_f32(args, "frequency")?.unwrap_or(4.0),
+            octaves: opt_u32(args, "octaves")?.unwrap_or(5),
+            lacunarity: opt_f32(args, "lacunarity")?.unwrap_or(2.0),
+            gain: opt_f32(args, "gain")?.unwrap_or(0.5),
+            offset: opt_f32(args, "offset")?.unwrap_or(0.0),
+        },
+        "painted" => {
+            let source = opt_str(args, "painted")?
+                .or(opt_str(args, "source")?)
+                .ok_or_else(|| {
+                    "mask type 'painted' needs a 'painted' argument with a stored mask name"
+                        .to_string()
+                })?;
+            MaskGenerator::Painted { name: source }
+        }
+        other => {
+            return Err(format!(
+                "unknown mask type '{other}' (choose slope, height, curvature, flow, wetness, noise, painted)"
+            ))
+        }
+    };
+    let _ = name;
+    gen.validate().map_err(|e| e.to_string())?;
+    Ok(gen)
+}
+
+fn tool_mask_generate(args: &Value) -> Result<ToolOutput, String> {
+    let (mut project, _input, out) = load_project_args(args)?;
+    let name = req_str(args, "name")?;
+    let generator = mask_generator_from_args(args, &name)?;
+    let w = project.heightfield.width;
+    let h = project.heightfield.height;
+    let layer = generator
+        .generate(
+            &name,
+            Some(&project.heightfield),
+            w,
+            h,
+            &project.heightfield.meta,
+            &project.masks,
+        )
+        .map_err(|e| e.to_string())?;
+    let cells = w * h;
+    let stats = mask_stats(&layer, cells);
+    let kind = generator.kind();
+    if let Some(existing) = project.masks.iter_mut().find(|m| m.name == name) {
+        *existing = layer;
+    } else {
+        project.masks.push(layer);
+    }
+    let count = project.masks.len();
+    let value = save_edit_project(
+        &project,
+        &out,
+        json!({
+            "name": name,
+            "type": kind,
+            "mask": stats,
+            "mask_count": count,
+            "masks": project.masks.iter().map(|m| m.name.clone()).collect::<Vec<_>>(),
+        }),
+    )?;
+    Ok(ToolOutput { value, image: None })
+}
+
+fn tool_mask_op(args: &Value) -> Result<ToolOutput, String> {
+    let (mut project, _input, out) = load_project_args(args)?;
+    let name = req_str(args, "name")?;
+    let a_name = req_str(args, "a")?;
+    let op_name = req_str(args, "op")?;
+    let a = MaskLayer::find(&project.masks, &a_name)
+        .map_err(|e| e.to_string())?
+        .clone();
+    let op = match op_name.to_ascii_lowercase().as_str() {
+        "combine" => {
+            let mode = MaskCombine::parse(
+                &opt_str(args, "mode")?.unwrap_or_else(|| "multiply".to_string()),
+            )
+            .map_err(|e| e.to_string())?;
+            MaskOp::Combine {
+                mode,
+                amount: opt_f32(args, "amount")?.unwrap_or(1.0),
+            }
+        }
+        "invert" => MaskOp::Invert,
+        "blur" => MaskOp::Blur {
+            radius: opt_u32(args, "radius")?.unwrap_or(2),
+        },
+        "erode" => MaskOp::Erode {
+            radius: opt_u32(args, "radius")?.unwrap_or(2),
+        },
+        "dilate" => MaskOp::Dilate {
+            radius: opt_u32(args, "radius")?.unwrap_or(2),
+        },
+        "levels" => MaskOp::Levels {
+            in_low: opt_f32(args, "in_low")?.unwrap_or(0.0),
+            in_high: opt_f32(args, "in_high")?.unwrap_or(1.0),
+            gamma: opt_f32(args, "gamma")?.unwrap_or(1.0),
+            out_low: opt_f32(args, "out_low")?.unwrap_or(0.0),
+            out_high: opt_f32(args, "out_high")?.unwrap_or(1.0),
+        },
+        other => {
+            return Err(format!(
+                "unknown mask operation '{other}' (choose combine, invert, blur, erode, dilate, levels)"
+            ))
+        }
+    };
+    let b = if op.needs_b() {
+        let b_name = req_str(args, "b")?;
+        Some(
+            MaskLayer::find(&project.masks, &b_name)
+                .map_err(|e| e.to_string())?
+                .clone(),
+        )
+    } else {
+        None
+    };
+    let w = project.heightfield.width;
+    let h = project.heightfield.height;
+    let mut result = apply_mask_op_sized(&a, &op, b.as_ref(), w, h).map_err(|e| e.to_string())?;
+    result.name = name.clone();
+    let cells = w * h;
+    let stats = mask_stats(&result, cells);
+    if let Some(existing) = project.masks.iter_mut().find(|m| m.name == name) {
+        *existing = result;
+    } else {
+        project.masks.push(result);
+    }
+    let count = project.masks.len();
+    let kind = op.kind();
+    let value = save_edit_project(
+        &project,
+        &out,
+        json!({
+            "name": name,
+            "op": kind,
+            "inputs": [a_name, b.map(|layer| layer.name).unwrap_or_default()],
+            "mask": stats,
+            "mask_count": count,
+            "masks": project.masks.iter().map(|m| m.name.clone()).collect::<Vec<_>>(),
+        }),
+    )?;
+    Ok(ToolOutput { value, image: None })
+}
+
+fn tool_mask_paint(args: &Value) -> Result<ToolOutput, String> {
+    let (mut project, _input, out) = load_project_args(args)?;
+    let name = req_str(args, "name")?;
+    let w = project.heightfield.width;
+    let h = project.heightfield.height;
+    let cells = w * h;
+    let index = if let Some(i) = project.masks.iter().position(|m| m.name == name) {
+        i
+    } else {
+        project
+            .masks
+            .push(MaskLayer::filled(name.clone(), w, h, 0.0));
+        project.masks.len() - 1
+    };
+    let report = paint_mask(
+        &mut project.masks[index],
+        w,
+        h,
+        opt_f32(args, "x")?.unwrap_or(0.5),
+        opt_f32(args, "y")?.unwrap_or(0.5),
+        opt_f32(args, "radius")?.unwrap_or(0.15),
+        opt_f32(args, "strength")?.unwrap_or(0.2),
+        opt_f32(args, "value")?.or(Some(1.0)),
+    )
+    .map_err(|e| e.to_string())?;
+    let stats = mask_stats(&project.masks[index], cells);
+    let count = project.masks.len();
+    let value = save_edit_project(
+        &project,
+        &out,
+        json!({
+            "name": name,
+            "paint": report,
+            "mask": stats,
+            "mask_count": count,
+            "masks": project.masks.iter().map(|m| m.name.clone()).collect::<Vec<_>>(),
+        }),
+    )?;
+    Ok(ToolOutput { value, image: None })
+}
+
+fn ensure_material(splat: &mut SplatMap, material: &str, cells: usize) -> Result<usize, String> {
+    if let Some(i) = splat.materials.iter().position(|m| m == material) {
+        return Ok(i);
+    }
+    if splat.materials.is_empty() {
+        splat.materials.push(material.to_string());
+        splat.weights.push(vec![0.0; cells]);
+        return Ok(0);
+    }
+    splat
+        .add_material(material, cells)
+        .map_err(|e| e.to_string())
+}
+
+fn tool_splat_assign(args: &Value) -> Result<ToolOutput, String> {
+    let (mut project, _input, out) = load_project_args(args)?;
+    let material = req_str(args, "material")?;
+    let w = project.heightfield.width;
+    let h = project.heightfield.height;
+    let cells = w * h;
+    let mask_name = opt_str(args, "mask")?;
+    let mask = match &mask_name {
+        Some(m) => Some(
+            MaskLayer::find(&project.masks, m)
+                .map_err(|e| e.to_string())?
+                .data
+                .clone(),
+        ),
+        None => None,
+    };
+    let weight = opt_f32(args, "weight")?.unwrap_or(1.0);
+    let replace = opt_bool(args, "replace")?.unwrap_or(false);
+    let splat = project.splat.get_or_insert_with(SplatMap::default);
+    ensure_material(splat, &material, cells)?;
+    splat
+        .assign_from_mask(&material, mask.as_deref(), weight, replace)
+        .map_err(|e| e.to_string())?;
+    let stats = splat_stats(splat, cells);
+    let value = save_edit_project(
+        &project,
+        &out,
+        json!({
+            "material": material,
+            "from_mask": mask_name,
+            "weight": weight,
+            "replace": replace,
+            "splat": stats,
+        }),
+    )?;
+    Ok(ToolOutput { value, image: None })
+}
+
+fn tool_splat_paint(args: &Value) -> Result<ToolOutput, String> {
+    let (mut project, _input, out) = load_project_args(args)?;
+    let material = req_str(args, "material")?;
+    let w = project.heightfield.width;
+    let h = project.heightfield.height;
+    let cells = w * h;
+    let splat = project.splat.get_or_insert_with(SplatMap::default);
+    if splat.materials.is_empty() {
+        splat.materials.push("ground".to_string());
+        splat.weights.push(vec![1.0; cells]);
+    }
+    ensure_material(splat, &material, cells)?;
+    let report = splat
+        .paint(
+            &material,
+            w,
+            h,
+            opt_f32(args, "x")?.unwrap_or(0.5),
+            opt_f32(args, "y")?.unwrap_or(0.5),
+            opt_f32(args, "radius")?.unwrap_or(0.15),
+            opt_f32(args, "strength")?.unwrap_or(0.5),
+        )
+        .map_err(|e| e.to_string())?;
+    let stats = splat_stats(splat, cells);
+    let value = save_edit_project(
+        &project,
+        &out,
+        json!({
+            "material": material,
+            "paint": report,
+            "splat": stats,
+        }),
+    )?;
+    Ok(ToolOutput { value, image: None })
+}
+
+fn tool_splat_export(args: &Value) -> Result<ToolOutput, String> {
+    let (project, _input, _out) = load_project_args(args)?;
+    let out_dir = req_str(args, "out_dir")?;
+    let prefix = opt_str(args, "prefix")?.unwrap_or_else(|| "splat".to_string());
+    let splat = project
+        .splat
+        .as_ref()
+        .ok_or_else(|| "project has no splat map (assign a material first)".to_string())?;
+    let w = project.heightfield.width;
+    let h = project.heightfield.height;
+    let paths = splat
+        .export_png(w, h, Path::new(&out_dir), &prefix)
+        .map_err(|e| e.to_string())?;
+    let files: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
+    let value = json!({
+        "out_dir": out_dir,
+        "prefix": prefix,
+        "materials": splat.materials,
+        "files": files,
+        "planes": files.len().saturating_sub(1),
+        "preview": files.last().cloned().unwrap_or_default(),
+    });
     Ok(ToolOutput { value, image: None })
 }
 
@@ -884,7 +1343,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "terrane_graph_run",
-            "description": "Evaluate a node graph deterministically through terrane-core and save a .terrane v2 project with the graph embedded as JSON. Give 'graph', 'graph_path' or 'input' (project with embedded graph).",
+            "description": "Evaluate a node graph deterministically through terrane-core and save a .terrane v3 project with the graph embedded as JSON. Give 'graph', 'graph_path' or 'input' (project with embedded graph).",
             "inputSchema": obj_schema(json!({
                 "graph": {"type": "object"},
                 "graph_path": string,
@@ -903,6 +1362,71 @@ pub fn tool_definitions() -> Vec<Value> {
                 "tool": {"type": "string", "enum": ["raise", "lower", "smooth", "flatten"]},
                 "x": num, "y": num, "radius": num, "strength": num, "target": num,
             }), &["input", "output"]),
+        }),
+        json!({
+            "name": "terrane_mask_generate",
+            "description": "Generate a named mask layer from slope, height, curvature, flow, wetness, noise or a stored painted mask and save it in the .terrane v3 project. Writes in place unless 'out' is given.",
+            "inputSchema": obj_schema(json!({
+                "in": {"type": "string", "description": "Input .terrane project"},
+                "out": {"type": "string", "description": "Output .terrane project (default: in)"},
+                "name": {"type": "string", "description": "Mask layer name"},
+                "type": {"type": "string", "enum": ["slope", "height", "curvature", "flow", "wetness", "noise", "painted"]},
+                "min_deg": num, "max_deg": num, "low": num, "high": num, "strength": num, "radius": int,
+                "seed": int, "frequency": num, "octaves": int, "lacunarity": num, "gain": num, "offset": num,
+                "painted": {"type": "string", "description": "Stored mask name to copy when type is painted"},
+            }), &["in", "name", "type"]),
+        }),
+        json!({
+            "name": "terrane_mask_op",
+            "description": "Apply a mask operation (combine, invert, blur, erode, dilate, levels) to stored masks and save the result as a named mask in the .terrane v3 project.",
+            "inputSchema": obj_schema(json!({
+                "in": string, "out": string,
+                "name": {"type": "string", "description": "Output mask name"},
+                "op": {"type": "string", "enum": ["combine", "invert", "blur", "erode", "dilate", "levels"]},
+                "a": {"type": "string", "description": "First input mask name"},
+                "b": {"type": "string", "description": "Second input mask name (required for combine)"},
+                "mode": {"type": "string", "enum": ["add", "multiply", "min", "max", "subtract", "screen"]},
+                "amount": num, "radius": int,
+                "in_low": num, "in_high": num, "gamma": num, "out_low": num, "out_high": num,
+            }), &["in", "name", "op", "a"]),
+        }),
+        json!({
+            "name": "terrane_mask_paint",
+            "description": "Paint a soft round dab into a stored mask layer (creates the mask if missing) and save the .terrane v3 project.",
+            "inputSchema": obj_schema(json!({
+                "in": string, "out": string,
+                "name": {"type": "string", "description": "Mask layer name"},
+                "x": num, "y": num, "radius": num, "strength": num,
+                "value": {"type": "number", "description": "Target value 0..1 (default 1)"},
+            }), &["in", "name"]),
+        }),
+        json!({
+            "name": "terrane_splat_assign",
+            "description": "Assign a material weight plane in the project splat map from a stored mask (or a constant), normalize weights and save the .terrane v3 project.",
+            "inputSchema": obj_schema(json!({
+                "in": string, "out": string,
+                "material": {"type": "string"},
+                "mask": {"type": "string", "description": "Stored mask name (omit for a constant weight)"},
+                "weight": num, "replace": boolean,
+            }), &["in", "material"]),
+        }),
+        json!({
+            "name": "terrane_splat_paint",
+            "description": "Paint a soft splat dab for a material into the project splat map, normalize weights and save the .terrane v3 project.",
+            "inputSchema": obj_schema(json!({
+                "in": string, "out": string,
+                "material": {"type": "string"},
+                "x": num, "y": num, "radius": num, "strength": num,
+            }), &["in", "material"]),
+        }),
+        json!({
+            "name": "terrane_splat_export",
+            "description": "Export the project splat map as one 8-bit grayscale PNG per material plus a combined RGB preview PNG.",
+            "inputSchema": obj_schema(json!({
+                "in": string,
+                "out_dir": {"type": "string"},
+                "prefix": {"type": "string", "description": "File prefix (default: splat)"},
+            }), &["in", "out_dir"]),
         }),
     ]
 }
@@ -931,6 +1455,12 @@ pub fn call_tool(name: &str, args: &Value) -> Result<ToolOutput, RpcError> {
         "terrane_graph_validate" => tool_graph_validate(&args).map_err(map_err),
         "terrane_graph_run" => tool_graph_run(&args).map_err(map_err),
         "terrane_brush" => tool_brush(&args).map_err(map_err),
+        "terrane_mask_generate" => tool_mask_generate(&args).map_err(map_err),
+        "terrane_mask_op" => tool_mask_op(&args).map_err(map_err),
+        "terrane_mask_paint" => tool_mask_paint(&args).map_err(map_err),
+        "terrane_splat_assign" => tool_splat_assign(&args).map_err(map_err),
+        "terrane_splat_paint" => tool_splat_paint(&args).map_err(map_err),
+        "terrane_splat_export" => tool_splat_export(&args).map_err(map_err),
         other => Err(RpcError::new(-32602, format!("unknown tool '{other}'"))),
     }
 }
@@ -997,7 +1527,7 @@ pub fn handle_request(req: &Value) -> Option<Value> {
                 "protocolVersion": PROTOCOL_VERSION,
                 "capabilities": { "tools": { "listChanged": false } },
                 "serverInfo": { "name": "terrane", "version": VERSION },
-                "instructions": "Terrane terrain studio. Use terrane_generate, terrane_erode, terrane_thermal, terrane_info, terrane_set_meta, terrane_maps, terrane_export, terrane_render, terrane_graph_validate, terrane_graph_run and terrane_brush. All paths are on the local machine. Renders are offscreen and work on llvmpipe."
+                "instructions": "Terrane terrain studio. Use terrane_generate, terrane_erode, terrane_thermal, terrane_info, terrane_set_meta, terrane_maps, terrane_export, terrane_render, terrane_graph_validate, terrane_graph_run, terrane_brush, terrane_mask_generate, terrane_mask_op, terrane_mask_paint, terrane_splat_assign, terrane_splat_paint and terrane_splat_export. All paths are on the local machine. Renders are offscreen and work on llvmpipe."
             }),
         )),
         "ping" => Some(rpc_result(id, json!({}))),

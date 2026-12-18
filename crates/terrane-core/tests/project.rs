@@ -62,7 +62,7 @@ fn v1_bytes(hf: &Heightfield) -> Vec<u8> {
 }
 
 #[test]
-fn v1_files_load_and_rewrite_as_v2() {
+fn v1_files_load_and_rewrite_as_v3() {
     let original = hf();
     let bytes = v1_bytes(&original);
     assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 1);
@@ -72,20 +72,20 @@ fn v1_files_load_and_rewrite_as_v2() {
     assert!(project.graph.is_none());
     assert_eq!(project.heightfield, original);
 
-    // Rewriting turns it into a v2 file that loads the same heights.
+    // Rewriting turns it into a v3 file that loads the same heights.
     let dir = tempfile::tempdir().unwrap();
     let v1_path = dir.path().join("old.terrane");
     std::fs::write(&v1_path, &bytes).unwrap();
     let loaded_again = load(&v1_path).unwrap();
     assert_eq!(loaded_again, original);
-    let v2_path = dir.path().join("new.terrane");
-    save(&v2_path, &loaded_again).unwrap();
-    let rewritten = std::fs::read(&v2_path).unwrap();
-    assert_eq!(u32::from_le_bytes(rewritten[8..12].try_into().unwrap()), 2);
-    let (version, header) = format::read_header(&v2_path).unwrap();
-    assert_eq!(version, 2);
+    let v3_path = dir.path().join("new.terrane");
+    save(&v3_path, &loaded_again).unwrap();
+    let rewritten = std::fs::read(&v3_path).unwrap();
+    assert_eq!(u32::from_le_bytes(rewritten[8..12].try_into().unwrap()), 3);
+    let (version, header) = format::read_header(&v3_path).unwrap();
+    assert_eq!(version, 3);
     assert!(header.get("graph").is_none());
-    assert_eq!(load(&v2_path).unwrap(), original);
+    assert_eq!(load(&v3_path).unwrap(), original);
 }
 
 #[test]
@@ -100,6 +100,8 @@ fn project_save_and_load_roundtrip_with_graph_and_maps() {
     let project = Project {
         heightfield: h.clone(),
         graph: Some(graph.clone()),
+        masks: Vec::new(),
+        splat: None,
     };
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("with-graph.terrane");
@@ -109,7 +111,7 @@ fn project_save_and_load_roundtrip_with_graph_and_maps() {
     assert_eq!(loaded.heightfield, h);
     assert_eq!(load(&path).unwrap(), h);
     let (version, header) = format::read_header(&path).unwrap();
-    assert_eq!(version, 2);
+    assert_eq!(version, 3);
     assert_eq!(header["graph"]["format"], "terrane-graph");
     assert_eq!(header["channels"].as_array().unwrap().len(), 5);
 }
@@ -128,6 +130,8 @@ fn saving_an_invalid_graph_is_rejected() {
     let project = Project {
         heightfield: h,
         graph: Some(bad),
+        masks: Vec::new(),
+        splat: None,
     };
     let err = save_project(&path, &project).unwrap_err().to_string();
     assert!(err.contains("exactly one output"), "{err}");

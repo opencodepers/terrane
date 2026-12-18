@@ -89,21 +89,24 @@ editor smoke test under Xvfb on `ubuntu-24.04`.
   render only; do not put UI logic in them. Graph evaluation must go through
   `terrane-core::graph` so the editor, CLI and MCP stay bit-for-bit identical.
 
-## Tests (190 tests in 0.2.0)
+## Tests (213 tests in 0.3.0)
 
 - Core tests live in `crates/terrane-core/tests/` and cover heightfields,
-  file format v1/v2 corruption, project round trips, generator and operation
-  rules, erosion determinism across thread counts, thermal erosion and
-  hardness, map sanity, mesh geometry, node graph validation/evaluation and
-  brush tools.
+  file format v1/v2/v3 corruption and project round trips, generator and
+  operation rules, erosion determinism across thread counts, thermal erosion
+  and hardness, map sanity, mesh geometry, node graph validation/evaluation,
+  brush tools, every mask generator and operation, mask inputs on generator,
+  operation, hydraulic and thermal erosion, splat normalization and 8-bit PNG
+  export, and v2 to v3 round trips.
 - CLI tests in `crates/terrane-cli/tests/cli.rs` run the built binary end to end.
 - MCP tests in `crates/terrane-mcp/tests/protocol.rs` start the server and send
   JSON-RPC lines.
 - Render tests in `crates/terrane-render/tests/render.rs` check options,
   backend selection and PNG output when a Vulkan adapter is present.
 - Editor tests live in `crates/terrane-app/src/editor.rs` and `main.rs`
-  (headless state: graph edits, undo/redo, brush, save/reopen, layout and font)
-  and run with plain `cargo test --workspace`.
+  (headless state: graph edits, undo/redo, brush, mask and splat editing,
+  view modes, masked erosion, save/reopen, layout and font) and run with plain
+  `cargo test --workspace`.
 - Add a test for every new behavior and every fixed bug. Keep tests fast; use
   small grids (64, 96, 128) except where resolution is the point.
 
@@ -115,8 +118,9 @@ editor smoke test under Xvfb on `ubuntu-24.04`.
   Release notes are extracted from that file by the release workflow, so keep
   the `## [version]` section readable on its own.
 - Performance claims need a measurement. Add or update a script in `scripts/`
-  and record the number with the machine name in `docs/PERFORMANCE.md`. Do not
-  write a time you did not measure.
+  (`bench-masks.sh` covers mask generators, ops, masked erosion, splat export
+  and editor mask/splat painting) and record the number with the machine name
+  in `docs/PERFORMANCE.md`. Do not write a time you did not measure.
 
 ## License
 

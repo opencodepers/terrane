@@ -1,7 +1,8 @@
 # Decisions
 
 Short records of the choices behind Terrane. Entries D1 to D15 were written
-for 0.1.0; D16 to D21 cover 0.2.0. Each entry says what was decided and why.
+for 0.1.0; D16 to D21 cover 0.2.0; D22 to D27 cover 0.3.0. Each entry says what
+was decided and why.
 
 ## D1. Rust workspace with four crates, no editor in 0.1.0
 
@@ -210,3 +211,82 @@ applies a brush dab and an undo and exits with a JSON result. Showcase images
 release binary through `scripts/build-showcase.sh`, which uses the same layout
 and draw code as the window. This is stated in PERFORMANCE.md: the editor was
 run on one machine class and macOS/Windows windowed runs are unverified.
+
+## D22. `.terrane` version 3 stores masks and splat planes as payload channels
+
+Version 3 keeps the v1/v2 preamble, JSON header, float32 payload and CRC32.
+The JSON header gains optional `masks` (ordered names) and `splat`
+(`{"materials": [...]}`) fields. Each mask is a float32 payload channel named
+`mask:<name>` and each splat weight plane is a channel named `splat:<material>`,
+written after height and the four erosion maps in header order. Float32 keeps
+mask values exact across save/load and keeps the format one-pass and
+little-endian; 8-bit quantisation happens only at PNG export. Readers accept
+v1, v2 and v3; writers always write v3. A v1 or v2 file loads with no masks or
+splat and rewrites cleanly as v3. Mask and material names must be non-empty,
+unique and must not contain `:`. Channel and metadata consistency is validated
+on load and save; mask/splat channels in a v1/v2 file are rejected.
+
+## D23. Masks are normalized editable data in the project
+
+A `MaskLayer` is a named grid of float32 values in `0..=1` with the same
+width and height as the project heightfield. Masks live in `Project::masks` and
+in the editor state, so they are editable data, not derived caches. The seven
+generators are slope (angle in degrees mapped between `min_deg` and `max_deg`),
+height (normalized height between `low` and `high`), curvature
+(`0.5 + (h - mean8) * strength`), flow (stored flow map when present, else a
+deterministic D8 accumulation normalized on a log scale), wetness (stored
+wetness map when present, else blurred D8 flow), fBm noise in `0..=1`, and
+painted (copies a stored layer by name). The six operations are combine
+(add, multiply, min, max, subtract, screen with an amount), invert, box blur,
+ero/morph and dilate (separable min/max filters), and levels. All are
+parallel per cell or separable, so results are deterministic for any thread
+count.
+
+## D24. Mask inputs limit generators, operations and erosion
+
+Mask grid ports use a new graph port type `mask_field`; the existing scalar
+`mask` type is unchanged so v2 graphs still validate. Generator, operation,
+hydraulic erosion and thermal erosion nodes gain an optional `mask` input.
+A generator mask blends generated terrain toward 0.5: `0.5 + (h - 0.5) * m`, so
+0 is neutral flat ground and 1 is the full generated value. An operation mask
+blends between the input and the operation result: `before + (after - before) * m`.
+A hydraulic mask multiplies erosion and deposition per cell (flow is still
+recorded everywhere so flow/wetness maps stay complete). A thermal mask scales
+the relaxation delta per cell. Direct CLI/MCP paths use the same
+`erode_*_masked` and `apply_op` functions, so graph and CLI results are
+bit-identical. Mask value 0 leaves heights unchanged; mask value 1 matches the
+unmasked run.
+
+## D25. Splat maps store normalized per-material weights
+
+A `SplatMap` has ordered material names and one float32 weight plane per
+material with the same grid size. Every cell normalizes so weights sum to 1;
+an empty cell falls back to the first material. `assign_from_mask` blends or
+replaces a material plane from a mask and normalizes; painting adds a soft dab
+to one material and fades the others in proportion, then normalizes. Export
+writes one 8-bit grayscale PNG per material (`round(weight * 255)`) plus a
+combined 8-bit RGB preview using a fixed eight-colour material palette
+(grass, sand, rock, snow, water, earth, moss, clay by plane index).
+
+## D26. Mask and splat nodes in the node graph
+
+The graph schema stays `terrane-graph` version 1 because all 0.2.0 fields and
+node kinds remain valid. New node kinds are `mask_generator` (outputs
+`mask_field`) and `mask_operation` (inputs `a`, plus `b` for combine).
+Terrain-derived mask generators take an optional-required `height` input;
+`painted` looks up the named layer from the project masks passed to
+`NodeGraph::run_with_masks`. `NodeGraph::run` calls it with no masks so old
+graphs behave unchanged. `terrane-app` evaluates with its stored masks, and
+CLI/MCP `graph run` pass the project masks, keeping all paths deterministic.
+
+## D27. Editor mask/splat view uses the terrain shader overlay
+
+Mask and splat viewing reuses the existing terrain shader via an optional
+overlay colour texture in `LiveTerrain::set_overlay`: mask view shades the
+grayscale mask as albedo, splat view uses the weighted material preview
+colours, and water is hidden in those views. Offline `terrace render` output
+is unchanged. The editor has a compact `MASKS / SPLATS` panel with view,
+mask, material and assign/generate/op buttons; tools Mask and Splat paint the
+active layer with the same smooth dab falloff as terrain brushes, recorded as
+one undo step per drag. The editor remains source-only in the prebuilt
+archives, as in 0.2.0.

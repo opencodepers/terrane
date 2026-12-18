@@ -1,6 +1,6 @@
-# Terrane specification (v0.2.0)
+# Terrane specification (v0.3.0)
 
-This document describes what Terrane 0.2.0 stores, computes and guarantees. It
+This document describes what Terrane 0.3.0 stores, computes and guarantees. It
 matches the code in `crates/terrane-core`, `crates/terrane-render`,
 `crates/terrane-cli`, `crates/terrane-mcp` and `crates/terrane-app`.
 
@@ -28,14 +28,14 @@ y / (height - 1) * world_size_m)`.
 Erosion maps (`Maps`) are optional per-cell `f32` arrays with the same shape:
 `erosion`, `deposition`, `flow` and `wetness`, each in `[0, 1]`.
 
-## 2. `.terrane` file format, versions 1 and 2
+## 2. `.terrane` file format, versions 1, 2 and 3
 
 All integers are little-endian. Layout:
 
 | Offset | Size | Content |
 | --- | --- | --- |
 | 0 | 8 | Magic `TERRANE\0` |
-| 8 | 4 | `u32` format version (`1` or `2`) |
+| 8 | 4 | `u32` format version (`1`, `2` or `3`) |
 | 12 | 4 | `u32` header length in bytes |
 | 16 | N | UTF-8 JSON header |
 | 16+N | P | `f32` payload, channels in header order |
@@ -43,13 +43,15 @@ All integers are little-endian. Layout:
 
 Version 1 is the 0.1.0 format. Version 2 (0.2.0) has the same preamble, payload
 and checksum, and adds one optional header field, `graph`, holding the node
-graph as a JSON object (section 2.1). Readers accept both versions; writers
-always write version 2. A version 1 file opens unchanged and is rewritten as
-version 2 on the next save (with no graph unless one was added in the editor).
-Version 3 and newer are rejected with a clear "newer" error; version 0 and
-older are rejected as "older".
+graph as a JSON object (section 2.1). Version 3 (0.3.0) keeps the same layout
+and adds optional `masks` and `splat` metadata plus float32 payload channels
+named `mask:<name>` and `splat:<material>` (section 2.3). Readers accept
+versions 1, 2 and 3; writers always write version 3. A version 1 or 2 file
+opens unchanged (with no masks or splat) and is rewritten as version 3 on the
+next save. Version 4 and newer are rejected with a clear "newer" error; version
+0 and older are rejected as "older".
 
-Header JSON for version 2 with a graph:
+Header JSON for version 3 with a graph, masks and a splat map:
 
 ```json
 {
@@ -69,15 +71,31 @@ Header JSON for version 2 with a graph:
     "version": 1,
     "nodes": [],
     "connections": []
-  }
+  },
+  "masks": ["ridge", "valley"],
+  "splat": {"materials": ["grass", "rock"]}
 }
 ```
 
-- `channels` is `["height"]` or all five channels in that exact order.
+Example channel list for that header: `["height", "erosion", "deposition",
+"flow", "wetness", "mask:ridge", "mask:valley", "splat:grass",
+"splat:rock"]`.
+
+- `channels` starts with `height`, then either no erosion maps or all four in
+  the order `erosion`, `deposition`, `flow`, `wetness`, then zero or more
+  `mask:<name>` channels in `masks` order, then zero or more
+  `splat:<material>` channels in `splat.materials` order.
 - `height` is the normalized heightfield; `erosion`, `deposition`, `flow` and
   `wetness` come from the last hydraulic erosion run.
-- `graph` is optional in version 2. Version 1 files never contain it; a version
-  2 file without it is valid.
+- `graph` is optional in version 2 and 3. Version 1 files never contain it.
+- `masks` is optional in version 3. Each listed mask name has one float32
+  channel `mask:<name>` with `width * height` values in `0..=1`; names must be
+  non-empty, unique and must not contain `:`.
+- `splat` is optional in version 3. `splat.materials` is a non-empty list of
+  unique names; each has one float32 channel `splat:<material>` with
+  `width * height` weights normalized so each cell sums to 1.
+- Version 1 and 2 files never contain mask or splat channels; such channels
+  in an older version are rejected.
 - Files are written buffers-first in one pass (`format::save`,
   `save_with_graph`, `save_project`), and loaded with one read and one checksum
   pass (`format::load`, `load_project`, `parse_project`). Loading or saving a
@@ -87,12 +105,14 @@ Header JSON for version 2 with a graph:
 Error cases (all return `TerraneError::Format` with a plain message):
 
 - file shorter than 16 bytes or wrong magic;
-- unknown version (for example `3` from a newer build, or `0`);
+- unknown version (for example `4` from a newer build, or `0`);
 - header length that does not fit the file, invalid UTF-8 or invalid JSON;
 - missing or unknown channel names, duplicate channels, non-square zero size;
 - payload length different from `width * height * channels * 4`;
 - non-finite height or map values, metadata that fails validation;
 - invalid embedded graph;
+- duplicate or malformed mask/splat names, missing or extra mask/splat
+  channels, or splat channels without `splat` metadata;
 - CRC32 mismatch.
 
 ### 2.1 Node graph schema
@@ -131,17 +151,20 @@ Node kinds and ports:
 
 | `type` | Parameters | Inputs | Outputs |
 | --- | --- | --- | --- |
-| `generator` | `generator`: any generator object from section 3 (with its seed) | none | `height` (heightfield) |
+| `generator` | `generator`: any generator object from section 3 (with its seed) | `mask` (mask_field, optional) | `height` (heightfield) |
 | `scalar` | `value` (finite number) | none | `value` (scalar) |
 | `mask` | `value` (number in `0..=1`) | none | `value` (mask) |
-| `operation` | `op`: any operation object from section 3 (`add`, `multiply`, `blend`, `min`, `max`, `clamp`, `curve`, `levels`, `invert`, `autolevel`) | `height` (heightfield) plus, by op: `add`/`multiply` add `layer` (heightfield) and `scale` (scalar); `blend` adds `layer` (heightfield) and `amount` (mask); `min`/`max` add `layer` (heightfield); `clamp` adds `min` (mask) and `max` (mask) | `height` (heightfield) |
-| `erosion` | `params`: `ErosionParams` from section 4 (optional, defaults apply when omitted) | `height` (heightfield) | `height` (heightfield) plus the four erosion maps |
-| `thermal` | `params`: `ThermalParams` from section 5 (optional), `strata`: optional layer count `1..=512` | `height` (heightfield) | `height` (heightfield) |
+| `operation` | `op`: any operation object from section 3 (`add`, `multiply`, `blend`, `min`, `max`, `clamp`, `curve`, `levels`, `invert`, `autolevel`) | `height` (heightfield), `mask` (mask_field, optional) plus, by op: `add`/`multiply` add `layer` (heightfield) and `scale` (scalar); `blend` adds `layer` (heightfield) and `amount` (mask); `min`/`max` add `layer` (heightfield); `clamp` adds `min` (mask) and `max` (mask) | `height` (heightfield) |
+| `erosion` | `params`: `ErosionParams` from section 4 (optional, defaults apply when omitted) | `height` (heightfield), `mask` (mask_field, optional) | `height` (heightfield) plus the four erosion maps |
+| `thermal` | `params`: `ThermalParams` from section 5 (optional), `strata`: optional layer count `1..=512` | `height` (heightfield), `mask` (mask_field, optional) | `height` (heightfield) |
+| `mask_generator` | `generator`: a mask generator object from section 2.3 | `height` (heightfield) for slope, height, curvature, flow and wetness; none for noise and painted | `mask` (mask_field) |
+| `mask_operation` | `op`: a mask operation object from section 2.3 | `a` (mask_field); `combine` also needs `b` (mask_field) | `mask` (mask_field) |
 | `output` | none | `height` (heightfield) | none |
 
-Port types are `heightfield`, `scalar` and `mask`. `scalar` and `mask` are
-numeric inputs; a mask is restricted to `0..=1` and is accepted where the
-operation parameter has the same range.
+Port types are `heightfield`, `scalar`, `mask` and `mask_field`. `scalar` and
+`mask` are single numeric inputs; `mask` is restricted to `0..=1`. `mask_field`
+is a full grid mask in `0..=1` and is accepted by the `mask` inputs above.
+Graph schema version stays `1` because all 0.2.0 graphs remain valid.
 
 Evaluation (`NodeGraph::run`):
 
@@ -156,10 +179,16 @@ Evaluation (`NodeGraph::run`):
    layer operand. This is the same `apply_op` function the CLI pipeline uses,
    so a graph with no port overrides gives the same bits as the equivalent
    `gen --ops` pipeline.
-4. `erosion` runs `erode_hydraulic` with its parameters and stores the maps in
-   its output; the maps of the output node's producer become the project maps.
-   `thermal` runs `erode_thermal`; with `strata: N` it builds hardness with
+4. `erosion` runs `erode_hydraulic_masked` with its parameters and optional
+   `mask` input and stores the maps in its output; the maps of the output
+   node's producer become the project maps. `thermal` runs
+   `erode_thermal_masked`; with `strata: N` it builds hardness with
    `strata_hardness(seed + 41, N)`, matching `terrane thermal --strata N`.
+   `mask_generator` evaluates its generator (section 2.3); `mask_operation`
+   applies its mask op to `a` (and `b` for `combine`). A generator node with a
+   `mask` input blends its result as `0.5 + (h - 0.5) * m`; an operation node
+   with a `mask` input blends `before + (after - before) * m`. Painted mask
+   generators read the project masks passed to `NodeGraph::run_with_masks`.
 5. The output node's input heightfield and maps become the result.
 
 Only nodes that feed the output are evaluated, and evaluation uses the same
@@ -192,6 +221,58 @@ Results clamp to `[0, 1]`. The tool returns a `BrushReport` with `tool`,
 are deterministic, leave erosion maps untouched, and never modify the node
 graph. In the editor, one mouse drag is one undoable edit; each CLI or MCP call
 is one dab.
+
+## 2.3 Mask layers and splat maps
+
+A `MaskLayer` is `{name, data}` where `data` is a row-major `Vec<f32>` with
+`width * height` values in `0..=1`. Mask names are non-empty, unique and made
+of characters other than `:`. Masks are editable project data stored in
+`Project::masks` and in the editor; they are not recomputed on load.
+
+Mask generator objects are tagged by `type`:
+
+| `type` | Fields | Output |
+| --- | --- | --- |
+| `slope` | `min_deg` (default 0), `max_deg` (default 60); `0 <= min_deg < max_deg <= 90` | Surface angle in degrees mapped linearly to `0..=1` between the two angles, using metric world and height scales |
+| `height` | `low` (default 0), `high` (default 1); `low < high` | `(h - low) / (high - low)` clamped to `0..=1` |
+| `curvature` | `strength` (default 8, 0..=1000) | `clamp(0.5 + (h - mean_of_8_neighbours) * strength, 0, 1)` |
+| `flow` | none | Stored flow map normalized with a log ramp when present; otherwise deterministic D8 flow accumulation (one unit per cell, steepest lower neighbour, high-to-low order), normalized on `ln(1 + 9t) / ln(10)` at the 99.5th percentile |
+| `wetness` | `radius` (default 3, 0..=64) | Stored wetness map when present; otherwise the D8 flow mask blurred by the separable box blur |
+| `noise` | `seed` (default 1), `frequency` (default 4), `octaves` (1..=24, default 5), `lacunarity` (> 1, default 2), `gain` (0..=1, default 0.5), `offset` (default 0) | fBm noise mapped to `0.5 + 0.5 * n + offset`, clamped to `0..=1` |
+| `painted` | `name` of a stored mask layer | Copy of that layer; missing layer is an error |
+
+Mask operation objects are tagged by `op`:
+
+| `op` | Fields | Effect |
+| --- | --- | --- |
+| `combine` | `mode`: `add`, `multiply`, `min`, `max`, `subtract`, `screen`; `amount` (default 1, 0..=1); inputs `a` and `b` | `z` from the mode on `a` and `b`, clamped to `0..=1`; result `a + (z - a) * amount` |
+| `invert` | none | `1 - a` |
+| `blur` | `radius` (0..=64, 0 does nothing) | Separable box blur over a square window |
+| `erode` | `radius` (0..=64) | Separable minimum filter (shrinks bright areas) |
+| `dilate` | `radius` (0..=64) | Separable maximum filter (grows bright areas) |
+| `levels` | `in_low < in_high`, `gamma > 0`, `out_low`, `out_high` | Remap input range, apply gamma, map to output range and clamp |
+
+Painting a mask applies one soft dab in normalized coordinates: the same
+`smoothstep(1 - d / radius) * strength` falloff as terrain brushes, moving each
+covered cell toward `value` (default 1.0). The report has `affected_cells`,
+`changed_cells`, `max_delta` and `mean_delta`.
+
+A `SplatMap` is `{materials: [names...], weights: [[f32; cells]...]}`. Material
+names are non-empty, unique and made of characters other than `:`. Every cell
+is normalized so weights sum to 1 (empty cells go to material 0).
+`assign_from_mask` adds `mask * weight` to one material plane (or replaces the
+material when `replace` is set) and normalizes; painting a splat dab moves one
+plane toward 1, scales the other planes by `1 - new_weight` and normalizes.
+PNG export writes one 8-bit grayscale PNG per material with value
+`round(weight * 255)`, plus `<prefix>-preview.png`, an 8-bit RGB weighted sum of
+the fixed material palette.
+
+Mask inputs in the graph and CLI have these meanings: generator mask
+`0.5 + (h - 0.5) * m`; operation mask `before + (after - before) * m`;
+hydraulic erosion multiplies erosion and deposition per cell by `m` while flow
+still records everywhere; thermal erosion multiplies the relaxation delta per
+cell by `m`. Mask value 0 leaves heights unchanged and mask value 1 matches the
+unmasked result.
 
 ## 3. Generators
 
@@ -403,18 +484,22 @@ lavapipe (`llvmpipe (LLVM 20.1.2, 256 bits)`, Vulkan) with no display.
 
 ## 8. CLI, MCP and batches
 
-The CLI (`terrane`) has 14 top-level commands: `new`, `gen`, `erode`, `thermal`,
+The CLI (`terrane`) has 16 top-level commands: `new`, `gen`, `erode`, `thermal`,
 `info`, `maps`, `export`, `render`, `set-meta`, `graph` (with subcommands
-`validate` and `run`), `brush`, `batch`, `mcp` and `presets`. See
-[CLI.md](CLI.md).
+`validate` and `run`), `brush`, `mask` (with `generate`, `op`, `paint`,
+`export`, `list`), `splat` (with `assign`, `paint`, `export`, `list`), `batch`,
+`mcp` and `presets`. See [CLI.md](CLI.md).
 
 `terrane graph validate (--file graph.json | --in project.terrane)` prints a
 validation report; it exits 1 and lists every error when the graph is invalid.
 `terrane graph run` evaluates a graph from a JSON file or from a project's
 embedded graph and saves a `.terrane` v2 project with the graph embedded.
 `terrane brush` applies one dab to a project and saves it, keeping any embedded
-graph. `info --json` reports `format_version` and a `graph` summary (`nodes`,
-`connections`, `output`, `evaluated_nodes`, `node_types`) when present.
+graph, masks and splat data. `terrane mask` and `terrane splat` edit project
+masks and splat weights; `gen --mask-png PATH`, `erode --mask NAME_OR_PNG` and
+`thermal --mask NAME_OR_PNG` apply mask inputs. `info --json` reports
+`format_version` (3), `masks` and `splat` summaries and a `graph` summary
+(`nodes`, `connections`, `output`, `evaluated_nodes`, `node_types`) when present.
 
 `batch --file plan.json` runs `{"jobs": [{"cmd": "...", ...}]}` one job at a time
 in a single process. Argument names are the long flags with dashes replaced by
@@ -422,11 +507,13 @@ underscores (`--max-vertices` becomes `max_vertices`, `--out-dir` becomes
 `out_dir`). `batch` and `mcp` cannot be nested.
 
 The MCP server (`terrane mcp` or `terrane-mcp`) speaks newline-delimited
-JSON-RPC 2.0 over stdio with protocol version `2024-11-05`. It has 12 tools:
+JSON-RPC 2.0 over stdio with protocol version `2024-11-05`. It has 18 tools:
 `terrane_list_presets`, `terrane_generate`, `terrane_erode`, `terrane_thermal`,
 `terrane_info`, `terrane_set_meta`, `terrane_maps`, `terrane_export`,
-`terrane_render`, `terrane_graph_validate`, `terrane_graph_run` and
-`terrane_brush`. See [MCP.md](MCP.md).
+`terrane_render`, `terrane_graph_validate`, `terrane_graph_run`, `terrane_brush`,
+`terrane_mask_generate`, `terrane_mask_op`, `terrane_mask_paint`,
+`terrane_splat_assign`, `terrane_splat_paint` and `terrane_splat_export`.
+See [MCP.md](MCP.md).
 
 ## 8.1 Editor application (`terrane-app`)
 
@@ -434,45 +521,57 @@ JSON-RPC 2.0 over stdio with protocol version `2024-11-05`. It has 12 tools:
 the workspace only; it adds no UI logic to the other crates.
 
 - **Layout**: 48 px top bar, left tool/parameter panel (up to 292 px), terrain
-  viewport and right node graph panel (up to 420 px, wider fraction on narrow
-  windows). Minimum window is 960x640; the default is 1440x900. Panels never
-  overlap at the minimum size and the eight-node default graph fits the graph
-  canvas there.
+  viewport with a compact `MASKS / SPLATS` panel, and right node graph panel
+  (up to 420 px, wider fraction on narrow windows). Minimum window is 960x640;
+  the default is 1440x900. Panels never overlap at the minimum size and the
+  default graph fits the graph canvas there.
 - **Viewport**: orbit camera (drag with Orbit, right-drag pan, wheel zoom),
   live shaded preview drawn by `terrane-render::LiveTerrain` with the same
-  terrain shader as `terrane render`, and brush tools raise, lower, smooth and
-  flatten applied at the cursor with an on-screen brush ring. One drag is one
-  undo step.
-- **Node graph**: generator, scalar, mask, operation, erosion, thermal and
-  output nodes drawn with typed port dots and bezier links. Add from the
-  palette, drag to move, click an input/output port to connect (type-checked),
-  right-click a link to disconnect, delete removes a node, and parameter rows
-  cycle or step values and re-evaluate. Undo/redo covers graph edits, node
-  moves, brush strokes and Clear.
-- **Project**: open/save `.terrane` v2 with the graph embedded. Version 1 files
-  open with their heights intact and get a minimal fBm-to-output starter graph
-  (status line says so; press G to evaluate). Save validates the graph first.
-  Clear fills the active heightfield with 0.5 and clears maps (undoable).
+  terrain shader as `terrane render`, and brush tools raise, lower, smooth,
+  flatten, Mask and Splat applied at the cursor with an on-screen brush ring.
+  Tools are keys 1 to 7; V cycles Terrain, Mask and Splat views. Mask view
+  shades the active mask as grayscale albedo; splat view shades weighted
+  material preview colours; water is hidden in both overlay views. One drag is
+  one undo step.
+- **Node graph**: generator, scalar, mask, operation, erosion, thermal,
+  mask_generator, mask_operation and output nodes drawn with typed port dots
+  and bezier links. Add from the palette, drag to move, click an input/output
+  port to connect (type-checked), right-click a link to disconnect, delete
+  removes a node, and parameter rows cycle or step values and re-evaluate.
+  Undo/redo covers graph edits, node moves, brush, mask and splat edits and
+  Clear.
+- **Masks and splats**: the panel shows and cycles the view mode, active mask
+  and active material; it can assign the active material from the active mask,
+  create noise/height masks, invert or blur a mask, and add mask generator or
+  mask operation nodes. Mask and splat edits are stored in the project and
+  included in undo snapshots.
+- **Project**: open/save `.terrane` v3 with graph, masks and splat embedded.
+  Version 1 and 2 files open with their heights intact and no masks/splat; v1
+  gets a minimal starter graph. Save validates the project first. Clear fills
+  the active heightfield with 0.5 and clears maps (undoable).
 - **Realtime preview**: interactive frames (orbit or brush drag) render the
   terrain shader at a reduced preview resolution; when input stops, the preview
   steps up to a mid resolution and then to full resolution over a few frames.
   `--bench-preview` measures the same offscreen path.
 - **Headless modes**: `--snapshot PATH` renders the whole UI offscreen to PNG
   with wgpu (works with llvmpipe, no display); `--bench-preview` measures
-  interactive, mid and full preview frames; `--smoke --frames N` opens the real
-  window, renders frames, applies a brush dab and an undo, checks them, and
-  prints a JSON result before exiting. `--backend auto|vulkan|gl` selects the
-  wgpu backend. `--version` prints `terrane-app 0.2.0`.
-- **Undo/redo**: snapshot-based, capped at 32 steps, shared by graph and brush
-  edits; one `begin_drag`/`end_drag` records at most one step.
+  interactive, mid and full preview frames plus mask and splat painting;
+  `--smoke --frames N` opens the real window, renders frames, applies a brush
+  dab and an undo, checks them, and prints a JSON result before exiting.
+  `--view terrain|mask|splat`, `--mask-name NAME`, `--material NAME` and
+  `--tool mask|splat` choose the snapshot state. `--backend auto|vulkan|gl`
+  selects the wgpu backend. `--version` prints `terrane-app 0.3.0`.
+- **Undo/redo**: snapshot-based, capped at 32 steps, shared by graph, brush,
+  mask and splat edits; one `begin_drag`/`end_drag` records at most one step.
 
 ## 9. Determinism and errors
 
 - Every random value derives from an explicit seed via an integer hash; no
   global random state and no thread-local random state is used.
-- Generators, operations, thermal erosion, maps and mesh export are
-  deterministic for any thread count. Hydraulic erosion is deterministic for any
-  thread count at a fixed `wave_size`.
+- Generators, operations, mask generators and operations, splat normalization
+  and export, thermal erosion, maps and mesh export are deterministic for any
+  thread count. Hydraulic erosion is deterministic for any thread count at a
+  fixed `wave_size`; masked erosion uses the same wave order.
 - Determinism is guaranteed for the same binary on the same platform. Math
   functions such as `sin`, `cos`, `pow` and `atan2` can differ in the last bit
   between platforms, so cross-platform bit-identity is not claimed. Tests

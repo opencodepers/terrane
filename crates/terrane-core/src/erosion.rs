@@ -431,8 +431,35 @@ fn percentile_high(values: &[f32], pct: f32) -> f32 {
 ///
 /// Fills `erosion`, `deposition`, `flow` and `wetness` maps on `hf`.
 pub fn erode_hydraulic(hf: &mut Heightfield, params: &ErosionParams) -> Result<ErosionReport> {
+    erode_hydraulic_masked(hf, params, None)
+}
+
+/// Run hydraulic erosion with an optional per-cell mask in `0..=1`.
+///
+/// The mask limits where erosion and deposition apply: a value of 0 leaves
+/// the cell unchanged, 1 applies the full droplet change. Flow is recorded
+/// everywhere so flow and wetness maps stay complete.
+pub fn erode_hydraulic_masked(
+    hf: &mut Heightfield,
+    params: &ErosionParams,
+    mask: Option<&[f32]>,
+) -> Result<ErosionReport> {
     params.validate()?;
     hf.validate()?;
+    if let Some(m) = mask {
+        if m.len() != hf.cells() {
+            return Err(TerraneError::Invalid(format!(
+                "erosion mask has {} values, expected {}",
+                m.len(),
+                hf.cells()
+            )));
+        }
+        if let Some((i, v)) = m.iter().enumerate().find(|(_, v)| !v.is_finite()) {
+            return Err(TerraneError::Invalid(format!(
+                "erosion mask value at index {i} is not finite ({v})"
+            )));
+        }
+    }
     let w = hf.width;
     let h = hf.height;
     let cells = hf.cells();
@@ -460,15 +487,18 @@ pub fn erode_hydraulic(hf: &mut Heightfield, params: &ErosionParams) -> Result<E
         for out in &results {
             for d in &out.erode {
                 let i = d.idx as usize;
+                let m = mask.map_or(1.0, |m| m[i].clamp(0.0, 1.0));
                 let cur = hf.data[i];
-                let dec = d.amount.min(cur.max(0.0));
+                let dec = (d.amount * m).min(cur.max(0.0));
                 hf.data[i] = cur - dec;
                 erosion[i] += dec;
             }
             for d in &out.deposit {
                 let i = d.idx as usize;
-                hf.data[i] += d.amount;
-                deposition[i] += d.amount;
+                let m = mask.map_or(1.0, |m| m[i].clamp(0.0, 1.0));
+                let amount = d.amount * m;
+                hf.data[i] += amount;
+                deposition[i] += amount;
             }
             for d in &out.flow {
                 let i = d.idx as usize;
@@ -603,8 +633,35 @@ pub fn erode_thermal(
     params: &ThermalParams,
     hardness: Option<&[f32]>,
 ) -> Result<ThermalReport> {
+    erode_thermal_masked(hf, params, hardness, None)
+}
+
+/// Run thermal erosion with an optional per-cell mask in `0..=1`.
+///
+/// The mask scales the relaxation change per cell: 0 freezes the cell, 1
+/// relaxes it fully.
+pub fn erode_thermal_masked(
+    hf: &mut Heightfield,
+    params: &ThermalParams,
+    hardness: Option<&[f32]>,
+    mask: Option<&[f32]>,
+) -> Result<ThermalReport> {
     params.validate()?;
     hf.validate()?;
+    if let Some(m) = mask {
+        if m.len() != hf.cells() {
+            return Err(TerraneError::Invalid(format!(
+                "thermal mask has {} values, expected {}",
+                m.len(),
+                hf.cells()
+            )));
+        }
+        if let Some((i, v)) = m.iter().enumerate().find(|(_, v)| !v.is_finite()) {
+            return Err(TerraneError::Invalid(format!(
+                "thermal mask value at index {i} is not finite ({v})"
+            )));
+        }
+    }
     let w = hf.width;
     let h = hf.height;
     let cells = hf.cells();
@@ -675,7 +732,8 @@ pub fn erode_thermal(
         });
         moved_cells = 0;
         max_change = 0.0;
-        for (h, &d) in hf.data.iter_mut().zip(delta.iter()) {
+        for (i, (h, &d)) in hf.data.iter_mut().zip(delta.iter()).enumerate() {
+            let d = d * mask.map_or(1.0, |m| m[i].clamp(0.0, 1.0));
             if d != 0.0 {
                 moved_cells += 1;
                 let ad = d.abs();

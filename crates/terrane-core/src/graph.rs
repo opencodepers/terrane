@@ -7,10 +7,13 @@
 //! bit-identical heightfields.
 
 use crate::erosion::{
-    erode_hydraulic, erode_thermal, strata_hardness, ErosionParams, ThermalParams,
+    erode_hydraulic_masked, erode_thermal_masked, strata_hardness, ErosionParams, ThermalParams,
 };
 use crate::generator::{apply_op, Generator, Op, OpInputs};
 use crate::heightfield::{Heightfield, Meta};
+use crate::mask::{
+    apply_mask_op_sized, blend_generated_with_mask, MaskGenerator, MaskLayer, MaskOp,
+};
 use crate::{Result, TerraneError};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
@@ -25,6 +28,8 @@ pub enum PortType {
     Scalar,
     /// A normalized mask-style number in `0..=1`.
     Mask,
+    /// A full mask grid in `0..=1`.
+    MaskField,
 }
 
 impl PortType {
@@ -34,6 +39,7 @@ impl PortType {
             PortType::Heightfield => "heightfield",
             PortType::Scalar => "scalar",
             PortType::Mask => "mask",
+            PortType::MaskField => "mask_field",
         }
     }
 }
@@ -96,6 +102,16 @@ pub enum NodeKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         strata: Option<u32>,
     },
+    /// Mask generator; outputs a mask grid.
+    MaskGenerator {
+        /// Mask generator and its parameters.
+        generator: MaskGenerator,
+    },
+    /// Mask operation; inputs depend on the op variant.
+    MaskOperation {
+        /// Mask operation and its parameters.
+        op: MaskOp,
+    },
     /// Final output of the graph. Exactly one output node is required.
     Output,
 }
@@ -110,6 +126,8 @@ impl NodeKind {
             NodeKind::Operation { .. } => "operation",
             NodeKind::Erosion { .. } => "erosion",
             NodeKind::Thermal { .. } => "thermal",
+            NodeKind::MaskGenerator { .. } => "mask_generator",
+            NodeKind::MaskOperation { .. } => "mask_operation",
             NodeKind::Output => "output",
         }
     }
@@ -117,11 +135,25 @@ impl NodeKind {
     /// Input ports in display order.
     pub fn inputs(&self) -> Vec<Port> {
         match self {
-            NodeKind::Generator { .. } | NodeKind::Scalar { .. } | NodeKind::Mask { .. } => {
-                Vec::new()
+            NodeKind::Generator { .. } => vec![Port::new("mask", PortType::MaskField)],
+            NodeKind::Scalar { .. } | NodeKind::Mask { .. } => Vec::new(),
+            NodeKind::MaskGenerator { generator } => {
+                if generator.needs_height() {
+                    vec![Port::new("height", PortType::Heightfield)]
+                } else {
+                    Vec::new()
+                }
+            }
+            NodeKind::MaskOperation { op } => {
+                let mut ports = vec![Port::new("a", PortType::MaskField)];
+                if op.needs_b() {
+                    ports.push(Port::new("b", PortType::MaskField));
+                }
+                ports
             }
             NodeKind::Operation { op } => {
                 let mut ports = vec![Port::new("height", PortType::Heightfield)];
+                ports.push(Port::new("mask", PortType::MaskField));
                 match op {
                     Op::Add { .. } | Op::Multiply { .. } => {
                         ports.push(Port::new("layer", PortType::Heightfield));
@@ -142,9 +174,11 @@ impl NodeKind {
                 }
                 ports
             }
-            NodeKind::Erosion { .. } | NodeKind::Thermal { .. } | NodeKind::Output => {
-                vec![Port::new("height", PortType::Heightfield)]
-            }
+            NodeKind::Erosion { .. } | NodeKind::Thermal { .. } => vec![
+                Port::new("height", PortType::Heightfield),
+                Port::new("mask", PortType::MaskField),
+            ],
+            NodeKind::Output => vec![Port::new("height", PortType::Heightfield)],
         }
     }
 
@@ -157,6 +191,9 @@ impl NodeKind {
             | NodeKind::Thermal { .. } => vec![Port::new("height", PortType::Heightfield)],
             NodeKind::Scalar { .. } => vec![Port::new("value", PortType::Scalar)],
             NodeKind::Mask { .. } => vec![Port::new("value", PortType::Mask)],
+            NodeKind::MaskGenerator { .. } | NodeKind::MaskOperation { .. } => {
+                vec![Port::new("mask", PortType::MaskField)]
+            }
             NodeKind::Output => Vec::new(),
         }
     }
@@ -194,6 +231,8 @@ impl NodeKind {
                 }
                 Ok(())
             }
+            NodeKind::MaskGenerator { generator } => generator.validate(),
+            NodeKind::MaskOperation { op } => op.validate(),
             NodeKind::Output => Ok(()),
         }
     }
@@ -312,6 +351,7 @@ enum EvalValue {
     Height(Heightfield),
     Scalar(f32),
     Mask(f32),
+    MaskField(MaskLayer),
 }
 
 impl NodeGraph {
@@ -493,6 +533,18 @@ impl NodeGraph {
     /// Evaluate the graph into a heightfield with the given grid size and
     /// metadata. Deterministic for any thread count.
     pub fn run(&self, width: usize, height: usize, meta: Meta) -> Result<GraphOutput> {
+        self.run_with_masks(width, height, meta, &[])
+    }
+
+    /// Evaluate the graph with editable project masks available to painted
+    /// mask generators. Deterministic for any thread count.
+    pub fn run_with_masks(
+        &self,
+        width: usize,
+        height: usize,
+        meta: Meta,
+        masks: &[MaskLayer],
+    ) -> Result<GraphOutput> {
         self.validate()?;
         Heightfield::validate_size(width, height)?;
         meta.validate()?;
@@ -602,9 +654,24 @@ impl NodeGraph {
                     },
                 }
             };
+            let mask_field_input = |port: &str| -> Result<Option<MaskLayer>> {
+                match input(port) {
+                    None => Ok(None),
+                    Some(src) => match values[src].as_ref() {
+                        Some(EvalValue::MaskField(m)) => Ok(Some(m.clone())),
+                        _ => Err(TerraneError::Invalid(format!(
+                            "graph: node '{}' input '{port}' needs a mask field",
+                            node.id
+                        ))),
+                    },
+                }
+            };
             let value = match &node.kind {
                 NodeKind::Generator { generator } => {
-                    let hf = generator.generate(width, height, meta.clone())?;
+                    let mut hf = generator.generate(width, height, meta.clone())?;
+                    if let Some(mask) = mask_field_input("mask")? {
+                        blend_generated_with_mask(&mut hf, &mask.data)?;
+                    }
                     EvalValue::Height(hf)
                 }
                 NodeKind::Scalar { value } => EvalValue::Scalar(*value),
@@ -615,19 +682,26 @@ impl NodeGraph {
                         None => None,
                         Some(_) => Some(height_input("layer")?),
                     };
+                    let mask = mask_field_input("mask")?;
                     let inputs = OpInputs {
                         layer: layer_hf.as_ref().map(|h| h.data.as_slice()),
                         scale: scalar_input("scale")?,
                         amount: mask_input("amount")?,
                         clamp_min: mask_input("min")?,
                         clamp_max: mask_input("max")?,
+                        mask: mask.as_ref().map(|m| m.data.as_slice()),
                     };
                     apply_op(&mut hf, op, &inputs)?;
                     EvalValue::Height(hf)
                 }
                 NodeKind::Erosion { params } => {
                     let mut hf = height_input("height")?;
-                    erode_hydraulic(&mut hf, params)?;
+                    let mask = mask_field_input("mask")?;
+                    erode_hydraulic_masked(
+                        &mut hf,
+                        params,
+                        mask.as_ref().map(|m| m.data.as_slice()),
+                    )?;
                     EvalValue::Height(hf)
                 }
                 NodeKind::Thermal { params, strata } => {
@@ -640,8 +714,44 @@ impl NodeGraph {
                         )?),
                         None => None,
                     };
-                    erode_thermal(&mut hf, params, hardness.as_deref())?;
+                    let mask = mask_field_input("mask")?;
+                    erode_thermal_masked(
+                        &mut hf,
+                        params,
+                        hardness.as_deref(),
+                        mask.as_ref().map(|m| m.data.as_slice()),
+                    )?;
                     EvalValue::Height(hf)
+                }
+                NodeKind::MaskGenerator { generator } => {
+                    let hf = if generator.needs_height() {
+                        Some(height_input("height")?)
+                    } else {
+                        None
+                    };
+                    let layer =
+                        generator.generate(&node.id, hf.as_ref(), width, height, &meta, masks)?;
+                    EvalValue::MaskField(layer)
+                }
+                NodeKind::MaskOperation { op } => {
+                    let a = mask_field_input("a")?.ok_or_else(|| {
+                        TerraneError::Invalid(format!(
+                            "graph: node '{}' input 'a' is not connected",
+                            node.id
+                        ))
+                    })?;
+                    let b = if op.needs_b() {
+                        Some(mask_field_input("b")?.ok_or_else(|| {
+                            TerraneError::Invalid(format!(
+                                "graph: node '{}' input 'b' is not connected",
+                                node.id
+                            ))
+                        })?)
+                    } else {
+                        None
+                    };
+                    let out = apply_mask_op_sized(&a, op, b.as_ref(), width, height)?;
+                    EvalValue::MaskField(out)
                 }
                 NodeKind::Output => {
                     let hf = height_input("height")?;

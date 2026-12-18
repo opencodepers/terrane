@@ -91,6 +91,28 @@ palette, built from the same colours in `crates/terrane-app/src/ui.rs`.
   window minimum is 960x640; panels never overlap at that size and the default
   eight-node graph fits the graph canvas without panning.
 - **Images.** Editor screenshots in `examples/renders` (`editor.png`,
-  `editor-graph.png`, `editor-min.png`) come from the offscreen snapshot mode of
-  the release binary through `scripts/build-showcase.sh`, so they are
-  reproducible on a headless machine with llvmpipe.
+  `editor-graph.png`, `editor-min.png`, `editor-mask.png`, `editor-splat.png`,
+  `splat-terrain.png`) come from the offscreen snapshot mode of the release
+  binary through `scripts/build-showcase.sh`, so they are reproducible on a
+  headless machine with llvmpipe.
+
+## Editor look (v0.3.0)
+
+Masks and splats extend the Meridian look without new accent colours.
+
+- **Mask view** renders the active mask as a neutral grayscale albedo over the
+  terrain, so slope, flow, wetness, curvature and painted masks read as data,
+  not decoration. Water is hidden in mask view.
+- **Splat view** uses the fixed eight-colour material palette (grass, sand,
+  rock, snow, water, earth, moss, clay) shared by the editor overlay and the
+  exported `<prefix>-preview.png`; the colours are weighted by material weight
+  per cell and shaded by the terrain shader. Water is hidden in splat view.
+- **`MASKS / SPLATS` panel** sits in the viewport with Meridian-outlined
+  buttons for view cycle, mask cycle, material cycle, assign material, new
+  noise/height mask, invert/blur mask and add mask generator/operation nodes.
+  It uses the same Ink/Deep/Sea surfaces, Rock Dark hairlines and Meridian
+  focus outline as the rest of the editor; mask ports use Flow and mask fields
+  use the same teal family as heightfield ports.
+- **Mask and splat planes** exported as PNG are grayscale 8-bit data images;
+  only the combined preview uses material colours. Mask previews in
+  `examples/renders` (`mask-*.png`) are grayscale.

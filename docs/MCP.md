@@ -1,8 +1,8 @@
 # MCP server reference
 
 Terrane includes a Model Context Protocol server so AI clients and editors can
-drive terrain generation, erosion, node graphs, brush edits, export and
-rendering without the CLI. There are 12 tools.
+drive terrain generation, erosion, node graphs, brush edits, masks, splats,
+export and rendering without the CLI. There are 18 tools.
 
 Start it with either binary:
 
@@ -16,12 +16,12 @@ Both speak **newline-delimited JSON-RPC 2.0 over stdio**: one JSON object per
 line on stdin, one JSON object per line on stdout. Nothing else is written to
 stdout. The protocol version reported by `initialize` is `2024-11-05`.
 
-- `initialize` returns server info (`terrane-mcp`, version `0.2.0`), protocol
+- `initialize` returns server info (`terrane-mcp`, version `0.3.0`), protocol
   version and capabilities (`tools` only).
 - `notifications/initialized` is accepted silently (no response for a
   notification without an `id`).
 - `ping` returns an empty result object.
-- `tools/list` returns twelve tools, each with a JSON input schema and
+- `tools/list` returns eighteen tools, each with a JSON input schema and
   `additionalProperties: false`.
 - `tools/call` takes `{"name": "...", "arguments": {...}}` and returns
   `content`: a `text` block with pretty JSON, plus for `terrane_render` an
@@ -167,7 +167,7 @@ tool error. No source gives a tool error asking for `graph`, `graph_path` or
 
 ### terrane_graph_run
 
-Evaluate a node graph and save a `.terrane` v2 project with the graph embedded.
+Evaluate a node graph and save a `.terrane` v3 project with the graph embedded.
 Takes `graph`, `graph_path` or `input` as above, plus:
 
 | Argument | Type | Meaning |
@@ -198,6 +198,92 @@ The result includes `stroke`, `brush` (`tool`, `affected_cells`,
 `changed_cells`, `max_delta`, `mean_delta`), `graph_embedded`, `size_bytes`
 and `elapsed_ms`.
 
+### terrane_mask_generate
+
+Generate a mask layer from the project terrain, noise or a stored painted mask
+and save it in the project (`format_version` 3).
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `in`, `out` | string | Input project; `out` defaults to `in` |
+| `name` | string, required | Mask layer to create or replace |
+| `type` | string, required | `slope`, `height`, `curvature`, `flow`, `wetness`, `noise`, `painted` |
+| `min_deg`, `max_deg`, `low`, `high`, `strength`, `radius` | number/integer | Generator parameters |
+| `seed`, `frequency`, `octaves`, `lacunarity`, `gain`, `offset` | number/integer | Noise parameters |
+| `painted` | string | Source mask name for `painted` |
+
+The result has `output`, `width`, `height`, `name`, `type`, `mask` stats
+(`name`, `min`, `max`, `mean`), `mask_count` and `masks`.
+
+### terrane_mask_op
+
+Apply a mask operation and store the result as `name`.
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `in`, `out` | string | Input project; `out` defaults to `in` |
+| `name` | string, required | Result mask layer |
+| `op` | string, required | `combine`, `invert`, `blur`, `erode`, `dilate`, `levels` |
+| `a`, `b` | string | Input masks; `b` required for `combine` |
+| `mode`, `amount`, `radius`, `in_low`, `in_high`, `gamma`, `out_low`, `out_high` | string/number/integer | Operation parameters |
+
+The result includes `output`, `width`, `height`, `name`, `op`, `inputs`,
+`mask` stats, `mask_count` and `masks`.
+
+### terrane_mask_paint
+
+Paint one soft dab into a stored mask (created as zeros when missing).
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `in`, `out` | string | Input project; `out` defaults to `in` |
+| `name` | string, required | Mask layer |
+| `x`, `y`, `radius`, `strength`, `value` | number | Dab controls; defaults 0.5/0.5/0.15/0.2/1.0 |
+
+The result includes `paint` (`affected_cells`, `changed_cells`, `max_delta`,
+`mean_delta`), `mask` stats and `masks`.
+
+### terrane_splat_assign
+
+Assign a material weight from a mask or a constant and normalize weights per
+cell.
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `in`, `out` | string | Input project; `out` defaults to `in` |
+| `material` | string, required | Material (added when missing) |
+| `mask` | string | Stored mask name; omit for a constant fill |
+| `weight` | number | Weight multiplier (default 1.0) |
+| `replace` | boolean | Replace instead of add (default false) |
+
+The result includes `splat` with `materials`, `planes` and per-material stats
+(`name`, `min`, `max`, `mean`).
+
+### terrane_splat_paint
+
+Paint one soft dab into a material weight plane and normalize.
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `in`, `out` | string | Input project; `out` defaults to `in` |
+| `material` | string, required | Material name |
+| `x`, `y`, `radius`, `strength` | number | Dab controls with the same defaults as mask paint |
+
+The result includes `paint` and updated `splat` stats.
+
+### terrane_splat_export
+
+Export every material weight plane and the combined preview as 8-bit PNGs.
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `in` | string, required | Input project |
+| `out_dir` | string, required | Output directory |
+| `prefix` | string | File prefix (default `splat`) |
+
+The result lists `files` (`<prefix>-<material>.png` for each plane and
+`<prefix>-preview.png`), `materials`, `planes` and `preview`.
+
 ## Example session
 
 ```bash
@@ -221,7 +307,8 @@ before doing work. Examples of error text returned with `isError: true`:
 - `file format error: CRC32 checksum mismatch ...`
 - `map 'flow' is not available: run hydraulic erosion first ...`
 
-The protocol test suite (`crates/terrane-mcp/tests/protocol.rs`, 30 tests)
-covers initialization, ping, tool listing and schemas for all 12 tools, every
-tool's happy path, graph validation and execution, brush edits, bad arguments,
-unknown tools and methods, parse errors and notifications.
+The protocol test suite (`crates/terrane-mcp/tests/protocol.rs`, 33 tests)
+covers initialization, ping, tool listing and schemas for all 18 tools, every
+tool's happy path, graph validation and execution, brush edits, mask and splat
+tools, v2 to v3 project upgrades, bad arguments, unknown tools and methods,
+parse errors and notifications.

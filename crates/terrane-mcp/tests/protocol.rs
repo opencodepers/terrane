@@ -59,7 +59,7 @@ fn ping_returns_empty_object() {
 fn tools_list_contains_all_tools_with_schemas() {
     let resp = handle_request(&rpc("tools/list", json!({}))).unwrap();
     let tools = resp["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 12);
+    assert_eq!(tools.len(), 18);
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     for expected in [
         "terrane_list_presets",
@@ -74,6 +74,12 @@ fn tools_list_contains_all_tools_with_schemas() {
         "terrane_graph_validate",
         "terrane_graph_run",
         "terrane_brush",
+        "terrane_mask_generate",
+        "terrane_mask_op",
+        "terrane_mask_paint",
+        "terrane_splat_assign",
+        "terrane_splat_paint",
+        "terrane_splat_export",
     ] {
         assert!(names.contains(&expected), "missing tool {expected}");
     }
@@ -472,7 +478,7 @@ fn binary_session_over_stdio() {
     assert_eq!(lines.len(), 4, "notification must not get a response");
     assert_eq!(lines[0]["id"], 1);
     assert_eq!(lines[1]["id"], 2);
-    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 12);
+    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 18);
     assert_eq!(lines[2]["result"]["isError"], false);
     assert_eq!(lines[3]["result"]["isError"], false);
     assert!(out_file.exists());
@@ -560,7 +566,7 @@ fn graph_run_tool_saves_project_and_validate_reads_it() {
     assert_eq!(v["graph"]["order"], json!(["gen", "out"]));
 
     let info = tool_json("terrane_info", json!({"input": out}));
-    assert_eq!(info["format_version"], 2);
+    assert_eq!(info["format_version"], 3);
     assert_eq!(info["graph"]["nodes"], 2);
     assert_eq!(info["graph"]["output"], "out");
 
@@ -607,7 +613,7 @@ fn brush_tool_modifies_heightfield_and_keeps_embedded_graph() {
     assert!(v["brush"]["max_delta"].as_f64().unwrap() > 0.2);
     assert_eq!(v["graph_embedded"], true);
     let after = tool_json("terrane_info", json!({"input": brushed}));
-    assert_eq!(after["format_version"], 2);
+    assert_eq!(after["format_version"], 3);
     assert_eq!(after["graph"]["nodes"], 2);
     assert!(after["max"].as_f64().unwrap() > before["max"].as_f64().unwrap());
 
@@ -637,4 +643,317 @@ fn brush_tool_modifies_heightfield_and_keeps_embedded_graph() {
         .as_str()
         .unwrap()
         .contains("unknown brush tool"));
+}
+
+fn crc32_ieee(bytes: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in bytes {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
+fn write_v2_project(path: &Path, size: usize) {
+    let cells = size * size;
+    let data: Vec<f32> = (0..cells)
+        .map(|i| 0.5 + 0.25 * ((i % size) as f32 / size as f32))
+        .collect();
+    let header = json!({
+        "format": "terrane",
+        "width": size,
+        "height": size,
+        "channels": ["height"],
+        "meta": {
+            "name": "v2 project",
+            "world_size_m": 1024.0,
+            "height_scale_m": 300.0,
+            "sea_level_m": 0.0,
+            "seed": 4
+        }
+    });
+    let header_bytes = serde_json::to_vec(&header).unwrap();
+    let mut buf = Vec::new();
+    buf.extend_from_slice(b"TERRANE\0");
+    buf.extend_from_slice(&2u32.to_le_bytes());
+    buf.extend_from_slice(&(header_bytes.len() as u32).to_le_bytes());
+    buf.extend_from_slice(&header_bytes);
+    for v in &data {
+        buf.extend_from_slice(&v.to_le_bytes());
+    }
+    let crc = crc32_ieee(&buf);
+    buf.extend_from_slice(&crc.to_le_bytes());
+    std::fs::write(path, buf).unwrap();
+}
+
+#[test]
+fn mask_tools_generate_operations_and_paint() {
+    let dir = tempdir().unwrap();
+    let project = dir.path().join("masks.terrane");
+    tool_json("terrane_generate", json!({"out": project, "size": 48}));
+
+    let v = tool_json(
+        "terrane_mask_generate",
+        json!({"in": project, "name": "slope", "type": "slope", "min_deg": 0.0, "max_deg": 60.0}),
+    );
+    assert_eq!(v["name"], "slope");
+    assert_eq!(v["type"], "slope");
+    assert_eq!(v["mask_count"], 1);
+    assert_eq!(v["mask"]["cells"], 48 * 48);
+    assert!(v["mask"]["max"].as_f64().unwrap() <= 1.0);
+    assert!(v["mask"]["min"].as_f64().unwrap() >= 0.0);
+
+    let v = tool_json(
+        "terrane_mask_generate",
+        json!({"in": project, "name": "noise", "type": "noise", "seed": 3, "frequency": 2.0, "octaves": 3}),
+    );
+    assert_eq!(v["mask_count"], 2);
+    assert!(v["mask"]["max"].as_f64().unwrap() > 0.5);
+
+    let v = tool_json(
+        "terrane_mask_paint",
+        json!({"in": project, "name": "painted", "x": 0.5, "y": 0.5, "radius": 0.25, "strength": 1.0, "value": 1.0}),
+    );
+    assert!(v["paint"]["changed_cells"].as_u64().unwrap() > 10);
+    assert_eq!(v["mask_count"], 3);
+    assert!(v["mask"]["max"].as_f64().unwrap() > 0.9);
+
+    let v = tool_json(
+        "terrane_mask_generate",
+        json!({"in": project, "name": "copy", "type": "painted", "painted": "painted"}),
+    );
+    assert_eq!(v["type"], "painted");
+    assert!(v["mask"]["max"].as_f64().unwrap() > 0.9);
+
+    let v = tool_json(
+        "terrane_mask_op",
+        json!({"in": project, "name": "inv", "op": "invert", "a": "slope"}),
+    );
+    assert_eq!(v["op"], "invert");
+    assert_eq!(v["mask_count"], 5);
+
+    let v = tool_json(
+        "terrane_mask_op",
+        json!({"in": project, "name": "both", "op": "combine", "a": "noise", "b": "inv", "mode": "multiply", "amount": 1.0}),
+    );
+    assert_eq!(v["op"], "combine");
+    assert_eq!(v["mask_count"], 6);
+
+    for (name, op, extra) in [
+        ("blurred", "blur", json!({"radius": 2})),
+        ("eroded", "erode", json!({"radius": 1})),
+        ("dilated", "dilate", json!({"radius": 1})),
+        (
+            "lev",
+            "levels",
+            json!({"in_low": 0.1, "in_high": 0.9, "gamma": 1.5, "out_low": 0.05, "out_high": 0.95}),
+        ),
+    ] {
+        let mut args = json!({"in": project, "name": name, "op": op, "a": "noise"});
+        for (k, v) in extra.as_object().unwrap() {
+            args[k] = v.clone();
+        }
+        let v = tool_json("terrane_mask_op", args);
+        assert_eq!(v["op"], op);
+        assert!(v["mask"]["max"].as_f64().unwrap() <= 1.0);
+    }
+
+    let info = tool_json("terrane_info", json!({"input": project}));
+    assert_eq!(info["format_version"], 3);
+    let masks = info["masks"].as_array().unwrap();
+    assert_eq!(masks.len(), 10);
+    assert!(masks.iter().any(|m| m == "painted"));
+    assert!(masks.iter().any(|m| m == "both"));
+
+    let saved = terrane_core::format::load_project(&project).unwrap();
+    assert_eq!(saved.masks.len(), 10);
+    assert_eq!(saved.heightfield.width, 48);
+    let painted = saved.masks.iter().find(|m| m.name == "painted").unwrap();
+    assert!(painted.data.iter().all(|v| (0.0..=1.0).contains(v)));
+
+    // Error cases.
+    for (tool, args, needle) in [
+        (
+            "terrane_mask_generate",
+            json!({"in": project, "name": "x", "type": "bogus"}),
+            "unknown mask type",
+        ),
+        (
+            "terrane_mask_generate",
+            json!({"in": project, "name": "x", "type": "painted"}),
+            "needs a 'painted' argument",
+        ),
+        (
+            "terrane_mask_generate",
+            json!({"in": project, "name": "x", "type": "noise", "octaves": 99}),
+            "between 1 and 24",
+        ),
+        (
+            "terrane_mask_op",
+            json!({"in": project, "name": "x", "op": "invert", "a": "missing"}),
+            "does not exist",
+        ),
+        (
+            "terrane_mask_op",
+            json!({"in": project, "name": "x", "op": "combine", "a": "noise"}),
+            "missing required argument 'b'",
+        ),
+        (
+            "terrane_mask_op",
+            json!({"in": project, "name": "x", "op": "blur", "a": "noise", "radius": 99}),
+            "at most 64",
+        ),
+    ] {
+        let result = tool_call(tool, args);
+        assert_eq!(result["isError"], true, "expected error: {result}");
+        let text = result["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains(needle), "expected '{needle}' in '{text}'");
+    }
+}
+
+#[test]
+fn splat_tools_assign_paint_and_export() {
+    let dir = tempdir().unwrap();
+    let project = dir.path().join("splat.terrane");
+    tool_json("terrane_generate", json!({"out": project, "size": 40}));
+    tool_json(
+        "terrane_mask_generate",
+        json!({"in": project, "name": "slope", "type": "slope", "min_deg": 0.0, "max_deg": 5.0}),
+    );
+    tool_json(
+        "terrane_mask_generate",
+        json!({"in": project, "name": "low", "type": "height", "low": 0.0, "high": 0.7}),
+    );
+
+    let v = tool_json(
+        "terrane_splat_assign",
+        json!({"in": project, "material": "grass", "mask": "low", "weight": 1.0, "replace": true}),
+    );
+    assert_eq!(v["splat"]["materials"], json!(["grass"]));
+    assert_eq!(v["splat"]["stats"][0]["dominant_cells"], 40 * 40);
+
+    let v = tool_json(
+        "terrane_splat_assign",
+        json!({"in": project, "material": "rock", "mask": "slope", "weight": 1.0}),
+    );
+    assert_eq!(v["splat"]["materials"], json!(["grass", "rock"]));
+    let rock_dom = v["splat"]["stats"][1]["dominant_cells"].as_u64().unwrap();
+    assert!(rock_dom > 0, "rock should win on steep cells: {v}");
+
+    let v = tool_json(
+        "terrane_splat_paint",
+        json!({"in": project, "material": "snow", "x": 0.5, "y": 0.5, "radius": 0.25, "strength": 1.0}),
+    );
+    assert!(v["paint"]["changed_cells"].as_u64().unwrap() > 0);
+    assert_eq!(v["splat"]["materials"], json!(["grass", "rock", "snow"]));
+    let snow_max = v["splat"]["stats"][2]["max"].as_f64().unwrap();
+    assert!(snow_max > 0.4, "snow dab should raise center weight: {v}");
+    let snow_mean = v["splat"]["stats"][2]["mean"].as_f64().unwrap();
+    assert!(snow_mean > 0.0, "snow mean should be positive: {v}");
+
+    let saved = terrane_core::format::load_project(&project).unwrap();
+    let splat = saved.splat.as_ref().unwrap();
+    assert_eq!(splat.materials, vec!["grass", "rock", "snow"]);
+    assert_eq!(splat.weights.len(), 3);
+    for i in 0..40 * 40 {
+        let sum: f32 = splat.weights.iter().map(|p| p[i]).sum();
+        assert!((sum - 1.0).abs() < 1e-4, "cell {i} sums to {sum}");
+    }
+
+    let out_dir = dir.path().join("png");
+    let v = tool_json(
+        "terrane_splat_export",
+        json!({"in": project, "out_dir": out_dir, "prefix": "demo"}),
+    );
+    assert_eq!(v["materials"], json!(["grass", "rock", "snow"]));
+    let files = v["files"].as_array().unwrap();
+    assert_eq!(files.len(), 4);
+    for f in files {
+        let p = Path::new(f.as_str().unwrap());
+        assert!(p.exists(), "missing export {}", p.display());
+        let bytes = std::fs::read(p).unwrap();
+        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+    }
+    assert!(files[0].as_str().unwrap().ends_with("demo-grass.png"));
+    assert!(files[3].as_str().unwrap().ends_with("demo-preview.png"));
+
+    // Replace mode overwrites a material plane.
+    let v = tool_json(
+        "terrane_splat_assign",
+        json!({"in": project, "material": "sand", "weight": 1.0, "replace": true}),
+    );
+    assert_eq!(
+        v["splat"]["materials"],
+        json!(["grass", "rock", "snow", "sand"])
+    );
+
+    // Error cases.
+    for (tool, args, needle) in [
+        (
+            "terrane_splat_assign",
+            json!({"in": project, "material": "grass", "mask": "nope"}),
+            "does not exist",
+        ),
+        (
+            "terrane_splat_paint",
+            json!({"in": project, "material": "grass", "radius": 0.0}),
+            "radius",
+        ),
+        (
+            "terrane_splat_export",
+            json!({"in": dir.path().join("plain.terrane"), "out_dir": out_dir}),
+            "no splat map",
+        ),
+        (
+            "terrane_mask_generate",
+            json!({"in": project}),
+            "missing required argument 'name'",
+        ),
+    ] {
+        if tool == "terrane_splat_export" {
+            let plain = dir.path().join("plain.terrane");
+            tool_json("terrane_generate", json!({"out": plain, "size": 32}));
+        }
+        let result = tool_call(tool, args);
+        assert_eq!(result["isError"], true, "expected error: {result}");
+        let text = result["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains(needle), "expected '{needle}' in '{text}'");
+    }
+}
+
+#[test]
+fn mask_and_splat_tools_upgrade_v2_projects_and_preserve_heightfield() {
+    let dir = tempdir().unwrap();
+    let v2 = dir.path().join("old-v2.terrane");
+    write_v2_project(&v2, 32);
+    let info_before = tool_json("terrane_info", json!({"input": v2}));
+    assert_eq!(info_before["format_version"], 2);
+
+    let out = dir.path().join("new-v3.terrane");
+    let v = tool_json(
+        "terrane_mask_generate",
+        json!({"in": v2, "out": out, "name": "slope", "type": "slope"}),
+    );
+    assert_eq!(v["width"], 32);
+    let info = tool_json("terrane_info", json!({"input": out}));
+    assert_eq!(info["format_version"], 3);
+    assert_eq!(info["masks"], json!(["slope"]));
+    assert_eq!(info["mean"], info_before["mean"]);
+    assert_eq!(info["min"], info_before["min"]);
+    assert_eq!(info["max"], info_before["max"]);
+
+    let v = tool_json(
+        "terrane_splat_assign",
+        json!({"in": out, "material": "grass", "mask": "slope"}),
+    );
+    assert_eq!(v["splat"]["materials"], json!(["grass"]));
+    let info = tool_json("terrane_info", json!({"input": out}));
+    assert_eq!(info["splat"]["materials"], json!(["grass"]));
+    assert_eq!(info["mean"], info_before["mean"]);
 }

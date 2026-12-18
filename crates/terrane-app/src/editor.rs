@@ -11,6 +11,10 @@ use terrane_core::generator::{
     Operand, RidgedParams, TerracesParams,
 };
 use terrane_core::graph::{Connection, Endpoint, Node, NodeGraph, NodeKind, PortType};
+use terrane_core::mask::{
+    apply_mask_op_sized, paint_mask, MaskCombine, MaskGenerator, MaskLayer, MaskOp,
+    MaskPaintReport, SplatMap,
+};
 use terrane_core::{ErosionParams, Heightfield, Meta, ThermalParams};
 
 /// Active viewport tool.
@@ -26,16 +30,22 @@ pub enum Tool {
     Smooth,
     /// Flatten heights.
     Flatten,
+    /// Paint the active mask layer.
+    PaintMask,
+    /// Paint the active material weight.
+    PaintSplat,
 }
 
 impl Tool {
     /// All tools in toolbar order.
-    pub const ALL: [Tool; 5] = [
+    pub const ALL: [Tool; 7] = [
         Tool::Orbit,
         Tool::Raise,
         Tool::Lower,
         Tool::Smooth,
         Tool::Flatten,
+        Tool::PaintMask,
+        Tool::PaintSplat,
     ];
 
     /// Display label.
@@ -46,6 +56,8 @@ impl Tool {
             Tool::Lower => "Lower",
             Tool::Smooth => "Smooth",
             Tool::Flatten => "Flatten",
+            Tool::PaintMask => "Mask",
+            Tool::PaintSplat => "Splat",
         }
     }
 
@@ -57,13 +69,15 @@ impl Tool {
             Tool::Lower => "3",
             Tool::Smooth => "4",
             Tool::Flatten => "5",
+            Tool::PaintMask => "6",
+            Tool::PaintSplat => "7",
         }
     }
 
-    /// Brush tool used by this tool, or `None` for orbit.
+    /// Brush tool used by this tool, or `None` for orbit, mask and splat.
     pub fn brush_tool(self) -> Option<BrushTool> {
         match self {
-            Tool::Orbit => None,
+            Tool::Orbit | Tool::PaintMask | Tool::PaintSplat => None,
             Tool::Raise => Some(BrushTool::Raise),
             Tool::Lower => Some(BrushTool::Lower),
             Tool::Smooth => Some(BrushTool::Smooth),
@@ -79,7 +93,50 @@ impl Tool {
             "lower" => Some(Tool::Lower),
             "smooth" => Some(Tool::Smooth),
             "flatten" => Some(Tool::Flatten),
+            "mask" | "paint_mask" => Some(Tool::PaintMask),
+            "splat" | "paint_splat" => Some(Tool::PaintSplat),
             _ => None,
+        }
+    }
+}
+
+/// Viewport display mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewMode {
+    /// Normal terrain materials.
+    Terrain,
+    /// Active mask as a grayscale overlay.
+    Mask,
+    /// Splat material weights as a colour overlay.
+    Splat,
+}
+
+impl ViewMode {
+    /// Display label.
+    pub fn label(self) -> &'static str {
+        match self {
+            ViewMode::Terrain => "Terrain",
+            ViewMode::Mask => "Mask",
+            ViewMode::Splat => "Splat",
+        }
+    }
+
+    /// Parse a view mode name.
+    pub fn parse(name: &str) -> Option<ViewMode> {
+        match name.to_ascii_lowercase().as_str() {
+            "terrain" | "colour" | "color" => Some(ViewMode::Terrain),
+            "mask" | "masks" => Some(ViewMode::Mask),
+            "splat" | "splats" => Some(ViewMode::Splat),
+            _ => None,
+        }
+    }
+
+    /// Next mode in the cycle.
+    pub fn next(self) -> ViewMode {
+        match self {
+            ViewMode::Terrain => ViewMode::Mask,
+            ViewMode::Mask => ViewMode::Splat,
+            ViewMode::Splat => ViewMode::Terrain,
         }
     }
 }
@@ -143,6 +200,8 @@ impl Camera {
 struct Snapshot {
     graph: NodeGraph,
     heightfield: Heightfield,
+    masks: Vec<MaskLayer>,
+    splat: Option<SplatMap>,
 }
 
 /// The editor document and interaction state.
@@ -169,9 +228,19 @@ pub struct Editor {
     pub status: String,
     /// True when there are unsaved changes.
     pub dirty: bool,
-    /// Incremented whenever the heightfield data changes, so the renderer knows
-    /// to re-upload textures.
+    /// Incremented whenever the heightfield, masks or splat data change, so
+    /// the renderer knows to re-upload textures and overlays.
     pub heightfield_rev: u64,
+    /// Editable mask layers stored in the project.
+    pub masks: Vec<MaskLayer>,
+    /// Splat map stored in the project.
+    pub splat: Option<SplatMap>,
+    /// Current viewport display mode.
+    pub view_mode: ViewMode,
+    /// Active mask layer name used for painting and mask view.
+    pub active_mask: String,
+    /// Active splat material name used for painting and assignment.
+    pub active_material: String,
     undo_stack: Vec<Snapshot>,
     redo_stack: Vec<Snapshot>,
     pending: Option<Snapshot>,
@@ -207,14 +276,60 @@ impl Editor {
             status: "Ready".to_string(),
             dirty: false,
             heightfield_rev: 0,
+            masks: Vec::new(),
+            splat: None,
+            view_mode: ViewMode::Terrain,
+            active_mask: String::new(),
+            active_material: String::new(),
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             pending: None,
             next_id: 100,
         };
         let _ = editor.evaluate();
+        editor.init_demo_mask_splat();
         editor.dirty = false;
+        editor.status = "Ready".to_string();
         editor
+    }
+
+    fn init_demo_mask_splat(&mut self) {
+        let w = self.heightfield.width;
+        let h = self.heightfield.height;
+        let cells = self.heightfield.cells();
+        let meta = self.heightfield.meta.clone();
+        let Ok(high) = (MaskGenerator::Height {
+            low: 0.18,
+            high: 0.82,
+        })
+        .generate("highlands", Some(&self.heightfield), w, h, &meta, &[]) else {
+            return;
+        };
+        let Ok(slope) = (MaskGenerator::Slope {
+            min_deg: 10.0,
+            max_deg: 55.0,
+        })
+        .generate("slope", Some(&self.heightfield), w, h, &meta, &[]) else {
+            return;
+        };
+        let mut valley = MaskLayer::filled("valley", w, h, 0.1);
+        let _ = paint_mask(&mut valley, w, h, 0.5, 0.64, 0.28, 0.9, Some(1.0));
+        self.masks = vec![high, slope, valley];
+        let mut splat = SplatMap::new(
+            vec![
+                "grass".to_string(),
+                "rock".to_string(),
+                "sand".to_string(),
+                "snow".to_string(),
+            ],
+            cells,
+        );
+        let _ = splat.assign_from_mask("rock", Some(&self.masks[1].data), 1.0, false);
+        let _ = splat.assign_from_mask("sand", Some(&self.masks[2].data), 0.9, false);
+        let _ = splat.assign_from_mask("snow", Some(&self.masks[0].data), 0.95, false);
+        self.active_mask = "highlands".to_string();
+        self.active_material = "grass".to_string();
+        self.splat = Some(splat);
     }
 
     /// Build an editor around an existing project.
@@ -236,6 +351,11 @@ impl Editor {
             status: "Opened project".to_string(),
             dirty: false,
             heightfield_rev: 0,
+            masks: project.masks,
+            splat: project.splat,
+            view_mode: ViewMode::Terrain,
+            active_mask: String::new(),
+            active_material: String::new(),
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             pending: None,
@@ -244,7 +364,30 @@ impl Editor {
         if editor.graph.output_node().is_none() {
             editor.graph = starter_graph(editor.heightfield.meta.seed);
         }
+        editor.sync_selection();
         editor
+    }
+
+    fn sync_selection(&mut self) {
+        if !self.masks.iter().any(|m| m.name == self.active_mask) {
+            self.active_mask = self
+                .masks
+                .first()
+                .map(|m| m.name.clone())
+                .unwrap_or_default();
+        }
+        let mat_ok = self
+            .splat
+            .as_ref()
+            .map(|s| s.materials.iter().any(|m| m == &self.active_material))
+            .unwrap_or(false);
+        if !mat_ok {
+            self.active_material = self
+                .splat
+                .as_ref()
+                .and_then(|s| s.materials.first().cloned())
+                .unwrap_or_default();
+        }
     }
 
     /// Open a `.terrane` file. Version 1 files load and get a starter graph.
@@ -265,11 +408,13 @@ impl Editor {
         Ok(())
     }
 
-    /// Save the project (heightfield plus embedded graph) as `.terrane` v2.
+    /// Save the project (heightfield, graph, masks and splat map) as `.terrane` v3.
     pub fn save(&mut self, path: &Path) -> Result<(), String> {
         let project = Project {
             heightfield: self.heightfield.clone(),
             graph: Some(self.graph.clone()),
+            masks: self.masks.clone(),
+            splat: self.splat.clone(),
         };
         format::save_project(path, &project).map_err(|e| e.to_string())?;
         self.file_path = Some(path.to_path_buf());
@@ -283,10 +428,11 @@ impl Editor {
         let started = Instant::now();
         let out = self
             .graph
-            .run(
+            .run_with_masks(
                 self.heightfield.width,
                 self.heightfield.height,
                 self.heightfield.meta.clone(),
+                &self.masks,
             )
             .map_err(|e| e.to_string())?;
         self.heightfield = out.heightfield;
@@ -314,12 +460,17 @@ impl Editor {
         Snapshot {
             graph: self.graph.clone(),
             heightfield: self.heightfield.clone(),
+            masks: self.masks.clone(),
+            splat: self.splat.clone(),
         }
     }
 
     fn restore(&mut self, snap: Snapshot) {
         self.graph = snap.graph;
         self.heightfield = snap.heightfield;
+        self.masks = snap.masks;
+        self.splat = snap.splat;
+        self.sync_selection();
         self.heightfield_rev += 1;
         if let Some(id) = &self.selected_node {
             if self.graph.node(id).is_none() {
@@ -348,13 +499,21 @@ impl Editor {
     /// Finish a drag edit and push one undo step if anything changed.
     pub fn end_drag(&mut self) {
         if let Some(before) = self.pending.take() {
-            if before.graph != self.graph || before.heightfield != self.heightfield {
+            if before.graph != self.graph
+                || before.heightfield != self.heightfield
+                || before.masks != self.masks
+                || before.splat != self.splat
+            {
+                let masks_changed = before.masks != self.masks;
                 self.undo_stack.push(before);
                 if self.undo_stack.len() > MAX_UNDO {
                     self.undo_stack.remove(0);
                 }
                 self.redo_stack.clear();
                 self.dirty = true;
+                if masks_changed && self.graph_uses_painted_mask() {
+                    let _ = self.evaluate();
+                }
             }
         }
     }
@@ -405,6 +564,8 @@ impl Editor {
             NodeKind::Operation { .. } => "op",
             NodeKind::Erosion { .. } => "ero",
             NodeKind::Thermal { .. } => "thm",
+            NodeKind::MaskGenerator { .. } => "mgen",
+            NodeKind::MaskOperation { .. } => "mop",
             NodeKind::Output => "out",
         };
         let id = self.fresh_id(prefix);
@@ -563,6 +724,316 @@ impl Editor {
         Ok(())
     }
 
+    fn graph_uses_painted_mask(&self) -> bool {
+        self.graph.nodes.iter().any(|n| {
+            matches!(
+                n.kind,
+                NodeKind::MaskGenerator {
+                    generator: MaskGenerator::Painted { .. }
+                }
+            )
+        })
+    }
+
+    fn next_mask_name(&self, prefix: &str) -> String {
+        let mut n = 1usize;
+        loop {
+            let name = format!("{prefix}{n}");
+            if !self.masks.iter().any(|m| m.name == name) {
+                return name;
+            }
+            n += 1;
+        }
+    }
+
+    /// Add a new empty or filled mask layer.
+    #[allow(dead_code)]
+    pub fn new_mask(&mut self, name: &str, fill: f32) -> Result<(), String> {
+        if name.is_empty() {
+            return Err("mask name must not be empty".to_string());
+        }
+        if self.masks.iter().any(|m| m.name == name) {
+            return Err(format!("mask '{name}' already exists"));
+        }
+        self.record();
+        let w = self.heightfield.width;
+        let h = self.heightfield.height;
+        self.masks
+            .push(MaskLayer::filled(name, w, h, fill.clamp(0.0, 1.0)));
+        self.active_mask = name.to_string();
+        self.heightfield_rev += 1;
+        self.dirty = true;
+        self.status = format!("Added mask '{name}'");
+        Ok(())
+    }
+
+    /// Generate a mask layer and store it in the project. `name` defaults to a
+    /// unique name based on the generator kind. Returns the layer name.
+    pub fn generate_mask(
+        &mut self,
+        kind: MaskGenerator,
+        name: Option<&str>,
+    ) -> Result<String, String> {
+        let chosen = name
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| self.next_mask_name(kind.kind()));
+        if chosen.is_empty() {
+            return Err("mask name must not be empty".to_string());
+        }
+        let w = self.heightfield.width;
+        let h = self.heightfield.height;
+        let meta = self.heightfield.meta.clone();
+        let layer = kind
+            .generate(&chosen, Some(&self.heightfield), w, h, &meta, &self.masks)
+            .map_err(|e| e.to_string())?;
+        self.record();
+        if let Some(existing) = self.masks.iter_mut().find(|m| m.name == chosen) {
+            *existing = layer;
+        } else {
+            self.masks.push(layer);
+        }
+        self.active_mask = chosen.clone();
+        self.heightfield_rev += 1;
+        self.dirty = true;
+        self.status = format!("Generated mask '{chosen}' ({})", kind.kind());
+        if self.graph_uses_painted_mask() {
+            let _ = self.evaluate();
+        }
+        Ok(chosen)
+    }
+
+    /// Apply a mask operation to a stored mask in place. `b_name` is required
+    /// for `Combine`.
+    pub fn run_mask_op(
+        &mut self,
+        name: &str,
+        op: MaskOp,
+        b_name: Option<&str>,
+    ) -> Result<(), String> {
+        let a = self
+            .masks
+            .iter()
+            .find(|m| m.name == name)
+            .cloned()
+            .ok_or_else(|| format!("mask '{name}' does not exist"))?;
+        let b = match b_name {
+            Some(bn) => Some(
+                self.masks
+                    .iter()
+                    .find(|m| m.name == bn)
+                    .cloned()
+                    .ok_or_else(|| format!("mask '{bn}' does not exist"))?,
+            ),
+            None => None,
+        };
+        let out = apply_mask_op_sized(
+            &a,
+            &op,
+            b.as_ref(),
+            self.heightfield.width,
+            self.heightfield.height,
+        )
+        .map_err(|e| e.to_string())?;
+        self.record();
+        if let Some(m) = self.masks.iter_mut().find(|m| m.name == name) {
+            m.data = out.data;
+        }
+        self.heightfield_rev += 1;
+        self.dirty = true;
+        self.status = format!("Mask '{name}': applied {}", op.kind());
+        if self.graph_uses_painted_mask() {
+            let _ = self.evaluate();
+        }
+        Ok(())
+    }
+
+    /// Invert the active mask.
+    pub fn invert_active_mask(&mut self) -> Result<(), String> {
+        let name = self.active_mask.clone();
+        self.run_mask_op(&name, MaskOp::Invert, None)
+    }
+
+    /// Paint the active mask at normalized coordinates. Returns `None` when no
+    /// mask exists.
+    pub fn paint_mask_at(&mut self, x: f32, y: f32) -> Option<MaskPaintReport> {
+        let w = self.heightfield.width;
+        let h = self.heightfield.height;
+        let radius = self.brush_radius;
+        let strength = self.brush_strength;
+        let name = self.active_mask.clone();
+        let Some(mask) = self.masks.iter_mut().find(|m| m.name == name) else {
+            self.status = "No active mask (generate or add one first)".to_string();
+            return None;
+        };
+        match paint_mask(mask, w, h, x, y, radius, strength, Some(1.0)) {
+            Ok(report) => {
+                self.heightfield_rev += 1;
+                self.dirty = true;
+                self.status = format!(
+                    "Mask '{name}': {} cells changed, max delta {:.4}",
+                    report.changed_cells, report.max_delta
+                );
+                Some(report)
+            }
+            Err(e) => {
+                self.status = format!("Mask paint error: {e}");
+                None
+            }
+        }
+    }
+
+    /// One mask paint dab as a single undoable edit.
+    #[allow(dead_code)]
+    pub fn paint_mask_click(&mut self, x: f32, y: f32) -> Option<MaskPaintReport> {
+        self.begin_drag();
+        let report = self.paint_mask_at(x, y);
+        self.end_drag();
+        report
+    }
+
+    /// Assign a material weight from a stored mask into the splat map.
+    pub fn splat_assign(
+        &mut self,
+        material: &str,
+        mask_name: &str,
+        weight: f32,
+    ) -> Result<(), String> {
+        let data = self
+            .masks
+            .iter()
+            .find(|m| m.name == mask_name)
+            .map(|m| m.data.clone())
+            .ok_or_else(|| format!("mask '{mask_name}' does not exist"))?;
+        if self.splat.is_none() {
+            return Err("project has no splat map".to_string());
+        }
+        self.record();
+        let splat = self.splat.as_mut().unwrap();
+        splat
+            .assign_from_mask(material, Some(&data), weight, false)
+            .map_err(|e| e.to_string())?;
+        self.active_material = material.to_string();
+        self.heightfield_rev += 1;
+        self.dirty = true;
+        self.status = format!("Assigned '{material}' from mask '{mask_name}'");
+        Ok(())
+    }
+
+    /// Assign the active material using the active mask at a fixed weight.
+    pub fn assign_material_from_active_mask(&mut self, weight: f32) -> Result<(), String> {
+        let material = self.active_material.clone();
+        let mask = self.active_mask.clone();
+        if material.is_empty() || mask.is_empty() {
+            return Err("no active material or mask".to_string());
+        }
+        self.splat_assign(&material, &mask, weight)
+    }
+
+    /// Paint the active material weight at normalized coordinates.
+    pub fn splat_paint_at(&mut self, x: f32, y: f32) -> Option<MaskPaintReport> {
+        let w = self.heightfield.width;
+        let h = self.heightfield.height;
+        let radius = self.brush_radius;
+        let strength = self.brush_strength;
+        let material = self.active_material.clone();
+        let Some(splat) = self.splat.as_mut() else {
+            self.status = "Project has no splat map".to_string();
+            return None;
+        };
+        match splat.paint(&material, w, h, x, y, radius, strength) {
+            Ok(report) => {
+                self.heightfield_rev += 1;
+                self.dirty = true;
+                self.status = format!("Splat '{material}': {} cells changed", report.changed_cells);
+                Some(report)
+            }
+            Err(e) => {
+                self.status = format!("Splat paint error: {e}");
+                None
+            }
+        }
+    }
+
+    /// One splat paint dab as a single undoable edit.
+    #[allow(dead_code)]
+    pub fn splat_paint_click(&mut self, x: f32, y: f32) -> Option<MaskPaintReport> {
+        self.begin_drag();
+        let report = self.splat_paint_at(x, y);
+        self.end_drag();
+        report
+    }
+
+    /// Set the viewport view mode.
+    pub fn set_view_mode(&mut self, mode: ViewMode) {
+        self.view_mode = mode;
+        self.heightfield_rev += 1;
+        self.status = format!("View: {}", mode.label());
+    }
+
+    /// Cycle Terrain -> Mask -> Splat -> Terrain.
+    pub fn cycle_view_mode(&mut self) {
+        self.set_view_mode(self.view_mode.next());
+    }
+
+    /// Select the next stored mask layer.
+    pub fn cycle_active_mask(&mut self) {
+        if self.masks.is_empty() {
+            return;
+        }
+        let next = self
+            .masks
+            .iter()
+            .position(|m| m.name == self.active_mask)
+            .map(|i| (i + 1) % self.masks.len())
+            .unwrap_or(0);
+        self.active_mask = self.masks[next].name.clone();
+        self.heightfield_rev += 1;
+        self.status = format!("Mask: {}", self.active_mask);
+    }
+
+    /// Select the next splat material.
+    pub fn cycle_active_material(&mut self) {
+        let Some(splat) = &self.splat else {
+            return;
+        };
+        if splat.materials.is_empty() {
+            return;
+        }
+        let next = splat
+            .materials
+            .iter()
+            .position(|m| m == &self.active_material)
+            .map(|i| (i + 1) % splat.materials.len())
+            .unwrap_or(0);
+        self.active_material = splat.materials[next].clone();
+        self.heightfield_rev += 1;
+        self.status = format!("Material: {}", self.active_material);
+    }
+
+    /// RGB overlay for the current view mode, one colour per grid cell.
+    pub fn overlay_rgb(&self) -> Option<Vec<[u8; 3]>> {
+        match self.view_mode {
+            ViewMode::Terrain => None,
+            ViewMode::Mask => {
+                let m = self.masks.iter().find(|m| m.name == self.active_mask)?;
+                Some(
+                    m.data
+                        .iter()
+                        .map(|&v| {
+                            let g = (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+                            [g, g, g]
+                        })
+                        .collect(),
+                )
+            }
+            ViewMode::Splat => {
+                let splat = self.splat.as_ref()?;
+                let rgb = splat.preview_rgb(self.heightfield.cells()).ok()?;
+                Some(rgb.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect())
+            }
+        }
+    }
+
     /// Apply the active brush at normalized viewport coordinates. Returns
     /// `None` when the orbit tool is active.
     pub fn brush_at(&mut self, x: f32, y: f32) -> Option<BrushReport> {
@@ -632,7 +1103,7 @@ fn fbm(seed: u64) -> Generator {
 }
 
 /// Default demo graph: fBm blended with ridged noise, curve, autolevel,
-/// hydraulic erosion and thermal erosion.
+/// a height mask limiting hydraulic erosion, then thermal erosion.
 pub fn default_graph(seed: u64) -> NodeGraph {
     let mut graph = NodeGraph::new();
     graph.nodes = vec![
@@ -698,6 +1169,17 @@ pub fn default_graph(seed: u64) -> NodeGraph {
             264.0,
         ),
         Node::new(
+            "msk1",
+            NodeKind::MaskGenerator {
+                generator: MaskGenerator::Height {
+                    low: 0.22,
+                    high: 0.86,
+                },
+            },
+            204.0,
+            392.0,
+        ),
+        Node::new(
             "ero1",
             NodeKind::Erosion {
                 params: ErosionParams {
@@ -730,6 +1212,8 @@ pub fn default_graph(seed: u64) -> NodeGraph {
         ("op1", "height", "op2", "height"),
         ("op2", "height", "op3", "height"),
         ("op3", "height", "ero1", "height"),
+        ("op3", "height", "msk1", "height"),
+        ("msk1", "mask", "ero1", "mask"),
         ("ero1", "height", "thm1", "height"),
         ("thm1", "height", "out1", "height"),
     ];
@@ -790,7 +1274,67 @@ pub fn palette_kind(kind: &str, seed: u64) -> NodeKind {
         "output" => NodeKind::Output,
         "scalar" => NodeKind::Scalar { value: 0.5 },
         "mask" => NodeKind::Mask { value: 0.5 },
+        "mask_generator" => NodeKind::MaskGenerator {
+            generator: MaskGenerator::Noise {
+                seed,
+                frequency: 4.0,
+                octaves: 5,
+                lacunarity: 2.0,
+                gain: 0.5,
+                offset: 0.0,
+            },
+        },
+        "mask_operation" => NodeKind::MaskOperation { op: MaskOp::Invert },
         _ => NodeKind::Output,
+    }
+}
+
+/// Cycle a mask generator to the next variant.
+pub fn cycle_mask_generator(g: &MaskGenerator) -> MaskGenerator {
+    match g {
+        MaskGenerator::Noise { .. } => MaskGenerator::Height {
+            low: 0.2,
+            high: 0.8,
+        },
+        MaskGenerator::Height { .. } => MaskGenerator::Slope {
+            min_deg: 0.0,
+            max_deg: 60.0,
+        },
+        MaskGenerator::Slope { .. } => MaskGenerator::Curvature { strength: 8.0 },
+        MaskGenerator::Curvature { .. } => MaskGenerator::Flow,
+        MaskGenerator::Flow => MaskGenerator::Wetness { radius: 3 },
+        MaskGenerator::Wetness { .. } => MaskGenerator::Painted {
+            name: "valley".to_string(),
+        },
+        MaskGenerator::Painted { .. } => MaskGenerator::Noise {
+            seed: 1,
+            frequency: 4.0,
+            octaves: 5,
+            lacunarity: 2.0,
+            gain: 0.5,
+            offset: 0.0,
+        },
+    }
+}
+
+/// Cycle a mask operation to the next variant.
+pub fn cycle_mask_op(op: &MaskOp) -> MaskOp {
+    match op {
+        MaskOp::Invert => MaskOp::Blur { radius: 2 },
+        MaskOp::Blur { .. } => MaskOp::Erode { radius: 1 },
+        MaskOp::Erode { .. } => MaskOp::Dilate { radius: 1 },
+        MaskOp::Dilate { .. } => MaskOp::Levels {
+            in_low: 0.0,
+            in_high: 1.0,
+            gamma: 1.0,
+            out_low: 0.0,
+            out_high: 1.0,
+        },
+        MaskOp::Levels { .. } => MaskOp::Combine {
+            mode: MaskCombine::Multiply,
+            amount: 1.0,
+        },
+        MaskOp::Combine { .. } => MaskOp::Invert,
     }
 }
 
@@ -883,6 +1427,7 @@ pub fn port_colour(ty: PortType) -> [u8; 3] {
         PortType::Heightfield => terrane_core::palette::MERIDIAN.rgb,
         PortType::Scalar => terrane_core::palette::AMBER.rgb,
         PortType::Mask => terrane_core::palette::FLOW.rgb,
+        PortType::MaskField => terrane_core::palette::WET.rgb,
     }
 }
 
@@ -922,6 +1467,8 @@ mod tests {
             Project {
                 heightfield: hf,
                 graph: Some(graph),
+                masks: Vec::new(),
+                splat: None,
             },
             None,
         );
@@ -965,8 +1512,8 @@ mod tests {
     fn default_and_starter_graphs_validate() {
         let g = default_graph(7);
         g.validate().unwrap();
-        assert_eq!(g.nodes.len(), 8);
-        assert_eq!(g.connections.len(), 7);
+        assert_eq!(g.nodes.len(), 9);
+        assert_eq!(g.connections.len(), 9);
         assert_eq!(g.output_node().unwrap().id, "out1");
         let count = |name: &str| {
             g.nodes
@@ -978,6 +1525,7 @@ mod tests {
         assert_eq!(count("operation"), 3);
         assert_eq!(count("erosion"), 1);
         assert_eq!(count("thermal"), 1);
+        assert_eq!(count("mask_generator"), 1);
         assert_eq!(count("output"), 1);
         let s = starter_graph(7);
         s.validate().unwrap();
@@ -990,6 +1538,8 @@ mod tests {
             "operation",
             "erosion",
             "thermal",
+            "mask_generator",
+            "mask_operation",
         ] {
             let k = palette_kind(kind, 7);
             let _ = k.inputs();
@@ -1000,6 +1550,29 @@ mod tests {
             port_colour(PortType::Scalar)
         );
         assert_ne!(port_colour(PortType::Scalar), port_colour(PortType::Mask));
+        assert_ne!(
+            port_colour(PortType::Mask),
+            port_colour(PortType::MaskField)
+        );
+        let mut mg = MaskGenerator::Noise {
+            seed: 1,
+            frequency: 4.0,
+            octaves: 5,
+            lacunarity: 2.0,
+            gain: 0.5,
+            offset: 0.0,
+        };
+        for _ in 0..10 {
+            let next = cycle_mask_generator(&mg);
+            assert_ne!(next, mg);
+            mg = next;
+        }
+        let mut mo = MaskOp::Invert;
+        for _ in 0..10 {
+            let next = cycle_mask_op(&mo);
+            assert_ne!(next, mo);
+            mo = next;
+        }
         let g1 = cycle_generator(&fbm(7));
         assert_ne!(g1, fbm(7));
         assert_ne!(cycle_generator(&g1), g1);
@@ -1126,6 +1699,8 @@ mod tests {
             Project {
                 heightfield: flat(48),
                 graph: Some(simple_graph(5)),
+                masks: Vec::new(),
+                splat: None,
             },
             None,
         );
@@ -1225,7 +1800,7 @@ mod tests {
         let v2 = dir.path().join("upgraded.terrane");
         opened.save(&v2).unwrap();
         let (version, header) = format::read_header(&v2).unwrap();
-        assert_eq!(version, 2);
+        assert_eq!(version, 3);
         assert!(header.get("graph").is_some());
         let reloaded = format::load_project(&v2).unwrap();
         assert_eq!(reloaded.heightfield.data, hf.data);
@@ -1242,12 +1817,414 @@ mod tests {
         assert!(!bad.exists());
     }
 
+    #[test]
+    fn default_project_has_masks_and_splat_and_cycles_views() {
+        let mut ed = Editor::new_default();
+        assert!(ed.masks.len() >= 3);
+        let splat = ed.splat.as_ref().unwrap();
+        assert_eq!(splat.materials, vec!["grass", "rock", "sand", "snow"]);
+        assert_eq!(ed.active_mask, "highlands");
+        assert_eq!(ed.active_material, "grass");
+        assert!(ed
+            .graph
+            .nodes
+            .iter()
+            .any(|n| matches!(n.kind, NodeKind::MaskGenerator { .. })));
+        assert_eq!(ed.view_mode, ViewMode::Terrain);
+        assert!(ed.overlay_rgb().is_none());
+        ed.cycle_view_mode();
+        assert_eq!(ed.view_mode, ViewMode::Mask);
+        let mask_ov = ed.overlay_rgb().unwrap();
+        assert_eq!(mask_ov.len(), ed.heightfield.cells());
+        let g = mask_ov[0][0];
+        assert!(mask_ov.iter().all(|c| c[0] == c[1] && c[1] == c[2]));
+        let _ = g;
+        ed.cycle_view_mode();
+        assert_eq!(ed.view_mode, ViewMode::Splat);
+        let splat_ov = ed.overlay_rgb().unwrap();
+        assert_eq!(splat_ov.len(), ed.heightfield.cells());
+        assert!(splat_ov.iter().any(|c| c[0] != c[1] || c[1] != c[2]));
+        ed.cycle_view_mode();
+        assert_eq!(ed.view_mode, ViewMode::Terrain);
+        let first_mask = ed.active_mask.clone();
+        ed.cycle_active_mask();
+        assert_ne!(ed.active_mask, first_mask);
+        let first_mat = ed.active_material.clone();
+        ed.cycle_active_material();
+        assert_ne!(ed.active_material, first_mat);
+        assert_eq!(ViewMode::parse("mask"), Some(ViewMode::Mask));
+        assert_eq!(Tool::ALL.len(), 7);
+    }
+
+    #[test]
+    fn mask_generation_ops_and_painting_are_undoable() {
+        let mut ed = editor_with(simple_graph(5));
+        assert!(ed.masks.is_empty());
+        // Generate every non-painted mask kind from the heightfield.
+        for kind in [
+            MaskGenerator::Slope {
+                min_deg: 0.0,
+                max_deg: 60.0,
+            },
+            MaskGenerator::Height {
+                low: 0.2,
+                high: 0.8,
+            },
+            MaskGenerator::Curvature { strength: 8.0 },
+            MaskGenerator::Flow,
+            MaskGenerator::Wetness { radius: 2 },
+        ] {
+            let name = ed.generate_mask(kind.clone(), None).unwrap();
+            assert_eq!(ed.active_mask, name);
+            let mask = ed.masks.iter().find(|m| m.name == name).unwrap();
+            assert_eq!(mask.data.len(), 40 * 40);
+            assert!(mask.data.iter().all(|v| (0.0..=1.0).contains(v)));
+            let _ = kind.kind();
+        }
+        let noise_name = ed
+            .generate_mask(
+                MaskGenerator::Noise {
+                    seed: 3,
+                    frequency: 4.0,
+                    octaves: 4,
+                    lacunarity: 2.0,
+                    gain: 0.5,
+                    offset: 0.0,
+                },
+                Some("noise".to_string().as_str()),
+            )
+            .unwrap();
+        assert_eq!(noise_name, "noise");
+        // Painted generator reads a stored layer.
+        ed.new_mask("paint", 0.0).unwrap();
+        ed.generate_mask(
+            MaskGenerator::Painted {
+                name: "paint".to_string(),
+            },
+            Some("copy"),
+        )
+        .unwrap();
+        assert!(ed.masks.iter().any(|m| m.name == "copy"));
+
+        // Paint dab, undo and redo.
+        ed.active_mask = "paint".to_string();
+        ed.tool = Tool::PaintMask;
+        ed.brush_radius = 0.25;
+        ed.brush_strength = 1.0;
+        let before = ed
+            .masks
+            .iter()
+            .find(|m| m.name == "paint")
+            .unwrap()
+            .data
+            .clone();
+        let report = ed.paint_mask_click(0.5, 0.5).unwrap();
+        assert!(report.changed_cells > 0);
+        let painted = ed
+            .masks
+            .iter()
+            .find(|m| m.name == "paint")
+            .unwrap()
+            .data
+            .clone();
+        assert_ne!(painted, before);
+        assert!(ed.undo());
+        assert_eq!(
+            ed.masks.iter().find(|m| m.name == "paint").unwrap().data,
+            before
+        );
+        assert!(ed.redo());
+        assert_eq!(
+            ed.masks.iter().find(|m| m.name == "paint").unwrap().data,
+            painted
+        );
+        assert!(ed.undo());
+
+        // Every mask operation.
+        ed.masks.push(MaskLayer::filled("b", 40, 40, 0.5));
+        ed.active_mask = "paint".to_string();
+        for op in [
+            MaskOp::Invert,
+            MaskOp::Blur { radius: 2 },
+            MaskOp::Erode { radius: 2 },
+            MaskOp::Dilate { radius: 2 },
+            MaskOp::Levels {
+                in_low: 0.1,
+                in_high: 0.9,
+                gamma: 1.0,
+                out_low: 0.0,
+                out_high: 1.0,
+            },
+            MaskOp::Combine {
+                mode: MaskCombine::Multiply,
+                amount: 1.0,
+            },
+            MaskOp::Combine {
+                mode: MaskCombine::Add,
+                amount: 1.0,
+            },
+        ] {
+            let b = if op.needs_b() { Some("b") } else { None };
+            ed.run_mask_op("paint", op, b).unwrap();
+            let m = ed.masks.iter().find(|m| m.name == "paint").unwrap();
+            assert!(m.data.iter().all(|v| (0.0..=1.0).contains(v)));
+        }
+        assert!(ed.run_mask_op("missing", MaskOp::Invert, None).is_err());
+        assert!(ed
+            .run_mask_op(
+                "paint",
+                MaskOp::Combine {
+                    mode: MaskCombine::Multiply,
+                    amount: 1.0
+                },
+                None
+            )
+            .is_err());
+        assert!(ed.invert_active_mask().is_ok());
+    }
+
+    #[test]
+    fn splat_assignment_and_painting_are_undoable() {
+        let mut hf = flat(40);
+        hf.data.iter_mut().enumerate().for_each(|(i, v)| {
+            *v = (i as f32 / 1600.0).clamp(0.0, 1.0);
+        });
+        let mut splat = SplatMap::new(vec!["grass".into(), "rock".into()], 40 * 40);
+        let mut ed = Editor::from_project(
+            Project {
+                heightfield: hf,
+                graph: Some(simple_graph(5)),
+                masks: vec![MaskLayer::filled("half", 40, 40, 0.5)],
+                splat: Some(splat.clone()),
+            },
+            None,
+        );
+        ed.active_mask = "half".to_string();
+        ed.active_material = "rock".to_string();
+        let before = ed.splat.clone();
+        ed.assign_material_from_active_mask(0.8).unwrap();
+        let assigned = ed.splat.clone().unwrap();
+        assert_ne!(assigned, splat);
+        let sum: f32 = assigned.weights.iter().map(|p| p[0]).sum();
+        assert!((sum - 1.0).abs() < 1e-5);
+        assert!(ed.undo());
+        assert_eq!(ed.splat, before);
+        assert!(ed.redo());
+        assert_eq!(ed.splat.as_ref().unwrap(), &assigned);
+        assert!(ed.undo());
+
+        // Paint rock at the centre and undo.
+        ed.tool = Tool::PaintSplat;
+        ed.brush_radius = 0.3;
+        ed.brush_strength = 1.0;
+        let start = ed.splat.clone();
+        let idx = 20 * 40 + 20;
+        let r = ed.splat_paint_click(0.5, 0.5).unwrap();
+        assert!(r.changed_cells > 0);
+        let after = ed.splat.clone().unwrap();
+        assert!(after.weights[1][idx] > start.as_ref().unwrap().weights[1][idx]);
+        assert!(ed.undo());
+        assert_eq!(ed.splat, start);
+        assert!(ed.redo());
+        assert_eq!(ed.splat.as_ref().unwrap(), &after);
+        ed.splat = Some(splat.clone());
+        splat
+            .assign_from_mask("rock", Some(&vec![1.0; 1600]), 1.0, true)
+            .unwrap();
+        assert_eq!(splat.weights[0][0], 0.0);
+        assert_eq!(splat.weights[1][0], 1.0);
+    }
+
+    #[test]
+    fn masked_erosion_and_painted_mask_graph_re_evaluate() {
+        use terrane_core::erosion::erode_hydraulic_masked;
+        let mut g = NodeGraph::new();
+        let mk_gen = |seed: u64| NodeKind::Generator {
+            generator: fbm(seed),
+        };
+        g.nodes = vec![
+            Node::new("gen", mk_gen(9), 0.0, 0.0),
+            Node::new(
+                "mask",
+                NodeKind::MaskGenerator {
+                    generator: MaskGenerator::Height {
+                        low: 0.3,
+                        high: 0.7,
+                    },
+                },
+                0.0,
+                60.0,
+            ),
+            Node::new(
+                "ero",
+                NodeKind::Erosion {
+                    params: ErosionParams {
+                        droplets: 120,
+                        seed: 4,
+                        ..ErosionParams::default()
+                    },
+                },
+                0.0,
+                120.0,
+            ),
+            Node::new("out", NodeKind::Output, 180.0, 120.0),
+        ];
+        for (from, fp, to, tp) in [
+            ("gen", "height", "mask", "height"),
+            ("gen", "height", "ero", "height"),
+            ("mask", "mask", "ero", "mask"),
+            ("ero", "height", "out", "height"),
+        ] {
+            g.connections.push(Connection::new(
+                Endpoint::new(from, fp),
+                Endpoint::new(to, tp),
+            ));
+        }
+        g.validate().unwrap();
+        let out = g.run(32, 32, flat(32).meta).unwrap().heightfield;
+        let mut direct = fbm(9).generate(32, 32, flat(32).meta).unwrap();
+        let mask = MaskGenerator::Height {
+            low: 0.3,
+            high: 0.7,
+        }
+        .generate("m", Some(&direct), 32, 32, &direct.meta, &[])
+        .unwrap();
+        erode_hydraulic_masked(
+            &mut direct,
+            &ErosionParams {
+                droplets: 120,
+                seed: 4,
+                ..ErosionParams::default()
+            },
+            Some(&mask.data),
+        )
+        .unwrap();
+        assert_eq!(out.data, direct.data);
+
+        // Painted mask node uses stored layer and re-evaluates after a paint.
+        let mut graph = NodeGraph::new();
+        graph.nodes = vec![
+            Node::new("gen", mk_gen(5), 0.0, 0.0),
+            Node::new(
+                "painted",
+                NodeKind::MaskGenerator {
+                    generator: MaskGenerator::Painted {
+                        name: "valley".to_string(),
+                    },
+                },
+                0.0,
+                60.0,
+            ),
+            Node::new(
+                "add",
+                NodeKind::Operation {
+                    op: Op::Add {
+                        layer: Operand::Constant { value: 0.2 },
+                        scale: 1.0,
+                    },
+                },
+                0.0,
+                120.0,
+            ),
+            Node::new("out", NodeKind::Output, 180.0, 120.0),
+        ];
+        for (from, fp, to, tp) in [
+            ("gen", "height", "add", "height"),
+            ("painted", "mask", "add", "mask"),
+            ("add", "height", "out", "height"),
+        ] {
+            graph.connections.push(Connection::new(
+                Endpoint::new(from, fp),
+                Endpoint::new(to, tp),
+            ));
+        }
+        graph.validate().unwrap();
+        let mut ed = Editor::from_project(
+            Project {
+                heightfield: flat(32),
+                graph: Some(graph),
+                masks: vec![MaskLayer::filled("valley", 32, 32, 0.0)],
+                splat: None,
+            },
+            None,
+        );
+        ed.evaluate().unwrap();
+        ed.dirty = false;
+        let before = ed.heightfield.data.clone();
+        ed.active_mask = "valley".to_string();
+        ed.tool = Tool::PaintMask;
+        ed.brush_radius = 0.3;
+        ed.brush_strength = 1.0;
+        let report = ed.paint_mask_click(0.5, 0.5).unwrap();
+        assert!(report.changed_cells > 0);
+        assert_ne!(ed.heightfield.data, before);
+        assert!(ed.undo());
+        assert_eq!(ed.heightfield.data, before);
+        assert!(ed.redo());
+        assert_ne!(ed.heightfield.data, before);
+    }
+
+    #[test]
+    fn save_reopen_keeps_masks_and_splat_and_v2_rewrites_as_v3() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ed = Editor::new_default();
+        ed.paint_mask_click(0.4, 0.4);
+        ed.splat_paint_click(0.6, 0.6);
+        let path = dir.path().join("v3.terrane");
+        ed.save(&path).unwrap();
+        let (version, header) = format::read_header(&path).unwrap();
+        assert_eq!(version, 3);
+        assert!(header["masks"].is_array());
+        assert!(header["splat"]["materials"].is_array());
+        let opened = format::load_project(&path).unwrap();
+        assert_eq!(opened.masks, ed.masks);
+        assert_eq!(opened.splat, ed.splat);
+        let mut reopened = Editor::new_default_for_test();
+        reopened.open(&path).unwrap();
+        assert_eq!(reopened.masks, ed.masks);
+        assert_eq!(reopened.splat, ed.splat);
+        assert!(!reopened.active_mask.is_empty());
+        assert!(!reopened.active_material.is_empty());
+
+        // v2 file with a graph opens, then rewrites as v3.
+        let hf = flat(24);
+        let header = serde_json::json!({
+            "format": "terrane", "width": hf.width, "height": hf.height,
+            "channels": ["height"], "meta": hf.meta,
+            "graph": serde_json::to_value(simple_graph(5)).unwrap(),
+        });
+        let hb = serde_json::to_vec(&header).unwrap();
+        let mut buf = Vec::new();
+        buf.extend_from_slice(b"TERRANE\0");
+        buf.extend_from_slice(&2u32.to_le_bytes());
+        buf.extend_from_slice(&(hb.len() as u32).to_le_bytes());
+        buf.extend_from_slice(&hb);
+        for v in &hf.data {
+            buf.extend_from_slice(&v.to_le_bytes());
+        }
+        let crc = crc32(&buf);
+        buf.extend_from_slice(&crc.to_le_bytes());
+        let v2 = dir.path().join("old.terrane");
+        std::fs::write(&v2, &buf).unwrap();
+        let mut up = Editor::new_default_for_test();
+        up.open(&v2).unwrap();
+        assert_eq!(up.heightfield.data, hf.data);
+        assert_eq!(up.graph.nodes.len(), 2);
+        let out = dir.path().join("v2-upgraded.terrane");
+        up.save(&out).unwrap();
+        let (version, _) = format::read_header(&out).unwrap();
+        assert_eq!(version, 3);
+        assert_eq!(format::load(&out).unwrap().data, hf.data);
+    }
+
     impl Editor {
         fn new_default_for_test() -> Editor {
             Editor::from_project(
                 Project {
                     heightfield: flat(16),
                     graph: None,
+                    masks: Vec::new(),
+                    splat: None,
                 },
                 None,
             )

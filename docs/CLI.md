@@ -21,13 +21,14 @@ Commands:
   set-meta  Change metadata of a .terrane file
   graph     Validate or run a node graph (validate, run)
   brush     Apply a brush dab to a heightfield
+  mask      Generate, edit and export mask layers in a project
+  splat     Assign material weights and export splat maps
   batch     Run a JSON file of jobs
   mcp       Run the built-in MCP server over stdio
   presets   List built-in terrain and erosion presets
 ```
 
-There are 14 top-level commands; `graph` has the subcommands `validate` and
-`run`.
+There are 16 top-level commands; `graph`, `mask` and `splat` have subcommands.
 
 ## Common conventions
 
@@ -74,7 +75,8 @@ Flags: `--out` (required), `--preset` (runs a full preset instead),
 `--base-frequency`, `--base-octaves`, `--mask` (`radial` or `noise`), `--edge`,
 `--falloff`, `--threshold`, `--softness`, `--warp`, `--steps`, `--sharpness`,
 `--wobble`, `--angle-deg`, `--start`, `--end`, `--curve`, `--ops`, `--ops-file`,
-`--json`.
+`--mask-png PATH` (grayscale mask PNG used to blend the generated heights toward
+0.5), `--json`.
 
 Operations are a JSON array using `op` tags: `add`, `multiply`, `blend`, `min`,
 `max`, `clamp`, `curve`, `levels`, `invert`, `autolevel`. Layer operands are
@@ -94,9 +96,12 @@ terrane erode --in hills.terrane --out hills.terrane --droplets 150000 --seed 3 
 Flags: `--in`, `--out` (required; may be the same path), `--preset`, `--droplets`,
 `--inertia`, `--capacity`, `--erosion-rate`, `--deposition-rate`,
 `--evaporation`, `--gravity`, `--min-slope`, `--brush-radius`, `--seed`,
-`--max-steps`, `--wave-size`, `--json`. Explicit flags override the preset.
-Defaults match `ErosionParams` in [SPEC.md](SPEC.md) section 4. `--wave-size`
-changes batching only and never changes output with thread count.
+`--max-steps`, `--wave-size`, `--mask NAME_OR_PNG` (stored project mask name or
+grayscale mask PNG; limits where erosion and deposition apply), `--json`.
+Explicit flags override the preset. Defaults match `ErosionParams` in
+[SPEC.md](SPEC.md) section 4. `--wave-size` changes batching only and never
+changes output with thread count. The command loads and saves the whole
+project, so graph, masks and splat data are preserved.
 
 ## thermal
 
@@ -110,7 +115,8 @@ terrane thermal --in hills.terrane --out hills.terrane --hardness rock.png
 Flags: `--in`, `--out` (required), `--talus` (degrees, default 35),
 `--iterations` (default 40), `--rate` (default 0.5), `--hardness` (8-bit
 grayscale PNG sized to the grid, or resampled), `--strata N` (procedural strata
-layers, 1 to 512), `--json`. `--hardness` and `--strata` both give hard rock a
+layers, 1 to 512), `--mask NAME_OR_PNG` (stored project mask name or grayscale
+mask PNG; limits thermal relaxation), `--json`. `--hardness` and `--strata` both give hard rock a
 higher talus angle; use one at a time.
 
 ## info
@@ -121,10 +127,12 @@ Print grid size, metadata, height range, statistics and stored maps.
 terrane info --in hills.terrane --json
 ```
 
-Flags: `--in` (required), `--json`. The JSON includes `format_version` (`1` or
-`2`) and, when the project embeds a node graph, `graph` with `nodes`,
-`connections`, `output`, `evaluated_nodes` and `node_types` counts. Plain text
-output prints the format version and a one-line graph summary.
+Flags: `--in` (required), `--json`. The JSON includes `format_version` (`3`
+for files written by this build; older files load as `1` or `2`), `masks`,
+`splat` material summaries and, when the project embeds a node graph, `graph`
+with `nodes`, `connections`, `output`, `evaluated_nodes` and `node_types`
+counts. Plain text output prints the format version, mask/splat and graph
+summaries.
 
 ## graph validate
 
@@ -143,7 +151,7 @@ section 2.1 for the schema. An invalid graph prints the report and exits 1.
 
 ## graph run
 
-Evaluate a node graph with `terrane-core` and save a `.terrane` v2 project with
+Evaluate a node graph with `terrane-core` and save a `.terrane` v3 project with
 the graph embedded in the header.
 
 ```bash
@@ -181,6 +189,57 @@ under the brush), `--json`. The result has `output`, `width`, `height`,
 `graph_embedded`, `brush` (`tool`, `affected_cells`, `changed_cells`,
 `max_delta`, `mean_delta`), `size_bytes` and `elapsed_ms`. See [SPEC.md](SPEC.md)
 section 2.2 for the brush formulas.
+
+## mask
+
+Generate, combine, paint and export editable mask layers. Every mask subcommand
+takes `--in project.terrane` and saves the project to `--out` (default: the input
+path), preserving graph, masks and splat data.
+
+```bash
+terrane mask generate --in hills.terrane --name slope --kind slope --min-deg 5 --max-deg 55 --json
+terrane mask generate --in hills.terrane --name ridge --kind noise --seed 5 --frequency 4 --json
+terrane mask op --in hills.terrane --name rock --op combine --a slope --b ridge --mode multiply --json
+terrane mask op --in hills.terrane --name soft --op blur --a rock --radius 3 --json
+terrane mask paint --in hills.terrane --name painted --x 0.5 --y 0.5 --radius 0.2 --strength 0.8 --json
+terrane mask export --in hills.terrane --name slope --out slope.png --json
+terrane mask list --in hills.terrane --json
+```
+
+- `generate`: `--name NAME --kind slope|height|curvature|flow|wetness|noise|painted`.
+  Parameters: `--min-deg`, `--max-deg`, `--low`, `--high`, `--strength`,
+  `--radius`, `--seed`, `--frequency`, `--octaves`, `--lacunarity`, `--gain`,
+  `--offset`, `--painted NAME` (source layer for `painted`).
+- `op`: `--name NAME --op combine|invert|blur|erode|dilate|levels --a MASK`
+  plus `--b MASK` for `combine`, and parameters `--mode add|multiply|min|max|subtract|screen`,
+  `--amount`, `--radius`, `--in-low`, `--in-high`, `--gamma`, `--out-low`,
+  `--out-high`.
+- `paint`: `--name MASK` (created if missing), `--x`, `--y`, `--radius`,
+  `--strength`, `--value` (default 1.0).
+- `export`: `--name MASK --out mask.png` writes an 8-bit grayscale PNG.
+- `list`: lists mask names with `min`, `max` and `mean`.
+
+## splat
+
+Assign and paint material weights, and export splat maps. `--out` defaults to
+`--in` for edits.
+
+```bash
+terrane splat assign --in hills.terrane --material grass --weight 1.0 --json
+terrane splat assign --in hills.terrane --material rock --mask slope --weight 0.9 --json
+terrane splat paint --in hills.terrane --material snow --x 0.5 --y 0.3 --radius 0.2 --strength 0.8 --json
+terrane splat export --in hills.terrane --out-dir splats --prefix splat --json
+terrane splat list --in hills.terrane --json
+```
+
+- `assign`: `--material NAME` (added if missing), optional `--mask MASK` and
+  `--weight` (default 1.0), `--replace` to replace instead of add, then
+  normalizes all weights per cell.
+- `paint`: `--material NAME`, `--x`, `--y`, `--radius`, `--strength`.
+- `export`: writes `<prefix>-<material>.png` (8-bit grayscale plane) for every
+  material plus `<prefix>-preview.png` (8-bit RGB combined preview). Default
+  prefix `splat`.
+- `list`: lists materials and plane statistics.
 
 ## maps
 
@@ -279,8 +338,12 @@ failure with the job index and command in the error. `batch` and `mcp` cannot be
 nested. The JSON result has `file`, `count` and `jobs` (each with `index`,
 `cmd`, `result`).
 
-`graph` and `brush` jobs use the same argument names as their flags. A graph
-job needs `"action": "validate"` or `"action": "run"`:
+`graph`, `brush`, `mask` and `splat` jobs use the same argument names as their
+flags. A graph job needs `"action": "validate"` or `"action": "run"`; mask
+and splat jobs need `"action"` matching their subcommand (`generate`, `op`,
+`paint`, `export`, `list`, `assign`), for example
+`{"cmd":"mask","action":"generate","in":"work/base.terrane","name":"slope","kind":"slope"}`
+and `{"cmd":"splat","action":"assign","in":"work/base.terrane","material":"rock","mask":"slope"}`.
 
 ```json
 {

@@ -286,6 +286,7 @@ struct TerrainUniform {
     bg_top: [f32; 4],
     bg_bottom: [f32; 4],
     grid: [f32; 4],
+    flags: [f32; 4],
 }
 
 #[repr(C)]
@@ -510,6 +511,7 @@ pub fn render_heightfield(hf: &Heightfield, opts: &RenderOptions) -> Result<Rend
             if hf.maps.is_empty() { 0.0 } else { 1.0 },
             if open_sea { 1.0 } else { 0.0 },
         ],
+        flags: [0.0; 4],
     };
 
     let uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
