@@ -1,0 +1,80 @@
+//! Terrane core: heightfields, procedural generators, erosion, maps and mesh export.
+//!
+//! Everything in this crate is deterministic and headless. Generators, operations
+//! and thermal erosion are parallelised with rayon and produce bit-identical
+//! output for any thread count.
+
+pub mod erosion;
+pub mod format;
+pub mod generator;
+pub mod heightfield;
+pub mod maps;
+pub mod mesh;
+pub mod noise;
+pub mod palette;
+pub mod presets;
+
+pub use erosion::{
+    erode_hydraulic, erode_thermal, strata_hardness, ErosionParams, ErosionReport, ThermalParams,
+    ThermalReport,
+};
+pub use format::{load, save};
+pub use generator::{apply_ops, generate, Generator, Op, Operand, Pipeline};
+pub use heightfield::{Heightfield, Maps, Meta, Stats};
+pub use mesh::{export_obj, export_stl, mesh_stride};
+
+/// Crate version, kept in step with the workspace version.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Minimum accepted grid dimension.
+pub const MIN_RESOLUTION: usize = 16;
+/// Maximum accepted grid dimension.
+pub const MAX_RESOLUTION: usize = 8192;
+
+/// Errors returned by Terrane core.
+#[derive(Debug)]
+pub enum TerraneError {
+    /// Filesystem failure.
+    Io(std::io::Error),
+    /// Invalid argument or value.
+    Invalid(String),
+    /// Invalid or corrupt `.terrane` file.
+    Format(String),
+    /// PNG encoding or decoding failure.
+    Png(String),
+    /// A map was requested but the heightfield has no erosion maps yet.
+    MissingMaps(String),
+}
+
+impl std::fmt::Display for TerraneError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            TerraneError::Io(e) => write!(f, "I/O error: {e}"),
+            TerraneError::Invalid(m) => write!(f, "invalid input: {m}"),
+            TerraneError::Format(m) => write!(f, "file format error: {m}"),
+            TerraneError::Png(m) => write!(f, "PNG error: {m}"),
+            TerraneError::MissingMaps(m) => write!(
+                f,
+                "map '{m}' is not available: run hydraulic erosion first (it creates the erosion, deposition, flow and wetness maps)"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for TerraneError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            TerraneError::Io(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+impl From<std::io::Error> for TerraneError {
+    fn from(e: std::io::Error) -> Self {
+        TerraneError::Io(e)
+    }
+}
+
+/// Result alias for Terrane core.
+pub type Result<T> = std::result::Result<T, TerraneError>;
