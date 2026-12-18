@@ -18,18 +18,20 @@ is implemented, tested, measured and documented. Dates are not promised.
 - [x] 157 tests, fmt and clippy clean, benchmarks, showcase renders, docs
 - [x] CI and release workflows with Linux, macOS arm64 and Windows archives
 
-## v0.2.0 - Interactive editor and node graph
+## v0.2.0 - Interactive editor and node graph (shipped 2026-12-18)
 
 The first release with a window. A new `terrane-app` crate sits beside the
 existing crates and uses `terrane-core` and `terrane-render`.
 
-- [ ] `terrane-app`: native window (winit + wgpu), orbit camera, live preview
-- [ ] Node graph: generator, operation, erosion and output nodes with typed ports
-- [ ] Node graph evaluation through the same deterministic core; undo and redo
-- [ ] Save and open `.terrane` projects with the node graph embedded as JSON
-- [ ] Brush tools: raise, lower, smooth, flatten, with strength and radius
-- [ ] Node graph and brush edits exposed to the CLI, batch plans and MCP
-- [ ] Realtime preview at reduced resolution, progressive refine when idle
+- [x] `terrane-app`: native window (winit + wgpu), orbit camera, live preview
+- [x] Node graph: generator, operation, erosion and output nodes with typed ports
+- [x] Node graph evaluation through the same deterministic core; undo and redo
+- [x] Save and open `.terrane` projects with the node graph embedded as JSON
+- [x] Brush tools: raise, lower, smooth, flatten, with strength and radius
+- [x] Node graph and brush edits exposed to the CLI, batch plans and MCP
+- [x] Realtime preview at reduced resolution, progressive refine when idle
+- [x] 190 tests, fmt and clippy clean, VM benchmarks, editor renders, docs
+- [x] CI windowed smoke test under Xvfb and updated showcase workflow
 
 ## v0.3.0 - Masks and splat maps
 

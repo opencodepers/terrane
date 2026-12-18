@@ -134,9 +134,9 @@ fn rejects_older_version_with_clear_message() {
 #[test]
 fn rejects_newer_version_with_clear_message() {
     let mut b = bytes_of(&sample(16, 16, false));
-    b[8..12].copy_from_slice(&2u32.to_le_bytes());
+    b[8..12].copy_from_slice(&3u32.to_le_bytes());
     let err = parse(&b).unwrap_err();
-    assert!(err.to_string().contains("version 2"));
+    assert!(err.to_string().contains("version 3"));
     assert!(err.to_string().contains("newer"));
 }
 

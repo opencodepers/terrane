@@ -64,3 +64,33 @@ an extra light neutral for documents.
 10. **No stock imagery.** Hero images in the README and releases come from the
     renderer with the release binary and the showcase script. If an image is not
     reproducible by `scripts/build-showcase.sh`, it is not a Terrane image.
+
+## Editor look (v0.2.0)
+
+`terrane-app` follows the Gouge / OpenEmber editor style with the Meridian
+palette, built from the same colours in `crates/terrane-app/src/ui.rs`.
+
+- **Dark chrome, warm terrain.** Panels use Ink (`#0B1620`), Deep and Sea;
+  hairlines and secondary buttons use Rock Dark. The 3D viewport keeps the
+  natural terrain colours from the renderer.
+- **Type.** One built-in 5x7 bitmap font, drawn from a generated glyph atlas at
+  integer scales: 1x for labels, 2x for titles. No web fonts, no system font
+  dependency and no typed glyphs or emoji as icons.
+- **Icons are drawn.** Tool, file and node icons are lines, rectangles and
+  circles placed by the immediate-mode UI (`ui.rs`): arrows for raise/lower,
+  waves for smooth, a level bar for flatten, an orbit ring for the camera, and
+  a colored port dot per socket type.
+- **Port colours.** Heightfield ports are Meridian teal (`#1FA7A0`), scalar
+  ports Amber (`#E0A23C`), mask ports Flow (`#4FD1C5`). The same colours are
+  used on the node, on links and in the legend so data type reads at a glance.
+- **Selection and focus.** The active tool or node uses Sea fill with a
+  Meridian outline; hover uses Shallow. Undo/redo and unsaved state are shown
+  with text labels, not colour alone.
+- **Layout.** Three regions: a 292 px left tool and parameter panel, the
+  viewport, and a 420 px node graph on the right, with a 48 px top bar. The
+  window minimum is 960x640; panels never overlap at that size and the default
+  eight-node graph fits the graph canvas without panning.
+- **Images.** Editor screenshots in `examples/renders` (`editor.png`,
+  `editor-graph.png`, `editor-min.png`) come from the offscreen snapshot mode of
+  the release binary through `scripts/build-showcase.sh`, so they are
+  reproducible on a headless machine with llvmpipe.

@@ -904,92 +904,186 @@ fn percentile_sorted(sorted: &[f32], pct: f32) -> f32 {
     sorted[lo] + (sorted[hi] - sorted[lo]) * f
 }
 
-/// Apply a list of operations to a heightfield in order.
-pub fn apply_ops(hf: &mut Heightfield, ops: &[Op]) -> Result<()> {
+/// Optional input overrides for one operation, used by node graphs.
+///
+/// Connected heightfield layers replace the op's built-in [`Operand`]; scalar
+/// and mask overrides replace the numeric fields of the matching ops. When an
+/// override is `None` the value stored in the [`Op`] is used, so a plain
+/// pipeline and a node graph with the same parameters give identical results.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct OpInputs<'a> {
+    /// Heightfield layer connected to the `layer` port.
+    pub layer: Option<&'a [f32]>,
+    /// Scalar connected to the `scale` port.
+    pub scale: Option<f32>,
+    /// Mask value connected to the `amount` port.
+    pub amount: Option<f32>,
+    /// Mask value connected to the `min` port.
+    pub clamp_min: Option<f32>,
+    /// Mask value connected to the `max` port.
+    pub clamp_max: Option<f32>,
+}
+
+/// Apply one operation to a heightfield with optional port overrides.
+pub fn apply_op(hf: &mut Heightfield, op: &Op, inputs: &OpInputs<'_>) -> Result<()> {
+    op.validate()?;
     let cells = hf.cells();
-    for op in ops {
-        op.validate()?;
-        match op {
-            Op::Add { layer, scale } => {
-                let field = layer.field(hf.width, hf.height, &hf.meta)?;
-                hf.data
-                    .par_iter_mut()
-                    .zip(field.par_iter())
-                    .for_each(|(h, l)| *h += l * scale);
+    if let Some(layer) = inputs.layer {
+        if layer.len() != cells {
+            return Err(TerraneError::Invalid(format!(
+                "connected layer has {} values, expected {cells}",
+                layer.len()
+            )));
+        }
+        if layer.iter().any(|v| !v.is_finite()) {
+            return Err(TerraneError::Invalid(
+                "connected layer contains non-finite values".to_string(),
+            ));
+        }
+    }
+    for (name, value) in [
+        ("scale", inputs.scale),
+        ("amount", inputs.amount),
+        ("min", inputs.clamp_min),
+        ("max", inputs.clamp_max),
+    ] {
+        if let Some(v) = value {
+            if !v.is_finite() {
+                return Err(TerraneError::Invalid(format!(
+                    "connected '{name}' value must be finite, got {v}"
+                )));
             }
-            Op::Multiply { layer, scale } => {
-                let field = layer.field(hf.width, hf.height, &hf.meta)?;
-                hf.data
-                    .par_iter_mut()
-                    .zip(field.par_iter())
-                    .for_each(|(h, l)| *h *= l * scale);
+        }
+    }
+    if let (Some(lo), Some(hi)) = (inputs.clamp_min, inputs.clamp_max) {
+        if lo > hi {
+            return Err(TerraneError::Invalid(format!(
+                "connected clamp min ({lo}) is greater than max ({hi})"
+            )));
+        }
+    }
+    match op {
+        Op::Add { layer, scale } => {
+            let scale = inputs.scale.unwrap_or(*scale);
+            let generated = if inputs.layer.is_none() {
+                Some(layer.field(hf.width, hf.height, &hf.meta)?)
+            } else {
+                None
+            };
+            let field = inputs
+                .layer
+                .unwrap_or_else(|| generated.as_deref().unwrap());
+            hf.data
+                .par_iter_mut()
+                .zip(field.par_iter())
+                .for_each(|(h, l)| *h += l * scale);
+        }
+        Op::Multiply { layer, scale } => {
+            let scale = inputs.scale.unwrap_or(*scale);
+            let generated = if inputs.layer.is_none() {
+                Some(layer.field(hf.width, hf.height, &hf.meta)?)
+            } else {
+                None
+            };
+            let field = inputs
+                .layer
+                .unwrap_or_else(|| generated.as_deref().unwrap());
+            hf.data
+                .par_iter_mut()
+                .zip(field.par_iter())
+                .for_each(|(h, l)| *h *= l * scale);
+        }
+        Op::Blend { layer, amount } => {
+            let a = inputs.amount.unwrap_or(*amount).clamp(0.0, 1.0);
+            let generated = if inputs.layer.is_none() {
+                Some(layer.field(hf.width, hf.height, &hf.meta)?)
+            } else {
+                None
+            };
+            let field = inputs
+                .layer
+                .unwrap_or_else(|| generated.as_deref().unwrap());
+            hf.data
+                .par_iter_mut()
+                .zip(field.par_iter())
+                .for_each(|(h, l)| *h = *h * (1.0 - a) + l * a);
+        }
+        Op::Min { layer } => {
+            let generated = if inputs.layer.is_none() {
+                Some(layer.field(hf.width, hf.height, &hf.meta)?)
+            } else {
+                None
+            };
+            let field = inputs
+                .layer
+                .unwrap_or_else(|| generated.as_deref().unwrap());
+            hf.data
+                .par_iter_mut()
+                .zip(field.par_iter())
+                .for_each(|(h, l)| *h = h.min(*l));
+        }
+        Op::Max { layer } => {
+            let generated = if inputs.layer.is_none() {
+                Some(layer.field(hf.width, hf.height, &hf.meta)?)
+            } else {
+                None
+            };
+            let field = inputs
+                .layer
+                .unwrap_or_else(|| generated.as_deref().unwrap());
+            hf.data
+                .par_iter_mut()
+                .zip(field.par_iter())
+                .for_each(|(h, l)| *h = h.max(*l));
+        }
+        Op::Clamp { min, max } => {
+            let min = inputs.clamp_min.unwrap_or(*min);
+            let max = inputs.clamp_max.unwrap_or(*max);
+            if min > max {
+                return Err(TerraneError::Invalid(format!(
+                    "clamp min ({min}) is greater than max ({max})"
+                )));
             }
-            Op::Blend { layer, amount } => {
-                let field = layer.field(hf.width, hf.height, &hf.meta)?;
-                let a = amount.clamp(0.0, 1.0);
-                hf.data
-                    .par_iter_mut()
-                    .zip(field.par_iter())
-                    .for_each(|(h, l)| *h = *h * (1.0 - a) + l * a);
-            }
-            Op::Min { layer } => {
-                let field = layer.field(hf.width, hf.height, &hf.meta)?;
-                hf.data
-                    .par_iter_mut()
-                    .zip(field.par_iter())
-                    .for_each(|(h, l)| *h = h.min(*l));
-            }
-            Op::Max { layer } => {
-                let field = layer.field(hf.width, hf.height, &hf.meta)?;
-                hf.data
-                    .par_iter_mut()
-                    .zip(field.par_iter())
-                    .for_each(|(h, l)| *h = h.max(*l));
-            }
-            Op::Clamp { min, max } => {
-                hf.data
-                    .par_iter_mut()
-                    .for_each(|h| *h = h.clamp(*min, *max));
-            }
-            Op::Curve { points } => {
-                let pts = points.clone();
-                hf.data
-                    .par_iter_mut()
-                    .for_each(|h| *h = eval_curve(&pts, *h));
-            }
-            Op::Levels {
-                in_low,
-                in_high,
-                gamma,
-                out_low,
-                out_high,
-            } => {
-                let span = in_high - in_low;
+            hf.data.par_iter_mut().for_each(|h| *h = h.clamp(min, max));
+        }
+        Op::Curve { points } => {
+            let pts = points.clone();
+            hf.data
+                .par_iter_mut()
+                .for_each(|h| *h = eval_curve(&pts, *h));
+        }
+        Op::Levels {
+            in_low,
+            in_high,
+            gamma,
+            out_low,
+            out_high,
+        } => {
+            let span = in_high - in_low;
+            hf.data.par_iter_mut().for_each(|h| {
+                let t = ((*h - in_low) / span).clamp(0.0, 1.0);
+                let t = t.powf(*gamma);
+                *h = out_low + (out_high - out_low) * t;
+            });
+        }
+        Op::Invert => {
+            hf.data
+                .par_iter_mut()
+                .for_each(|h| *h = 1.0 - h.clamp(0.0, 1.0));
+        }
+        Op::AutoLevel {
+            low_percentile,
+            high_percentile,
+        } => {
+            let mut sorted = hf.data.clone();
+            sorted.sort_unstable_by(f32::total_cmp);
+            let lo = percentile_sorted(&sorted, *low_percentile);
+            let hi = percentile_sorted(&sorted, *high_percentile);
+            let span = hi - lo;
+            if span > 1e-9 {
                 hf.data.par_iter_mut().for_each(|h| {
-                    let t = ((*h - in_low) / span).clamp(0.0, 1.0);
-                    let t = t.powf(*gamma);
-                    *h = out_low + (out_high - out_low) * t;
+                    *h = ((*h - lo) / span).clamp(0.0, 1.0);
                 });
-            }
-            Op::Invert => {
-                hf.data
-                    .par_iter_mut()
-                    .for_each(|h| *h = 1.0 - h.clamp(0.0, 1.0));
-            }
-            Op::AutoLevel {
-                low_percentile,
-                high_percentile,
-            } => {
-                let mut sorted = hf.data.clone();
-                sorted.sort_unstable_by(f32::total_cmp);
-                let lo = percentile_sorted(&sorted, *low_percentile);
-                let hi = percentile_sorted(&sorted, *high_percentile);
-                let span = hi - lo;
-                if span > 1e-9 {
-                    hf.data.par_iter_mut().for_each(|h| {
-                        *h = ((*h - lo) / span).clamp(0.0, 1.0);
-                    });
-                }
             }
         }
     }
@@ -997,6 +1091,14 @@ pub fn apply_ops(hf: &mut Heightfield, ops: &[Op]) -> Result<()> {
         return Err(TerraneError::Invalid(
             "internal error: grid size changed during operations".to_string(),
         ));
+    }
+    Ok(())
+}
+
+/// Apply a list of operations to a heightfield in order.
+pub fn apply_ops(hf: &mut Heightfield, ops: &[Op]) -> Result<()> {
+    for op in ops {
+        apply_op(hf, op, &OpInputs::default())?;
     }
     Ok(())
 }

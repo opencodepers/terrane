@@ -14,8 +14,8 @@ use terrane_core::generator::{
 };
 use terrane_core::maps::{self, MapKind};
 use terrane_core::{
-    erode_hydraulic, erode_thermal, format, generate, mesh, presets, strata_hardness,
-    ErosionParams, Heightfield, Meta, ThermalParams, VERSION,
+    apply_brush, erode_hydraulic, erode_thermal, format, generate, mesh, presets, strata_hardness,
+    BrushStroke, BrushTool, ErosionParams, Heightfield, Meta, NodeGraph, ThermalParams, VERSION,
 };
 
 /// MCP protocol version implemented by this server.
@@ -267,7 +267,16 @@ pub fn erosion_params_from_args(
 }
 
 fn save_and_report(hf: &Heightfield, out: &str, extra: Value) -> Result<Value, String> {
-    format::save(Path::new(out), hf).map_err(|e| e.to_string())?;
+    save_project_report(hf, None, out, extra)
+}
+
+fn save_project_report(
+    hf: &Heightfield,
+    graph: Option<&NodeGraph>,
+    out: &str,
+    extra: Value,
+) -> Result<Value, String> {
+    format::save_with_graph(Path::new(out), hf, graph).map_err(|e| e.to_string())?;
     let stats = hf.stats();
     let mut obj = serde_json::Map::new();
     obj.insert("output".into(), json!(out));
@@ -381,13 +390,23 @@ fn tool_thermal(args: &Value) -> Result<ToolOutput, String> {
 
 fn tool_info(args: &Value) -> Result<ToolOutput, String> {
     let input = req_str(args, "input")?;
-    let hf = format::load(Path::new(&input)).map_err(|e| e.to_string())?;
+    let project = format::load_project(Path::new(&input)).map_err(|e| e.to_string())?;
+    let hf = &project.heightfield;
     let stats = hf.stats();
     let size = std::fs::metadata(&input)
         .map(|m| m.len())
         .map_err(|e| e.to_string())?;
+    let (format_version, _) = format::read_header(Path::new(&input)).map_err(|e| e.to_string())?;
+    let graph = project.graph.as_ref().map(|g| {
+        json!({
+            "nodes": g.nodes.len(),
+            "connections": g.connections.len(),
+            "output": g.output_node().map(|n| n.id.clone()),
+        })
+    });
     let value = json!({
         "input": input,
+        "format_version": format_version,
         "width": stats.width,
         "height": stats.height,
         "min": stats.min,
@@ -401,6 +420,7 @@ fn tool_info(args: &Value) -> Result<ToolOutput, String> {
             "flow": !hf.maps.flow.is_empty(),
             "wetness": !hf.maps.wetness.is_empty(),
         },
+        "graph": graph,
     });
     Ok(ToolOutput { value, image: None })
 }
@@ -608,6 +628,123 @@ fn tool_render(args: &Value) -> Result<ToolOutput, String> {
     })
 }
 
+fn graph_from_tool_args(
+    args: &Value,
+) -> Result<(NodeGraph, Option<format::Project>, String), String> {
+    if let Some(v) = arg(args, "graph") {
+        if !v.is_object() {
+            return Err("argument 'graph' must be a JSON object".to_string());
+        }
+        let graph: NodeGraph =
+            serde_json::from_value(v.clone()).map_err(|e| format!("invalid 'graph': {e}"))?;
+        return Ok((graph, None, "graph".to_string()));
+    }
+    if let Some(path) = opt_str(args, "graph_path")? {
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| format!("cannot read graph file '{path}': {e}"))?;
+        let graph: NodeGraph = serde_json::from_str(&text)
+            .map_err(|e| format!("graph file '{path}' is not valid JSON: {e}"))?;
+        return Ok((graph, None, path));
+    }
+    if let Some(input) = opt_str(args, "input")? {
+        let project = format::load_project(Path::new(&input)).map_err(|e| e.to_string())?;
+        let graph = project.graph.clone().ok_or_else(|| {
+            format!("'{input}' has no embedded node graph (save one with terrane_graph_run)")
+        })?;
+        return Ok((graph, Some(project), input));
+    }
+    Err("give 'graph' (object), 'graph_path' or 'input' (project with embedded graph)".to_string())
+}
+
+fn tool_graph_validate(args: &Value) -> Result<ToolOutput, String> {
+    let (graph, _project, source) = graph_from_tool_args(args)?;
+    let result = graph.validate();
+    let errors: Vec<String> = match &result {
+        Ok(()) => Vec::new(),
+        Err(e) => vec![format!("{e}")],
+    };
+    let value = json!({
+        "source": source,
+        "valid": result.is_ok(),
+        "nodes": graph.nodes.len(),
+        "connections": graph.connections.len(),
+        "output": graph.output_node().map(|n| n.id.clone()),
+        "errors": errors,
+    });
+    Ok(ToolOutput { value, image: None })
+}
+
+fn tool_graph_run(args: &Value) -> Result<ToolOutput, String> {
+    let out = req_str(args, "out")?;
+    let (graph, project, _source) = graph_from_tool_args(args)?;
+    let (mut meta, default_w, default_h) = match &project {
+        Some(p) => (
+            p.heightfield.meta.clone(),
+            p.heightfield.width,
+            p.heightfield.height,
+        ),
+        None => (
+            Meta {
+                name: "terrain".to_string(),
+                world_size_m: 4096.0,
+                height_scale_m: 800.0,
+                sea_level_m: 0.0,
+                seed: 1,
+            },
+            512,
+            512,
+        ),
+    };
+    apply_meta_overrides(&mut meta, args)?;
+    let size = opt_usize(args, "size")?;
+    let w = opt_usize(args, "width")?.unwrap_or(size.unwrap_or(default_w));
+    let h = opt_usize(args, "height")?.unwrap_or(size.unwrap_or(default_h));
+    let result = graph.run(w, h, meta).map_err(|e| e.to_string())?;
+    let value = save_project_report(
+        &result.heightfield,
+        Some(&graph),
+        &out,
+        json!({
+            "graph": {
+                "nodes": graph.nodes.len(),
+                "connections": graph.connections.len(),
+                "evaluated_nodes": result.evaluated_nodes,
+                "order": result.order,
+            }
+        }),
+    )?;
+    Ok(ToolOutput { value, image: None })
+}
+
+fn tool_brush(args: &Value) -> Result<ToolOutput, String> {
+    let input = req_str(args, "input")?;
+    let out = req_str(args, "output")?;
+    let tool_name = opt_str(args, "tool")?.unwrap_or_else(|| "raise".to_string());
+    let tool = BrushTool::parse(&tool_name).map_err(|e| e.to_string())?;
+    let stroke = BrushStroke {
+        tool,
+        x: opt_f32(args, "x")?.unwrap_or(0.5),
+        y: opt_f32(args, "y")?.unwrap_or(0.5),
+        radius: opt_f32(args, "radius")?.unwrap_or(0.15),
+        strength: opt_f32(args, "strength")?.unwrap_or(0.2),
+        target: opt_f32(args, "target")?,
+    };
+    let project = format::load_project(Path::new(&input)).map_err(|e| e.to_string())?;
+    let mut hf = project.heightfield;
+    let report = apply_brush(&mut hf, &stroke).map_err(|e| e.to_string())?;
+    let value = save_project_report(
+        &hf,
+        project.graph.as_ref(),
+        &out,
+        json!({
+            "stroke": stroke,
+            "brush": report,
+            "graph_embedded": project.graph.is_some(),
+        }),
+    )?;
+    Ok(ToolOutput { value, image: None })
+}
+
 fn tool_list_presets() -> Result<ToolOutput, String> {
     let list: Vec<Value> = presets::list()
         .into_iter()
@@ -736,6 +873,37 @@ pub fn tool_definitions() -> Vec<Value> {
                 "backend": {"type": "string", "enum": ["auto", "vulkan", "gl"]},
             }), &["input", "output"]),
         }),
+        json!({
+            "name": "terrane_graph_validate",
+            "description": "Validate a node graph (generator, scalar, mask, operation, erosion, thermal and output nodes with typed ports). Give 'graph' as an object, 'graph_path' as a JSON file, or 'input' as a .terrane project with an embedded graph.",
+            "inputSchema": obj_schema(json!({
+                "graph": {"type": "object", "description": "Node graph JSON: format 'terrane-graph', version 1, nodes and connections"},
+                "graph_path": {"type": "string", "description": "Path to a graph JSON file"},
+                "input": {"type": "string", "description": "Path to a .terrane project with an embedded graph"},
+            }), &[]),
+        }),
+        json!({
+            "name": "terrane_graph_run",
+            "description": "Evaluate a node graph deterministically through terrane-core and save a .terrane v2 project with the graph embedded as JSON. Give 'graph', 'graph_path' or 'input' (project with embedded graph).",
+            "inputSchema": obj_schema(json!({
+                "graph": {"type": "object"},
+                "graph_path": string,
+                "input": string,
+                "out": {"type": "string", "description": "Output .terrane project path"},
+                "size": int, "width": int, "height": int,
+                "name": string,
+                "world_size_m": num, "height_scale_m": num, "sea_level_m": num, "seed": int,
+            }), &["out"]),
+        }),
+        json!({
+            "name": "terrane_brush",
+            "description": "Apply one brush dab (raise, lower, smooth or flatten) to a heightfield and save the result. Keeps an embedded node graph when the input is a project.",
+            "inputSchema": obj_schema(json!({
+                "input": string, "output": string,
+                "tool": {"type": "string", "enum": ["raise", "lower", "smooth", "flatten"]},
+                "x": num, "y": num, "radius": num, "strength": num, "target": num,
+            }), &["input", "output"]),
+        }),
     ]
 }
 
@@ -760,6 +928,9 @@ pub fn call_tool(name: &str, args: &Value) -> Result<ToolOutput, RpcError> {
         "terrane_maps" => tool_maps(&args).map_err(map_err),
         "terrane_export" => tool_export(&args).map_err(map_err),
         "terrane_render" => tool_render(&args).map_err(map_err),
+        "terrane_graph_validate" => tool_graph_validate(&args).map_err(map_err),
+        "terrane_graph_run" => tool_graph_run(&args).map_err(map_err),
+        "terrane_brush" => tool_brush(&args).map_err(map_err),
         other => Err(RpcError::new(-32602, format!("unknown tool '{other}'"))),
     }
 }
@@ -826,7 +997,7 @@ pub fn handle_request(req: &Value) -> Option<Value> {
                 "protocolVersion": PROTOCOL_VERSION,
                 "capabilities": { "tools": { "listChanged": false } },
                 "serverInfo": { "name": "terrane", "version": VERSION },
-                "instructions": "Terrane terrain studio. Use terrane_generate, terrane_erode, terrane_thermal, terrane_info, terrane_set_meta, terrane_maps, terrane_export and terrane_render. All paths are on the local machine. Renders are offscreen and work on llvmpipe."
+                "instructions": "Terrane terrain studio. Use terrane_generate, terrane_erode, terrane_thermal, terrane_info, terrane_set_meta, terrane_maps, terrane_export, terrane_render, terrane_graph_validate, terrane_graph_run and terrane_brush. All paths are on the local machine. Renders are offscreen and work on llvmpipe."
             }),
         )),
         "ping" => Some(rpc_result(id, json!({}))),

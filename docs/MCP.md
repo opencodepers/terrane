@@ -1,7 +1,8 @@
 # MCP server reference
 
 Terrane includes a Model Context Protocol server so AI clients and editors can
-drive terrain generation, erosion, export and rendering without the CLI.
+drive terrain generation, erosion, node graphs, brush edits, export and
+rendering without the CLI. There are 12 tools.
 
 Start it with either binary:
 
@@ -15,12 +16,12 @@ Both speak **newline-delimited JSON-RPC 2.0 over stdio**: one JSON object per
 line on stdin, one JSON object per line on stdout. Nothing else is written to
 stdout. The protocol version reported by `initialize` is `2024-11-05`.
 
-- `initialize` returns server info (`terrane-mcp`, version `0.1.0`), protocol
+- `initialize` returns server info (`terrane-mcp`, version `0.2.0`), protocol
   version and capabilities (`tools` only).
 - `notifications/initialized` is accepted silently (no response for a
   notification without an `id`).
 - `ping` returns an empty result object.
-- `tools/list` returns nine tools, each with a JSON input schema and
+- `tools/list` returns twelve tools, each with a JSON input schema and
   `additionalProperties: false`.
 - `tools/call` takes `{"name": "...", "arguments": {...}}` and returns
   `content`: a `text` block with pretty JSON, plus for `terrane_render` an
@@ -87,8 +88,10 @@ Run thermal erosion (talus relaxation) with optional hardness.
 
 ### terrane_info
 
-Report dimensions, metadata, height statistics and available maps.
-Arguments: `input` (string, required).
+Report dimensions, metadata, height statistics, available maps and the format
+version. Arguments: `input` (string, required). The result includes
+`format_version` and `graph` (`nodes`, `connections`, `output`) or `null` when
+no graph is embedded.
 
 ### terrane_set_meta
 
@@ -147,6 +150,54 @@ The result has a JSON text block (including `adapter`, `backend` and
 `elapsed_ms`) and a second content block:
 `{"type": "image", "mimeType": "image/png", "data": "<base64>"}`.
 
+### terrane_graph_validate
+
+Validate a node graph. Give exactly one source:
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `graph` | object | Node graph JSON (`format: "terrane-graph"`, `version: 1`, `nodes`, `connections`) |
+| `graph_path` | string | Path to a graph JSON file |
+| `input` | string | `.terrane` project with an embedded graph |
+
+The result is `{source, valid, nodes, connections, output, errors}`. An invalid
+graph is a normal result with `valid: false` and messages in `errors`, not a
+tool error. No source gives a tool error asking for `graph`, `graph_path` or
+`input`.
+
+### terrane_graph_run
+
+Evaluate a node graph and save a `.terrane` v2 project with the graph embedded.
+Takes `graph`, `graph_path` or `input` as above, plus:
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `out` | string, required | Output `.terrane` path |
+| `size`, `width`, `height` | integer | Grid dimensions (default: input project size, or 512) |
+| `name` | string | Terrain name |
+| `world_size_m`, `height_scale_m`, `sea_level_m` | number | Metadata |
+| `seed` | integer | Metadata seed |
+
+The result includes `output`, `width`, `height`, `meta`, `graph` (`nodes`,
+`connections`, `evaluated_nodes`, `order`), `size_bytes` and `elapsed_ms`.
+
+### terrane_brush
+
+Apply one brush dab and save the result; keeps an embedded graph.
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `input`, `output` | string, required | Input and output `.terrane` paths |
+| `tool` | `raise`, `lower`, `smooth`, `flatten` | Brush tool (default `raise`) |
+| `x`, `y` | number | Normalized center, 0..1 (default 0.5) |
+| `radius` | number | Fraction of the tile, > 0 and <= 1 (default 0.15) |
+| `strength` | number | 0..1 (default 0.2) |
+| `target` | number | Flatten target 0..1 (default mean under the brush) |
+
+The result includes `stroke`, `brush` (`tool`, `affected_cells`,
+`changed_cells`, `max_delta`, `mean_delta`), `graph_embedded`, `size_bytes`
+and `elapsed_ms`.
+
 ## Example session
 
 ```bash
@@ -170,6 +221,7 @@ before doing work. Examples of error text returned with `isError: true`:
 - `file format error: CRC32 checksum mismatch ...`
 - `map 'flow' is not available: run hydraulic erosion first ...`
 
-The protocol test suite (`crates/terrane-mcp/tests/protocol.rs`, 27 tests)
-covers initialization, ping, tool listing and schemas, every tool's happy path,
-bad arguments, unknown tools and methods, parse errors, and notifications.
+The protocol test suite (`crates/terrane-mcp/tests/protocol.rs`, 30 tests)
+covers initialization, ping, tool listing and schemas for all 12 tools, every
+tool's happy path, graph validation and execution, brush edits, bad arguments,
+unknown tools and methods, parse errors and notifications.

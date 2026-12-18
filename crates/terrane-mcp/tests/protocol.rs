@@ -59,7 +59,7 @@ fn ping_returns_empty_object() {
 fn tools_list_contains_all_tools_with_schemas() {
     let resp = handle_request(&rpc("tools/list", json!({}))).unwrap();
     let tools = resp["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 9);
+    assert_eq!(tools.len(), 12);
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     for expected in [
         "terrane_list_presets",
@@ -71,6 +71,9 @@ fn tools_list_contains_all_tools_with_schemas() {
         "terrane_maps",
         "terrane_export",
         "terrane_render",
+        "terrane_graph_validate",
+        "terrane_graph_run",
+        "terrane_brush",
     ] {
         assert!(names.contains(&expected), "missing tool {expected}");
     }
@@ -469,7 +472,7 @@ fn binary_session_over_stdio() {
     assert_eq!(lines.len(), 4, "notification must not get a response");
     assert_eq!(lines[0]["id"], 1);
     assert_eq!(lines[1]["id"], 2);
-    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 9);
+    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 12);
     assert_eq!(lines[2]["result"]["isError"], false);
     assert_eq!(lines[3]["result"]["isError"], false);
     assert!(out_file.exists());
@@ -481,4 +484,157 @@ fn binary_reports_parse_errors() {
     assert!(ok);
     let v: Value = serde_json::from_str(stdout.lines().next().unwrap()).unwrap();
     assert_eq!(v["error"]["code"], -32700);
+}
+
+fn simple_graph_value() -> Value {
+    json!({
+        "format": "terrane-graph",
+        "version": 1,
+        "nodes": [
+            {"id": "gen", "kind": {"type": "generator", "generator": {"type": "fbm", "seed": 7, "frequency": 2.6, "octaves": 6, "lacunarity": 2.0, "gain": 0.5, "offset": 0.0}}, "x": 0.0, "y": 0.0},
+            {"id": "out", "kind": {"type": "output"}, "x": 180.0, "y": 0.0}
+        ],
+        "connections": [
+            {"from": {"node": "gen", "port": "height"}, "to": {"node": "out", "port": "height"}}
+        ]
+    })
+}
+
+#[test]
+fn graph_validate_tool_reports_valid_and_invalid_graphs() {
+    let v = tool_json(
+        "terrane_graph_validate",
+        json!({"graph": simple_graph_value()}),
+    );
+    assert_eq!(v["valid"], true);
+    assert_eq!(v["nodes"], 2);
+    assert_eq!(v["connections"], 1);
+    assert_eq!(v["output"], "out");
+    assert_eq!(v["errors"].as_array().unwrap().len(), 0);
+
+    let bad = json!({"format": "terrane-graph", "version": 1, "nodes": [], "connections": []});
+    let v = tool_json("terrane_graph_validate", json!({"graph": bad}));
+    assert_eq!(v["valid"], false);
+    assert!(v["errors"][0]
+        .as_str()
+        .unwrap()
+        .contains("exactly one output"));
+
+    let result = tool_call("terrane_graph_validate", json!({}));
+    assert_eq!(result["isError"], true);
+    assert!(result["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("give 'graph'"));
+}
+
+#[test]
+fn graph_run_tool_saves_project_and_validate_reads_it() {
+    let dir = tempdir().unwrap();
+    let out = dir.path().join("mcp-graph.terrane");
+    let graph_path = dir.path().join("g.json");
+    std::fs::write(
+        &graph_path,
+        serde_json::to_string(&simple_graph_value()).unwrap(),
+    )
+    .unwrap();
+    let v = tool_json(
+        "terrane_graph_run",
+        json!({
+            "graph_path": graph_path,
+            "out": out,
+            "size": 64,
+            "name": "mcp graph",
+            "world_size_m": 2048.0,
+            "height_scale_m": 600.0,
+            "sea_level_m": 12.0,
+            "seed": 5
+        }),
+    );
+    assert_eq!(v["output"], out.display().to_string());
+    assert_eq!(v["width"], 64);
+    assert_eq!(v["meta"]["name"], "mcp graph");
+    assert_eq!(v["meta"]["world_size_m"], 2048.0);
+    assert_eq!(v["graph"]["nodes"], 2);
+    assert_eq!(v["graph"]["evaluated_nodes"], 2);
+    assert_eq!(v["graph"]["order"], json!(["gen", "out"]));
+
+    let info = tool_json("terrane_info", json!({"input": out}));
+    assert_eq!(info["format_version"], 2);
+    assert_eq!(info["graph"]["nodes"], 2);
+    assert_eq!(info["graph"]["output"], "out");
+
+    let val = tool_json("terrane_graph_validate", json!({"input": out}));
+    assert_eq!(val["valid"], true);
+
+    // Re-running from the project input uses its size and metadata.
+    let rerun = dir.path().join("rerun.terrane");
+    let v2 = tool_json("terrane_graph_run", json!({"input": out, "out": rerun}));
+    assert_eq!(v2["width"], 64);
+    assert_eq!(v2["meta"]["name"], "mcp graph");
+
+    let result = tool_call("terrane_graph_run", json!({"graph": simple_graph_value()}));
+    assert_eq!(result["isError"], true);
+    assert!(result["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("missing required argument 'out'"));
+}
+
+#[test]
+fn brush_tool_modifies_heightfield_and_keeps_embedded_graph() {
+    let dir = tempdir().unwrap();
+    let project = dir.path().join("p.terrane");
+    tool_json(
+        "terrane_graph_run",
+        json!({"graph": simple_graph_value(), "out": project, "size": 64}),
+    );
+    let before = tool_json("terrane_info", json!({"input": project}));
+    let brushed = dir.path().join("brushed.terrane");
+    let v = tool_json(
+        "terrane_brush",
+        json!({
+            "input": project,
+            "output": brushed,
+            "tool": "raise",
+            "x": 0.5,
+            "y": 0.5,
+            "radius": 0.25,
+            "strength": 1.0
+        }),
+    );
+    assert!(v["brush"]["changed_cells"].as_u64().unwrap() > 10);
+    assert!(v["brush"]["max_delta"].as_f64().unwrap() > 0.2);
+    assert_eq!(v["graph_embedded"], true);
+    let after = tool_json("terrane_info", json!({"input": brushed}));
+    assert_eq!(after["format_version"], 2);
+    assert_eq!(after["graph"]["nodes"], 2);
+    assert!(after["max"].as_f64().unwrap() > before["max"].as_f64().unwrap());
+
+    let flat = dir.path().join("flat.terrane");
+    tool_json("terrane_generate", json!({"out": flat, "size": 32}));
+    let flat_out = dir.path().join("flat_out.terrane");
+    let v = tool_json(
+        "terrane_brush",
+        json!({
+            "input": flat,
+            "output": flat_out,
+            "tool": "flatten",
+            "target": 0.25,
+            "radius": 0.4,
+            "strength": 1.0
+        }),
+    );
+    assert_eq!(v["brush"]["tool"], "flatten");
+    assert!(v["brush"]["changed_cells"].as_u64().unwrap() > 0);
+
+    let result = tool_call(
+        "terrane_brush",
+        json!({"input": flat, "output": flat_out, "tool": "melt"}),
+    );
+    assert_eq!(result["isError"], true);
+    assert!(result["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("unknown brush tool"));
 }

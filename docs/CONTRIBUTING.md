@@ -15,8 +15,12 @@ upgrade crates in a feature pull request.
 ```bash
 cargo build --release --locked
 ./target/release/terrane --version
+./target/release/terrane-app --version
 ./target/release/terrane new --preset alpine --size 256 --out /tmp/demo.terrane
 ./target/release/terrane render --in /tmp/demo.terrane --out /tmp/demo.png
+# Editor: run with a display, or render the UI offscreen with llvmpipe
+./target/release/terrane-app --open /tmp/demo.terrane
+./target/release/terrane-app --snapshot /tmp/editor.png --width 1440 --height 900 --backend vulkan
 ```
 
 ### Headless rendering on Linux
@@ -39,7 +43,15 @@ export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
 
 GPU render tests skip when no Vulkan adapter is found, so core and CLI work on
 any machine. Set `TERRANE_TEST_GPU=1` to make a missing adapter a failure; CI
-does this.
+does this. The editor's own unit tests (project, graph edits, undo/redo, brush,
+layout, font) need no display. The windowed smoke (`terrane-app --smoke`) needs
+an X server; CI runs it under `xvfb-run`. To try it locally:
+
+```bash
+sudo apt-get install -y xvfb
+VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json \
+  xvfb-run -a ./target/release/terrane-app --smoke --frames 3 --backend vulkan
+```
 
 ## Checks before you open a pull request
 
@@ -55,8 +67,8 @@ With a Vulkan driver present, also run the headless render tests:
 TERRANE_TEST_GPU=1 cargo test -p terrane-render --locked
 ```
 
-CI runs exactly these checks plus a headless render smoke test on
-`ubuntu-24.04`.
+CI runs exactly these checks plus a headless render smoke test and a windowed
+editor smoke test under Xvfb on `ubuntu-24.04`.
 
 ## Style
 
@@ -72,20 +84,26 @@ CI runs exactly these checks plus a headless render smoke test on
 - No network calls, no telemetry, no global mutable state.
 - Keep crate boundaries: data and CPU algorithms in `terrane-core`, GPU and
   shaders in `terrane-render`, command wiring in `terrane-cli`, MCP tool
-  schemas and dispatch in `terrane-mcp`. A future `terrane-app` editor will
-  depend on core and render, so do not put UI logic in them.
+  schemas and dispatch in `terrane-mcp`, and window/UI, editor state and
+  immediate-mode drawing in `terrane-app`. `terrane-app` depends on core and
+  render only; do not put UI logic in them. Graph evaluation must go through
+  `terrane-core::graph` so the editor, CLI and MCP stay bit-for-bit identical.
 
-## Tests
+## Tests (190 tests in 0.2.0)
 
 - Core tests live in `crates/terrane-core/tests/` and cover heightfields,
-  file format corruption, generator and operation rules, erosion determinism
-  across thread counts, thermal erosion and hardness, map sanity and mesh
-  geometry.
+  file format v1/v2 corruption, project round trips, generator and operation
+  rules, erosion determinism across thread counts, thermal erosion and
+  hardness, map sanity, mesh geometry, node graph validation/evaluation and
+  brush tools.
 - CLI tests in `crates/terrane-cli/tests/cli.rs` run the built binary end to end.
 - MCP tests in `crates/terrane-mcp/tests/protocol.rs` start the server and send
   JSON-RPC lines.
 - Render tests in `crates/terrane-render/tests/render.rs` check options,
   backend selection and PNG output when a Vulkan adapter is present.
+- Editor tests live in `crates/terrane-app/src/editor.rs` and `main.rs`
+  (headless state: graph edits, undo/redo, brush, save/reopen, layout and font)
+  and run with plain `cargo test --workspace`.
 - Add a test for every new behavior and every fixed bug. Keep tests fast; use
   small grids (64, 96, 128) except where resolution is the point.
 

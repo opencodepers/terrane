@@ -1,12 +1,15 @@
-//! Terrane core: heightfields, procedural generators, erosion, maps and mesh export.
+//! Terrane core: heightfields, procedural generators, erosion, maps, meshes,
+//! node graphs and brush edits.
 //!
 //! Everything in this crate is deterministic and headless. Generators, operations
 //! and thermal erosion are parallelised with rayon and produce bit-identical
 //! output for any thread count.
 
+pub mod brush;
 pub mod erosion;
 pub mod format;
 pub mod generator;
+pub mod graph;
 pub mod heightfield;
 pub mod maps;
 pub mod mesh;
@@ -14,12 +17,14 @@ pub mod noise;
 pub mod palette;
 pub mod presets;
 
+pub use brush::{apply_brush, BrushReport, BrushStroke, BrushTool};
 pub use erosion::{
     erode_hydraulic, erode_thermal, strata_hardness, ErosionParams, ErosionReport, ThermalParams,
     ThermalReport,
 };
-pub use format::{load, save};
-pub use generator::{apply_ops, generate, Generator, Op, Operand, Pipeline};
+pub use format::{load, load_project, save, save_project, Project};
+pub use generator::{apply_op, apply_ops, generate, Generator, Op, OpInputs, Operand, Pipeline};
+pub use graph::{Connection, Endpoint, GraphOutput, Node, NodeGraph, NodeKind, Port, PortType};
 pub use heightfield::{Heightfield, Maps, Meta, Stats};
 pub use mesh::{export_obj, export_stl, mesh_stride};
 

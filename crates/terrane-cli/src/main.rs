@@ -14,8 +14,8 @@ fn print_enabled() -> bool {
 }
 use terrane_core::maps::{self, MapKind};
 use terrane_core::{
-    erode_hydraulic, erode_thermal, format, generate, mesh, presets, strata_hardness,
-    ErosionParams, Heightfield, Meta, ThermalParams,
+    apply_brush, erode_hydraulic, erode_thermal, format, generate, mesh, presets, strata_hardness,
+    BrushStroke, BrushTool, ErosionParams, Heightfield, Meta, NodeGraph, ThermalParams,
 };
 
 #[derive(Parser, Debug)]
@@ -50,6 +50,10 @@ enum Command {
     Render(RenderArgs),
     /// Change metadata of a .terrane file
     SetMeta(SetMetaArgs),
+    /// Validate or run a node graph
+    Graph(GraphArgs),
+    /// Apply a brush dab to a heightfield
+    Brush(BrushArgs),
     /// Run a JSON file of jobs
     Batch(BatchArgs),
     /// Run the built-in MCP server over stdio
@@ -443,6 +447,104 @@ struct SetMetaArgs {
 }
 
 #[derive(Args, Debug)]
+struct GraphArgs {
+    #[command(subcommand)]
+    command: GraphCommand,
+}
+
+#[derive(Subcommand, Debug)]
+enum GraphCommand {
+    /// Validate a node graph file or an embedded project graph
+    Validate(GraphValidateArgs),
+    /// Evaluate a node graph and save a .terrane v2 project with the graph embedded
+    Run(GraphRunArgs),
+}
+
+#[derive(Args, Debug)]
+struct GraphValidateArgs {
+    /// Graph JSON file
+    #[arg(long)]
+    file: Option<PathBuf>,
+    /// .terrane project with an embedded graph
+    #[arg(long = "in")]
+    input: Option<PathBuf>,
+    /// Print JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct GraphRunArgs {
+    /// Graph JSON file
+    #[arg(long)]
+    file: Option<PathBuf>,
+    /// .terrane project with an embedded graph
+    #[arg(long = "in")]
+    input: Option<PathBuf>,
+    /// Output .terrane project
+    #[arg(long)]
+    out: PathBuf,
+    /// Square grid size (default: input project size, or 512)
+    #[arg(long)]
+    size: Option<usize>,
+    /// Grid width (overrides --size)
+    #[arg(long)]
+    width: Option<usize>,
+    /// Grid height (overrides --size)
+    #[arg(long)]
+    height: Option<usize>,
+    /// Terrain name
+    #[arg(long)]
+    name: Option<String>,
+    /// World size in metres
+    #[arg(long)]
+    world_size: Option<f32>,
+    /// Height scale in metres
+    #[arg(long)]
+    height_scale: Option<f32>,
+    /// Sea level in metres
+    #[arg(long)]
+    sea_level: Option<f32>,
+    /// Metadata seed (generator seeds live inside graph nodes)
+    #[arg(long)]
+    seed: Option<u64>,
+    /// Print JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct BrushArgs {
+    /// Input .terrane file
+    #[arg(long = "in")]
+    input: PathBuf,
+    /// Output .terrane file (may be the same path)
+    #[arg(long)]
+    out: PathBuf,
+    /// Tool: raise, lower, smooth, flatten
+    #[arg(long, default_value = "raise")]
+    tool: String,
+    /// Center X in normalized coordinates (0 to 1)
+    #[arg(long, default_value_t = 0.5)]
+    x: f32,
+    /// Center Y in normalized coordinates (0 to 1)
+    #[arg(long, default_value_t = 0.5)]
+    y: f32,
+    /// Radius as a fraction of the tile across (0 to 1)
+    #[arg(long, default_value_t = 0.15)]
+    radius: f32,
+    /// Strength (0 to 1)
+    #[arg(long, default_value_t = 0.2)]
+    strength: f32,
+    /// Target height for flatten in normalized units (default: mean under brush)
+    #[arg(long)]
+    target: Option<f32>,
+    /// Print JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
 struct BatchArgs {
     /// JSON plan with a jobs array
     #[arg(long)]
@@ -492,7 +594,16 @@ fn apply_meta_flags(
 }
 
 fn save_report(hf: &Heightfield, out: &Path, extra: Value) -> Result<Value> {
-    format::save(out, hf).context("cannot save .terrane file")?;
+    save_report_with_graph(hf, None, out, extra)
+}
+
+fn save_report_with_graph(
+    hf: &Heightfield,
+    graph: Option<&NodeGraph>,
+    out: &Path,
+    extra: Value,
+) -> Result<Value> {
+    format::save_with_graph(out, hf, graph).context("cannot save .terrane file")?;
     let stats = hf.stats();
     let size = std::fs::metadata(out).map(|m| m.len()).unwrap_or(0);
     let mut obj = Map::new();
@@ -829,12 +940,31 @@ fn cmd_thermal(args: ThermalArgs) -> Result<Value> {
 }
 
 fn cmd_info(args: InfoArgs) -> Result<Value> {
-    let hf = format::load(&args.input)
+    let project = format::load_project(&args.input)
         .with_context(|| format!("cannot load {}", args.input.display()))?;
+    let hf = &project.heightfield;
     let stats = hf.stats();
     let size = std::fs::metadata(&args.input)?.len();
+    let (format_version, _) = format::read_header(&args.input)?;
+    let graph = project.graph.as_ref().map(|g| {
+        json!({
+            "nodes": g.nodes.len(),
+            "connections": g.connections.len(),
+            "output": g.output_node().map(|n| n.id.clone()),
+            "node_types": {
+                "generator": g.nodes.iter().filter(|n| matches!(n.kind, terrane_core::NodeKind::Generator { .. })).count(),
+                "operation": g.nodes.iter().filter(|n| matches!(n.kind, terrane_core::NodeKind::Operation { .. })).count(),
+                "erosion": g.nodes.iter().filter(|n| matches!(n.kind, terrane_core::NodeKind::Erosion { .. })).count(),
+                "thermal": g.nodes.iter().filter(|n| matches!(n.kind, terrane_core::NodeKind::Thermal { .. })).count(),
+                "scalar": g.nodes.iter().filter(|n| matches!(n.kind, terrane_core::NodeKind::Scalar { .. })).count(),
+                "mask": g.nodes.iter().filter(|n| matches!(n.kind, terrane_core::NodeKind::Mask { .. })).count(),
+                "output": g.nodes.iter().filter(|n| matches!(n.kind, terrane_core::NodeKind::Output)).count(),
+            }
+        })
+    });
     let value = json!({
         "input": args.input.display().to_string(),
+        "format_version": format_version,
         "width": stats.width,
         "height": stats.height,
         "min": stats.min,
@@ -848,6 +978,7 @@ fn cmd_info(args: InfoArgs) -> Result<Value> {
             "flow": !hf.maps.flow.is_empty(),
             "wetness": !hf.maps.wetness.is_empty(),
         },
+        "graph": graph,
     });
     if !print_enabled() {
         return Ok(value);
@@ -856,6 +987,7 @@ fn cmd_info(args: InfoArgs) -> Result<Value> {
         println!("{}", serde_json::to_string_pretty(&value)?);
     } else {
         println!("File:       {}", args.input.display());
+        println!("Format:     .terrane v{format_version}");
         println!(
             "Size:       {} x {} ({} bytes)",
             stats.width, stats.height, size
@@ -876,6 +1008,215 @@ fn cmd_info(args: InfoArgs) -> Result<Value> {
             yes_no(!hf.maps.deposition.is_empty()),
             yes_no(!hf.maps.flow.is_empty()),
             yes_no(!hf.maps.wetness.is_empty())
+        );
+        match &project.graph {
+            Some(g) => println!(
+                "Graph:      embedded, {} nodes, {} connections, output '{}'",
+                g.nodes.len(),
+                g.connections.len(),
+                g.output_node().map(|n| n.id.as_str()).unwrap_or("-")
+            ),
+            None => println!("Graph:      none"),
+        }
+    }
+    Ok(value)
+}
+
+fn load_graph_source(
+    file: &Option<PathBuf>,
+    input: &Option<PathBuf>,
+) -> Result<(NodeGraph, Option<format::Project>, String)> {
+    match (file, input) {
+        (Some(_), Some(_)) => bail!("use either --file or --in, not both"),
+        (None, None) => bail!("give a graph with --file graph.json or --in project.terrane"),
+        (Some(path), None) => {
+            let text = std::fs::read_to_string(path)
+                .with_context(|| format!("cannot read graph file {}", path.display()))?;
+            let graph: NodeGraph = serde_json::from_str(&text)
+                .with_context(|| format!("graph file {} is not valid JSON", path.display()))?;
+            Ok((graph, None, path.display().to_string()))
+        }
+        (None, Some(path)) => {
+            let project = format::load_project(path)
+                .with_context(|| format!("cannot load {}", path.display()))?;
+            let graph = project.graph.clone().ok_or_else(|| {
+                anyhow!(
+                    "{} has no embedded node graph (save one with 'terrane graph run')",
+                    path.display()
+                )
+            })?;
+            Ok((graph, Some(project), path.display().to_string()))
+        }
+    }
+}
+
+fn cmd_graph_validate(args: GraphValidateArgs) -> Result<Value> {
+    let (graph, _project, source) = load_graph_source(&args.file, &args.input)?;
+    let result = graph.validate();
+    let errors: Vec<String> = match &result {
+        Ok(()) => Vec::new(),
+        Err(e) => vec![format!("{e}")],
+    };
+    let value = json!({
+        "source": source,
+        "valid": result.is_ok(),
+        "nodes": graph.nodes.len(),
+        "connections": graph.connections.len(),
+        "errors": errors,
+    });
+    if print_enabled() {
+        if args.json {
+            println!("{}", serde_json::to_string_pretty(&value)?);
+        } else if result.is_ok() {
+            println!(
+                "Graph is valid: {} nodes, {} connections",
+                graph.nodes.len(),
+                graph.connections.len()
+            );
+        } else {
+            println!(
+                "Graph is invalid: {} nodes, {} connections",
+                graph.nodes.len(),
+                graph.connections.len()
+            );
+            for e in &errors {
+                println!("  {e}");
+            }
+        }
+    }
+    if let Err(e) = result {
+        bail!("{e}");
+    }
+    Ok(value)
+}
+
+fn cmd_graph_run(args: GraphRunArgs) -> Result<Value> {
+    let (graph, project, _source) = load_graph_source(&args.file, &args.input)?;
+    let (mut meta, default_w, default_h) = match &project {
+        Some(p) => (
+            p.heightfield.meta.clone(),
+            p.heightfield.width,
+            p.heightfield.height,
+        ),
+        None => (
+            Meta {
+                name: file_stem(&args.out),
+                world_size_m: 4096.0,
+                height_scale_m: 800.0,
+                sea_level_m: 0.0,
+                seed: 1,
+            },
+            512,
+            512,
+        ),
+    };
+    apply_meta_flags(
+        &mut meta,
+        &args.name,
+        &args.world_size,
+        &args.height_scale,
+        &args.sea_level,
+    );
+    if let Some(seed) = args.seed {
+        meta.seed = seed;
+    }
+    let square = args.size.unwrap_or(default_w);
+    let w = args.width.unwrap_or(square);
+    let h = args.height.unwrap_or(if args.size.is_some() {
+        args.size.unwrap_or(default_h)
+    } else {
+        default_h
+    });
+    let started = Instant::now();
+    let out = graph.run(w, h, meta).map_err(|e| anyhow!("{e}"))?;
+    let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+    let value = save_report_with_graph(
+        &out.heightfield,
+        Some(&graph),
+        &args.out,
+        json!({
+            "graph": {
+                "nodes": graph.nodes.len(),
+                "connections": graph.connections.len(),
+                "evaluated_nodes": out.evaluated_nodes,
+                "order": out.order,
+            },
+            "elapsed_ms": elapsed,
+        }),
+    )?;
+    if !print_enabled() {
+        return Ok(value);
+    }
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&value)?);
+    } else {
+        println!(
+            "Ran graph ({} nodes, {} connections, {} evaluated) -> {} ({}x{}) in {:.0} ms",
+            graph.nodes.len(),
+            graph.connections.len(),
+            out.evaluated_nodes,
+            args.out.display(),
+            out.heightfield.width,
+            out.heightfield.height,
+            elapsed
+        );
+    }
+    Ok(value)
+}
+
+fn cmd_brush(args: BrushArgs) -> Result<Value> {
+    let project = format::load_project(&args.input)
+        .with_context(|| format!("cannot load {}", args.input.display()))?;
+    let mut hf = project.heightfield;
+    let tool = BrushTool::parse(&args.tool).map_err(|e| anyhow!("{e}"))?;
+    let stroke = BrushStroke {
+        tool,
+        x: args.x,
+        y: args.y,
+        radius: args.radius,
+        strength: args.strength,
+        target: args.target,
+    };
+    let started = Instant::now();
+    let report = apply_brush(&mut hf, &stroke).map_err(|e| anyhow!("{e}"))?;
+    let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+    format::save_with_graph(&args.out, &hf, project.graph.as_ref())
+        .context("cannot save .terrane file")?;
+    let stats = hf.stats();
+    let size = std::fs::metadata(&args.out).map(|m| m.len()).unwrap_or(0);
+    let value = json!({
+        "input": args.input.display().to_string(),
+        "output": args.out.display().to_string(),
+        "width": hf.width,
+        "height": hf.height,
+        "min": stats.min,
+        "max": stats.max,
+        "mean": stats.mean,
+        "meta": stats.meta,
+        "size_bytes": size,
+        "graph_embedded": project.graph.is_some(),
+        "stroke": stroke,
+        "brush": report,
+        "elapsed_ms": elapsed,
+    });
+    if !print_enabled() {
+        return Ok(value);
+    }
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&value)?);
+    } else {
+        println!(
+            "Brushed {} -> {} with {} at ({:.2}, {:.2}), radius {:.2}, strength {:.2}: {} cells changed, max delta {:.5} in {:.0} ms",
+            args.input.display(),
+            args.out.display(),
+            report.tool,
+            stroke.x,
+            stroke.y,
+            stroke.radius,
+            stroke.strength,
+            report.changed_cells,
+            report.max_delta,
+            elapsed
         );
     }
     Ok(value)
@@ -1218,7 +1559,7 @@ fn cmd_presets(args: PresetsArgs) -> Result<Value> {
 fn json_to_cli_args(cmd: &str, obj: &Map<String, Value>) -> Result<Vec<String>> {
     let mut argv = vec!["terrane".to_string(), cmd.to_string()];
     for (key, value) in obj {
-        if key == "cmd" || value.is_null() {
+        if key == "cmd" || key == "action" || value.is_null() {
             continue;
         }
         if let Value::Bool(false) = value {
@@ -1268,8 +1609,14 @@ fn cmd_batch(args: BatchArgs) -> Result<Value> {
             if cmd == "batch" || cmd == "mcp" {
                 bail!("batch job {i}: '{cmd}' cannot be nested in a batch");
             }
-            let argv = json_to_cli_args(cmd, obj)
+            let mut argv = json_to_cli_args(cmd, obj)
                 .with_context(|| format!("batch job {i} ('{cmd}') has invalid arguments"))?;
+            if cmd == "graph" {
+                let action = obj.get("action").and_then(|v| v.as_str()).ok_or_else(|| {
+                    anyhow!("batch job {i} ('graph') needs 'action': 'validate' or 'run'")
+                })?;
+                argv.insert(2, action.to_string());
+            }
             let cli = Cli::try_parse_from(&argv)
                 .map_err(|e| anyhow!("batch job {i} ('{cmd}'): {}", e.to_string().trim()))?;
             let result = run(cli).with_context(|| format!("batch job {i} ('{cmd}') failed"))?;
@@ -1322,6 +1669,11 @@ fn run(cli: Cli) -> Result<Option<Value>> {
         Command::Render(a) => Ok(Some(cmd_render(a)?)),
         Command::SetMeta(a) => Ok(Some(cmd_set_meta(a)?)),
         Command::Presets(a) => Ok(Some(cmd_presets(a)?)),
+        Command::Graph(a) => Ok(Some(match a.command {
+            GraphCommand::Validate(v) => cmd_graph_validate(v)?,
+            GraphCommand::Run(r) => cmd_graph_run(r)?,
+        })),
+        Command::Brush(a) => Ok(Some(cmd_brush(a)?)),
         Command::Batch(a) => Ok(Some(cmd_batch(a)?)),
         Command::Mcp => {
             terrane_mcp::serve_stdio().context("MCP server failed")?;

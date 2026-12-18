@@ -19,10 +19,15 @@ Commands:
   export    Export PNG, RAW, OBJ or STL
   render    Render a .terrane file offscreen with wgpu
   set-meta  Change metadata of a .terrane file
+  graph     Validate or run a node graph (validate, run)
+  brush     Apply a brush dab to a heightfield
   batch     Run a JSON file of jobs
   mcp       Run the built-in MCP server over stdio
   presets   List built-in terrain and erosion presets
 ```
+
+There are 14 top-level commands; `graph` has the subcommands `validate` and
+`run`.
 
 ## Common conventions
 
@@ -116,7 +121,66 @@ Print grid size, metadata, height range, statistics and stored maps.
 terrane info --in hills.terrane --json
 ```
 
-Flags: `--in` (required), `--json`.
+Flags: `--in` (required), `--json`. The JSON includes `format_version` (`1` or
+`2`) and, when the project embeds a node graph, `graph` with `nodes`,
+`connections`, `output`, `evaluated_nodes` and `node_types` counts. Plain text
+output prints the format version and a one-line graph summary.
+
+## graph validate
+
+Validate a node graph from a JSON file or from the graph embedded in a project.
+
+```bash
+terrane graph validate --file graph.json --json
+terrane graph validate --in project.terrane --json
+```
+
+Flags: `--file graph.json` or `--in project.terrane` (one is required), `--json`.
+The JSON result has `source`, `valid`, `nodes`, `connections`, `output` and
+`errors` (array of messages). All nodes, ports, type matches, single-input and
+cycle rules and the single output rule are checked; see [SPEC.md](SPEC.md)
+section 2.1 for the schema. An invalid graph prints the report and exits 1.
+
+## graph run
+
+Evaluate a node graph with `terrane-core` and save a `.terrane` v2 project with
+the graph embedded in the header.
+
+```bash
+terrane graph run --file graph.json --out alpine.terrane --size 512 \
+  --name alpine --world-size 4096 --height-scale 1150 --sea-level 69 --seed 7 --json
+terrane graph run --in alpine.terrane --out alpine2.terrane --json
+```
+
+Flags: `--file graph.json` or `--in project.terrane` (one is required), `--out`
+(required), `--size`, `--width`, `--height`, `--name`, `--world-size`,
+`--height-scale`, `--sea-level`, `--seed`, `--json`. Without `--in`, defaults
+are 512x512 and name from the output file stem. With `--in`, the project size
+and metadata are kept unless flags override them. The result includes `output`,
+`width`, `height`, `meta`, `graph` (`nodes`, `connections`, `evaluated_nodes`,
+`order`), `size_bytes` and `elapsed_ms`. Output is bit-identical to the
+equivalent `gen`/`erode`/`thermal` pipeline for the same graph, grid and
+metadata.
+
+## brush
+
+Apply one brush dab to a heightfield and save the result. Keeps any embedded
+node graph.
+
+```bash
+terrane brush --in alpine.terrane --out brushed.terrane --tool raise \
+  --x 0.5 --y 0.5 --radius 0.15 --strength 0.2 --json
+terrane brush --in flat.terrane --out flat2.terrane --tool flatten --target 0.3 --json
+```
+
+Flags: `--in` and `--out` (required; may be the same path), `--tool` (`raise`,
+`lower`, `smooth`, `flatten`; default `raise`), `--x`, `--y` (normalized
+`0..=1`, default 0.5), `--radius` (fraction of the tile, default 0.15),
+`--strength` (`0..=1`, default 0.2), `--target` (flatten target, default mean
+under the brush), `--json`. The result has `output`, `width`, `height`,
+`graph_embedded`, `brush` (`tool`, `affected_cells`, `changed_cells`,
+`max_delta`, `mean_delta`), `size_bytes` and `elapsed_ms`. See [SPEC.md](SPEC.md)
+section 2.2 for the brush formulas.
 
 ## maps
 
@@ -214,6 +278,18 @@ Flags: `--file` (required), `--json`. Jobs run in order and stop at the first
 failure with the job index and command in the error. `batch` and `mcp` cannot be
 nested. The JSON result has `file`, `count` and `jobs` (each with `index`,
 `cmd`, `result`).
+
+`graph` and `brush` jobs use the same argument names as their flags. A graph
+job needs `"action": "validate"` or `"action": "run"`:
+
+```json
+{
+  "jobs": [
+    {"cmd": "graph", "action": "run", "file": "graph.json", "out": "work/graph.terrane", "size": 512},
+    {"cmd": "brush", "in": "work/graph.terrane", "out": "work/brushed.terrane", "tool": "raise", "x": 0.5, "y": 0.5}
+  ]
+}
+```
 
 ## presets
 

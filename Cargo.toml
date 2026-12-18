@@ -5,10 +5,11 @@ members = [
     "crates/terrane-render",
     "crates/terrane-cli",
     "crates/terrane-mcp",
+    "crates/terrane-app",
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/opencodepers/terrane"
@@ -27,6 +28,7 @@ wgpu = "0.20.1"
 pollster = "0.3.0"
 bytemuck = { version = "1.23.0", features = ["derive"] }
 glam = "0.27.0"
+winit = "0.30.12"
 tempfile = "3.20.0"
 
 [profile.release]

@@ -48,7 +48,7 @@ fn gpu_available() -> bool {
 fn version_prints_crate_version() {
     let out = run_ok(&["--version"]);
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("0.1.0"), "version output: {text}");
+    assert!(text.contains("0.2.0"), "version output: {text}");
     assert!(text.contains("terrane"));
 }
 
@@ -57,8 +57,8 @@ fn help_lists_all_commands() {
     let out = run_ok(&["--help"]);
     let text = String::from_utf8_lossy(&out.stdout);
     for cmd in [
-        "new", "gen", "erode", "thermal", "info", "maps", "export", "render", "set-meta", "batch",
-        "mcp", "presets",
+        "new", "gen", "erode", "thermal", "info", "maps", "export", "render", "set-meta", "graph",
+        "brush", "batch", "mcp", "presets",
     ] {
         assert!(text.contains(cmd), "help is missing command {cmd}");
     }
@@ -792,4 +792,334 @@ fn mcp_subcommand_initializes() {
     let text = String::from_utf8_lossy(&out.stdout);
     let v: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
     assert_eq!(v["result"]["serverInfo"]["name"], "terrane");
+}
+
+fn simple_graph_json(seed: u64) -> String {
+    serde_json::to_string(&serde_json::json!({
+        "format": "terrane-graph",
+        "version": 1,
+        "nodes": [
+            {"id": "gen", "kind": {"type": "generator", "generator": {"type": "fbm", "seed": seed, "frequency": 2.6, "octaves": 6, "lacunarity": 2.0, "gain": 0.5, "offset": 0.0}}, "x": 0.0, "y": 0.0},
+            {"id": "out", "kind": {"type": "output"}, "x": 180.0, "y": 0.0}
+        ],
+        "connections": [
+            {"from": {"node": "gen", "port": "height"}, "to": {"node": "out", "port": "height"}}
+        ]
+    }))
+    .unwrap()
+}
+
+#[test]
+fn graph_validate_run_and_embed_roundtrip() {
+    let dir = tempdir().unwrap();
+    let graph_path = dir.path().join("graph.json");
+    fs::write(&graph_path, simple_graph_json(7)).unwrap();
+    let valid = run_json(&["graph", "validate", "--file", &s(&graph_path), "--json"]);
+    assert_eq!(valid["valid"], true);
+    assert_eq!(valid["nodes"], 2);
+    assert_eq!(valid["connections"], 1);
+    assert_eq!(valid["errors"].as_array().unwrap().len(), 0);
+
+    let project = dir.path().join("project.terrane");
+    let ran = run_json(&[
+        "graph",
+        "run",
+        "--file",
+        &s(&graph_path),
+        "--out",
+        &s(&project),
+        "--size",
+        "64",
+        "--name",
+        "graph project",
+        "--world-size",
+        "2000",
+        "--height-scale",
+        "500",
+        "--sea-level",
+        "25",
+        "--seed",
+        "9",
+        "--json",
+    ]);
+    assert_eq!(ran["width"], 64);
+    assert_eq!(ran["meta"]["name"], "graph project");
+    assert_eq!(ran["meta"]["world_size_m"], 2000.0);
+    assert_eq!(ran["meta"]["seed"], 9);
+    assert_eq!(ran["graph"]["nodes"], 2);
+    assert_eq!(ran["graph"]["evaluated_nodes"], 2);
+    assert_eq!(ran["graph"]["order"], serde_json::json!(["gen", "out"]));
+
+    let info = run_json(&["info", "--in", &s(&project), "--json"]);
+    assert_eq!(info["format_version"], 2);
+    assert_eq!(info["graph"]["nodes"], 2);
+    assert_eq!(info["graph"]["connections"], 1);
+    assert_eq!(info["graph"]["output"], "out");
+    assert_eq!(info["graph"]["node_types"]["generator"], 1);
+    assert_eq!(info["graph"]["node_types"]["output"], 1);
+
+    let from_project = run_json(&["graph", "validate", "--in", &s(&project), "--json"]);
+    assert_eq!(from_project["valid"], true);
+
+    let rerun = dir.path().join("rerun.terrane");
+    let out2 = run_json(&[
+        "graph",
+        "run",
+        "--in",
+        &s(&project),
+        "--out",
+        &s(&rerun),
+        "--json",
+    ]);
+    assert_eq!(out2["width"], 64);
+    assert_eq!(out2["meta"]["name"], "graph project");
+    let raw_a = dir.path().join("a.raw32");
+    let raw_b = dir.path().join("b.raw32");
+    run_ok(&[
+        "export",
+        "--in",
+        &s(&project),
+        "--out",
+        &s(&raw_a),
+        "--format",
+        "raw32",
+    ]);
+    run_ok(&[
+        "export",
+        "--in",
+        &s(&rerun),
+        "--out",
+        &s(&raw_b),
+        "--format",
+        "raw32",
+    ]);
+    assert_eq!(fs::read(&raw_a).unwrap(), fs::read(&raw_b).unwrap());
+}
+
+#[test]
+fn graph_run_matches_gen_cli_bit_for_bit() {
+    let dir = tempdir().unwrap();
+    let graph_path = dir.path().join("graph.json");
+    fs::write(&graph_path, simple_graph_json(7)).unwrap();
+    let graph_out = dir.path().join("graph.terrane");
+    run_ok(&[
+        "graph",
+        "run",
+        "--file",
+        &s(&graph_path),
+        "--out",
+        &s(&graph_out),
+        "--size",
+        "64",
+        "--json",
+    ]);
+    let gen_out = dir.path().join("gen.terrane");
+    run_ok(&[
+        "gen",
+        "--out",
+        &s(&gen_out),
+        "--generator",
+        "fbm",
+        "--size",
+        "64",
+        "--seed",
+        "7",
+        "--frequency",
+        "2.6",
+        "--octaves",
+        "6",
+        "--lacunarity",
+        "2.0",
+        "--gain",
+        "0.5",
+        "--json",
+    ]);
+    let raw_g = dir.path().join("graph.raw32");
+    let raw_c = dir.path().join("gen.raw32");
+    run_ok(&[
+        "export",
+        "--in",
+        &s(&graph_out),
+        "--out",
+        &s(&raw_g),
+        "--format",
+        "raw32",
+    ]);
+    run_ok(&[
+        "export",
+        "--in",
+        &s(&gen_out),
+        "--out",
+        &s(&raw_c),
+        "--format",
+        "raw32",
+    ]);
+    assert_eq!(fs::read(&raw_g).unwrap(), fs::read(&raw_c).unwrap());
+}
+
+#[test]
+fn graph_validate_reports_invalid_graphs_and_missing_source() {
+    let dir = tempdir().unwrap();
+    let bad = dir.path().join("bad.json");
+    fs::write(
+        &bad,
+        r#"{"format":"terrane-graph","version":1,"nodes":[{"id":"gen","kind":{"type":"generator","generator":{"type":"fbm","seed":1,"frequency":3.0,"octaves":7,"lacunarity":2.0,"gain":0.5,"offset":0.0}}}],"connections":[]}"#,
+    )
+    .unwrap();
+    let out = run(&["graph", "validate", "--file", &s(&bad), "--json"]);
+    assert!(!out.status.success());
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["valid"], false);
+    assert!(v["errors"][0]
+        .as_str()
+        .unwrap()
+        .contains("exactly one output"));
+
+    let out = run(&["graph", "validate", "--json"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("give a graph with"));
+}
+
+#[test]
+fn brush_cli_tools_are_deterministic_and_keep_graph() {
+    let dir = tempdir().unwrap();
+    let graph_path = dir.path().join("graph.json");
+    fs::write(&graph_path, simple_graph_json(7)).unwrap();
+    let project = dir.path().join("project.terrane");
+    run_ok(&[
+        "graph",
+        "run",
+        "--file",
+        &s(&graph_path),
+        "--out",
+        &s(&project),
+        "--size",
+        "64",
+        "--json",
+    ]);
+    let before = run_json(&["info", "--in", &s(&project), "--json"]);
+
+    let raised = dir.path().join("raised.terrane");
+    let v = run_json(&[
+        "brush",
+        "--in",
+        &s(&project),
+        "--out",
+        &s(&raised),
+        "--tool",
+        "raise",
+        "--x",
+        "0.5",
+        "--y",
+        "0.5",
+        "--radius",
+        "0.25",
+        "--strength",
+        "1.0",
+        "--json",
+    ]);
+    assert!(v["brush"]["changed_cells"].as_u64().unwrap() > 10);
+    assert!(v["brush"]["max_delta"].as_f64().unwrap() > 0.2);
+    assert_eq!(v["graph_embedded"], true);
+    let after = run_json(&["info", "--in", &s(&raised), "--json"]);
+    assert_eq!(after["format_version"], 2);
+    assert!(after["graph"]["nodes"].as_u64().unwrap() == 2);
+    assert!(after["max"].as_f64().unwrap() > before["max"].as_f64().unwrap());
+
+    // Same dab again gives the same file bytes.
+    let again = dir.path().join("again.terrane");
+    run_ok(&[
+        "brush",
+        "--in",
+        &s(&project),
+        "--out",
+        &s(&again),
+        "--tool",
+        "raise",
+        "--x",
+        "0.5",
+        "--y",
+        "0.5",
+        "--radius",
+        "0.25",
+        "--strength",
+        "1.0",
+        "--json",
+    ]);
+    assert_eq!(fs::read(&raised).unwrap(), fs::read(&again).unwrap());
+
+    let flat = dir.path().join("flat.terrane");
+    run_ok(&[
+        "new",
+        "--out",
+        &s(&flat),
+        "--size",
+        "64",
+        "--fill",
+        "0.5",
+        "--json",
+    ]);
+    let flat2 = dir.path().join("flat2.terrane");
+    let v = run_json(&[
+        "brush",
+        "--in",
+        &s(&flat),
+        "--out",
+        &s(&flat2),
+        "--tool",
+        "flatten",
+        "--target",
+        "0.3",
+        "--radius",
+        "0.4",
+        "--strength",
+        "1.0",
+        "--json",
+    ]);
+    assert!(v["brush"]["changed_cells"].as_u64().unwrap() > 0);
+    let info = run_json(&["info", "--in", &s(&flat2), "--json"]);
+    assert!((info["mean"].as_f64().unwrap() - 0.5).abs() < 0.1);
+    assert!(info["min"].as_f64().unwrap() < 0.5);
+
+    let out = run(&[
+        "brush",
+        "--in",
+        &s(&flat),
+        "--out",
+        &s(&flat2),
+        "--tool",
+        "melt",
+    ]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("unknown brush tool"));
+}
+
+#[test]
+fn batch_runs_graph_and_brush_jobs() {
+    let dir = tempdir().unwrap();
+    let graph_path = dir.path().join("graph.json");
+    fs::write(&graph_path, simple_graph_json(7)).unwrap();
+    let project = dir.path().join("batch.terrane");
+    let brushed = dir.path().join("brushed.terrane");
+    let plan = dir.path().join("plan.json");
+    let plan_json = serde_json::json!({
+        "jobs": [
+            {"cmd": "graph", "action": "run", "file": s(&graph_path), "out": s(&project), "size": 48},
+            {"cmd": "brush", "in": s(&project), "out": s(&brushed), "tool": "smooth", "x": 0.5, "y": 0.5, "radius": 0.3, "strength": 0.8}
+        ]
+    });
+    fs::write(&plan, serde_json::to_string(&plan_json).unwrap()).unwrap();
+    let v = run_json(&["batch", "--file", &s(&plan), "--json"]);
+    assert_eq!(v["count"], 2);
+    assert_eq!(v["jobs"][0]["cmd"], "graph");
+    assert_eq!(v["jobs"][0]["result"]["graph"]["nodes"], 2);
+    assert_eq!(v["jobs"][1]["cmd"], "brush");
+    assert!(
+        v["jobs"][1]["result"]["brush"]["changed_cells"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    let info = run_json(&["info", "--in", &s(&brushed), "--json"]);
+    assert_eq!(info["graph"]["nodes"], 2);
 }

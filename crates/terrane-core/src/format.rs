@@ -1,13 +1,17 @@
-//! Native `.terrane` file format, version 1.
+//! Native `.terrane` file format, version 2.
 //!
 //! Layout (little endian):
 //! - 8 bytes magic `TERRANE\0`
-//! - u32 version (1)
+//! - u32 version (`2`; version `1` files still load)
 //! - u32 header length in bytes
-//! - UTF-8 JSON header
+//! - UTF-8 JSON header, optionally with an embedded node graph
 //! - f32 payload, channels in header order (height first)
 //! - u32 CRC32 of every byte before the checksum
+//!
+//! Version 2 adds an optional `graph` field to the JSON header. A v1 file has
+//! no graph field and loads unchanged; saving it writes version 2.
 
+use crate::graph::NodeGraph;
 use crate::heightfield::{Heightfield, Maps, Meta};
 use crate::{Result, TerraneError};
 use serde::{Deserialize, Serialize};
@@ -18,7 +22,9 @@ use std::path::Path;
 /// File magic.
 pub const MAGIC: &[u8; 8] = b"TERRANE\0";
 /// Format version written by this build.
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
+/// Format versions this build can read.
+pub const SUPPORTED_VERSIONS: [u32; 2] = [1, 2];
 /// Extension used by Terrane files.
 pub const EXTENSION: &str = "terrane";
 
@@ -32,14 +38,33 @@ struct FileHeader {
     height: usize,
     channels: Vec<String>,
     meta: Meta,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    graph: Option<NodeGraph>,
 }
 
-/// Save a heightfield to a `.terrane` file.
+/// A `.terrane` project: a heightfield plus an optional embedded node graph.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Project {
+    /// The terrain grid.
+    pub heightfield: Heightfield,
+    /// Node graph stored in the file, when present.
+    pub graph: Option<NodeGraph>,
+}
+
+/// Save a heightfield to a `.terrane` v2 file (without a graph).
 ///
 /// The write is buffered and writes one contiguous payload, so a 4096x4096
 /// heightfield saves in a single pass.
 pub fn save(path: &Path, hf: &Heightfield) -> Result<()> {
+    save_with_graph(path, hf, None)
+}
+
+/// Save a heightfield and optional node graph as a `.terrane` v2 project.
+pub fn save_with_graph(path: &Path, hf: &Heightfield, graph: Option<&NodeGraph>) -> Result<()> {
     hf.validate()?;
+    if let Some(g) = graph {
+        g.validate()?;
+    }
     let cells = hf.cells();
     let include_maps = hf.maps.erosion.len() == cells
         && hf.maps.deposition.len() == cells
@@ -57,6 +82,7 @@ pub fn save(path: &Path, hf: &Heightfield) -> Result<()> {
         height: hf.height,
         channels,
         meta: hf.meta.clone(),
+        graph: graph.cloned(),
     };
     let header_bytes = serde_json::to_vec(&header)
         .map_err(|e| TerraneError::Format(format!("cannot encode header: {e}")))?;
@@ -92,18 +118,34 @@ pub fn save(path: &Path, hf: &Heightfield) -> Result<()> {
     Ok(())
 }
 
-/// Load a heightfield from a `.terrane` file.
+/// Save a project (heightfield plus optional graph) as `.terrane` v2.
+pub fn save_project(path: &Path, project: &Project) -> Result<()> {
+    save_with_graph(path, &project.heightfield, project.graph.as_ref())
+}
+
+/// Load a heightfield from a `.terrane` file. Version 1 and 2 files both load;
+/// an embedded graph is ignored. Use [`load_project`] to keep the graph.
 ///
 /// Returns clear errors for bad magic, unsupported versions, truncated data,
 /// malformed headers, unknown channels and checksum mismatches.
 pub fn load(path: &Path) -> Result<Heightfield> {
-    let mut bytes = Vec::new();
-    File::open(path)?.read_to_end(&mut bytes)?;
-    parse(&bytes)
+    load_project(path).map(|p| p.heightfield)
 }
 
-/// Parse `.terrane` bytes. See [`load`].
+/// Load a `.terrane` project including its embedded graph, when present.
+pub fn load_project(path: &Path) -> Result<Project> {
+    let mut bytes = Vec::new();
+    File::open(path)?.read_to_end(&mut bytes)?;
+    parse_project(&bytes)
+}
+
+/// Parse `.terrane` bytes into a heightfield. See [`load`].
 pub fn parse(bytes: &[u8]) -> Result<Heightfield> {
+    parse_project(bytes).map(|p| p.heightfield)
+}
+
+/// Parse `.terrane` bytes into a project. See [`load_project`].
+pub fn parse_project(bytes: &[u8]) -> Result<Project> {
     if bytes.len() < 8 {
         return Err(TerraneError::Format(format!(
             "file is too short to be a Terrane file ({} bytes)",
@@ -121,14 +163,14 @@ pub fn parse(bytes: &[u8]) -> Result<Heightfield> {
         ));
     }
     let version = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
-    if version != FORMAT_VERSION {
+    if !SUPPORTED_VERSIONS.contains(&version) {
         let hint = if version > FORMAT_VERSION {
             "this file was written by a newer Terrane"
         } else {
             "this is an older or unknown Terrane version"
         };
         return Err(TerraneError::Format(format!(
-            "unsupported Terrane file version {version} (this build reads version {FORMAT_VERSION}; {hint})"
+            "unsupported Terrane file version {version} (this build reads versions 1 and 2; {hint})"
         )));
     }
     let header_len = u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]) as usize;
@@ -150,6 +192,11 @@ pub fn parse(bytes: &[u8]) -> Result<Heightfield> {
             "unexpected header format '{}' (expected 'terrane')",
             header.format
         )));
+    }
+    if let Some(graph) = &header.graph {
+        graph
+            .validate()
+            .map_err(|e| TerraneError::Format(format!("invalid node graph in header: {e}")))?;
     }
     if header.width == 0 || header.height == 0 {
         return Err(TerraneError::Format(format!(
@@ -259,7 +306,10 @@ pub fn parse(bytes: &[u8]) -> Result<Heightfield> {
         meta: header.meta,
     };
     hf.validate()?;
-    Ok(hf)
+    Ok(Project {
+        heightfield: hf,
+        graph: header.graph,
+    })
 }
 
 /// Read the header only, without decoding the payload.

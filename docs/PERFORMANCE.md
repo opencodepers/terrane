@@ -16,7 +16,7 @@ from another machine. No speed is claimed for hardware that was not measured.
 | GPU | none; Mesa lavapipe software Vulkan |
 | Renderer reported by wgpu | `llvmpipe (LLVM 20.1.2, 256 bits)`, backend Vulkan |
 | Toolchain | Rust 1.88.0, release profile (thin LTO, codegen-units 1, panic abort) |
-| Binary | `terrane 0.1.0` built on this VM |
+| Binary | `terrane 0.2.0` and `terrane-app 0.2.0` built on this VM (0.1.0 tables below were measured on the same VM in the 0.1.0 session) |
 
 This is a shared cloud VM. Results are single runs from one session on
 2026-12-18, not averages, and they vary with host load: an earlier full run in
@@ -115,6 +115,55 @@ numbers and must not be read as GPU performance. The full-colour shader marches
 self-shadow rays, horizon ambient occlusion (12 directions) and water per pixel,
 so it costs more than the wireframe path on a CPU rasteriser.
 
+## Editor, node graph and brush (v0.2.0)
+
+VM: **Freebuff cloud VM `tl9amwnysw` - 2 vCPU AMD Ryzen 7 3800X, 3.8 GiB RAM,
+Linux x86_64, no display, no hardware GPU**. Command:
+`scripts/bench-editor.sh`. Adapter reported by wgpu:
+`llvmpipe (LLVM 20.1.2, 256 bits)`, Vulkan backend (Mesa lavapipe software
+rasteriser). Release build. These are CPU software-rasteriser numbers for one
+VM class; they are **not** hardware GPU timings and the editor was not run on a
+physical GPU.
+
+Preview benchmark (`terrane-app --bench-preview --width 1440 --height 900
+--frames 5 --backend vulkan`, viewport 728x852): the default eight-node alpine
+graph (512x512, 30,000-droplet hydraulic erosion, 12 thermal iterations with
+strata 9) is evaluated once, then frames are rendered offscreen through the
+same `LiveTerrain` + UI path as the window.
+
+| Task | Time |
+| --- | --- |
+| Graph evaluation in editor (8 nodes, 512x512, includes 30k erosion) | 1,560 ms |
+| Interactive frame at 0.4 preview scale (5 frames, average) | 82.3 ms |
+| Interactive frame, first frame (includes first draw / warm-up) | 160.5 ms |
+| Interactive frames after warm-up (4 frames) | 56.4 to 78.4 ms |
+| Refine step at 0.65 scale | 139.2 ms |
+| Refine to full 1.0 scale | 286.0 ms |
+| Offscreen editor snapshot 1440x900 (process wall time) | 2.32 s |
+| Offscreen editor snapshot 960x640 (process wall time) | 2.14 s |
+
+CLI graph and brush paths (default eight-node alpine graph, 512x512):
+
+| Task | Time | Notes |
+| --- | --- | --- |
+| `terrane graph run` 8 nodes, 512x512 | 1,766 ms | includes evaluation, save; JSON `elapsed_ms` 1,758.7 (evaluation only) |
+| `terrane graph run --in` re-run from project | 1,589 ms | includes load, evaluation, save |
+| `terrane brush` one raise dab, 512x512 | 23 ms | 18,464 affected cells, 18,450 changed; JSON `elapsed_ms` 1.64 ms, the rest is load/save of 5.2 MB |
+| Maximum raise delta, strength 0.2 | 0.04999 | normalized height units (strength * 0.25 at the centre) |
+| Mean raise delta | 0.01501 | normalized height units |
+
+The preview strategy is reduced resolution (0.4 scale) while orbiting or
+dragging, then a refine step at 0.65 and a full-resolution frame when idle. On
+llvmpipe a 0.4-scale frame is still about 60 ms, so interaction is usable but
+not smooth on this software rasteriser; on a hardware GPU this cost was not
+measured. Snapshot images in `examples/renders/editor*.png` come from the
+offscreen snapshot mode on llvmpipe, which is reliable on this headless VM.
+
+The windowed path (`--smoke --frames 3`, real winit window under Xvfb) is run in
+GitHub Actions CI on ubuntu-24.04 with lavapipe. It could not be run on the
+build VM itself (no X server and no root to install Xvfb), so its timing is not
+recorded here and the editor was run on one machine class only.
+
 ## What is not measured
 
 - Any hardware GPU (NVIDIA, AMD, Intel, Apple) render time.
@@ -123,3 +172,7 @@ so it costs more than the wireframe path on a CPU rasteriser.
 - 8192x8192 grids (accepted by format and code, not benchmarked).
 - Erosion on 4096x4096 (generation and memory were measured at 4096, erosion
   was measured at 1024 and 2048 only).
+- Interactive editor frame rate on hardware GPUs, and windowed editor timing on
+  the VM (the windowed smoke test runs only in CI under Xvfb).
+- Windows and macOS windowed editor runs; those binaries do not include the
+  editor in 0.2.0 (see DECISIONS.md and the README).

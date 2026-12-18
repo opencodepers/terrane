@@ -1,7 +1,7 @@
 # Decisions
 
-Short records of the choices behind Terrane 0.1.0. Each entry says what was
-decided and why.
+Short records of the choices behind Terrane. Entries D1 to D15 were written
+for 0.1.0; D16 to D21 cover 0.2.0. Each entry says what was decided and why.
 
 ## D1. Rust workspace with four crates, no editor in 0.1.0
 
@@ -10,6 +10,9 @@ the shaders, `terrane-cli` provides the `terrane` binary and `terrane-mcp`
 provides the MCP server library and `terrane-mcp` binary. No crate depends on a
 window system. A future `terrane-app` editor will depend on core and render
 without changing their public shapes, and the CLI/MCP can reuse the same core.
+
+D1 was superseded in 0.2.0 by D16: the workspace now has a fifth crate,
+`terrane-app`, which depends on core and render only.
 
 ## D2. Normalized float32 heights with separate metric metadata
 
@@ -133,3 +136,77 @@ existing release if one was created first from the GitHub UI.
 
 Terrane is MIT licensed with no network calls in any crate. Build and release
 notes stay in the repository and GitHub release; nothing is sent to paste bins.
+
+## D16. Fifth crate `terrane-app` with a custom immediate-mode UI
+
+The editor is a new workspace crate, `terrane-app`, using winit 0.30 for the
+window and wgpu 0.20 for drawing. It depends on `terrane-core` and
+`terrane-render`; no UI code lives in those crates. The UI is drawn by a small
+custom immediate-mode renderer (one instanced quad pipeline in `ui.rs` with
+solid, bitmap-font and scene-image modes) instead of egui or another toolkit.
+This keeps the dependency tree small and deterministic, gives exact control
+over the Meridian look and lets the same draw code render to a window or to an
+offscreen texture for snapshots. Type is a built-in 5x7 bitmap font built into
+a texture atlas; icons are drawn lines and shapes, with no emoji or typed glyph
+icons.
+
+## D17. `.terrane` version 2 embeds the node graph as JSON
+
+Version 2 keeps the v1 preamble, payload layout and CRC32 unchanged and adds
+one optional `graph` field to the JSON header. Readers accept v1 and v2; writers
+always write v2. A version 1 file loads with `graph = None` and is rewritten as
+v2 on the next save; in the editor it gets a minimal starter graph so the user
+can re-run generation. The graph is validated on load and on save, so an
+invalid graph never reaches disk. Keeping graph JSON in the header means the
+existing single-pass payload code, maps, exports and all CLI/MCP commands keep
+working on project files with no format branch. Section 2.1 of SPEC.md is the
+schema.
+
+## D18. One graph evaluator in `terrane-core::graph`
+
+`NodeGraph::run` validates the graph, topologically orders only the output
+node's ancestors, and evaluates each node with the same core functions as the
+CLI: generators, `apply_op` (new, shared by `apply_ops` and graph operation
+nodes), `erode_hydraulic` and `erode_thermal` with
+`strata_hardness(seed + 41, N)`. Connected scalar/mask inputs override the
+matching stored parameter before `apply_op`, and unconnected inputs keep the
+stored value, so a graph with no overrides matches the equivalent `gen --ops`
+pipeline bit for bit. Tests compare graph output bytes with CLI `gen` output
+and editor evaluation with `NodeGraph::run`. The graph schema allows
+unreachable nodes (so adding a node in the editor does not invalidate the
+project); only the output ancestors are evaluated.
+
+## D19. Brush edits in core, snapshot undo in the editor
+
+Brush formulas live in `terrane-core::brush::apply_brush` so the editor, CLI,
+MCP and batch share one deterministic implementation. A dab is a normalized
+center, radius as a fraction of the tile, strength in `0..=1`, smoothstep
+falloff, raise/lower capped at 0.25 per dab, 3x3 smooth and flatten to a target
+or the weighted mean under the brush; output clamps to `[0, 1]` and erosion
+maps are untouched. The editor uses snapshot undo/redo capped at 32 entries
+(graph plus heightfield per snapshot) and records one step per drag via
+`begin_drag`/`end_drag`, which keeps the implementation simple and exact
+(heights restore bit for bit) at the cost of memory proportional to grid size
+times history depth.
+
+## D20. Realtime preview: reduced resolution while interacting, then refine
+
+While orbiting or dragging, the viewport renders the terrain shader at reduced
+preview resolution; when the pointer is idle the preview steps to a mid
+resolution and then to full resolution. On the software Vulkan (llvmpipe) test
+VM even the reduced frame is slow (see PERFORMANCE.md), so these numbers
+describe CPU rasterisation only. `--bench-preview` measures interactive
+(0.4 scale), mid (0.65) and full (1.0) frames through the same offscreen path
+as the window, and `--snapshot` renders the full UI offscreen to PNG.
+
+## D21. Windowed path tested under Xvfb in CI; still renders are offscreen
+
+The editor cannot open a window on the headless build VM (no X server and no
+sudo to install Xvfb), so its windowed event loop is exercised only in CI: the
+workflow installs `xvfb` and runs `xvfb-run ... terrane-app --smoke --frames 3
+--backend vulkan`, which opens the winit window on llvmpipe, renders frames,
+applies a brush dab and an undo and exits with a JSON result. Showcase images
+(`examples/renders/editor*.png`) come from the offscreen snapshot mode of the
+release binary through `scripts/build-showcase.sh`, which uses the same layout
+and draw code as the window. This is stated in PERFORMANCE.md: the editor was
+run on one machine class and macOS/Windows windowed runs are unverified.

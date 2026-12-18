@@ -13,6 +13,10 @@ use std::path::Path;
 use terrane_core::{Heightfield, Result as CoreResult};
 use wgpu::util::DeviceExt;
 
+pub mod live;
+
+pub use live::LiveTerrain;
+
 const TERRAIN_SHADER: &str = include_str!("terrain.wgsl");
 const WIRE_SHADER: &str = include_str!("wire.wgsl");
 
@@ -345,7 +349,7 @@ pub fn probe_adapter(backend: RenderBackend) -> Result<(String, String)> {
     Ok((info.name, format!("{:?}", info.backend)))
 }
 
-fn percentile_high(values: &[f32], pct: f32) -> f32 {
+pub(crate) fn percentile_high(values: &[f32], pct: f32) -> f32 {
     if values.is_empty() {
         return 0.0;
     }
@@ -355,7 +359,7 @@ fn percentile_high(values: &[f32], pct: f32) -> f32 {
     sorted[t]
 }
 
-fn normalize_maps(hf: &Heightfield) -> Vec<f32> {
+pub(crate) fn normalize_maps(hf: &Heightfield) -> Vec<f32> {
     let cells = hf.cells();
     let maps = hf.maps.filled(cells);
     let ero_hi = percentile_high(&maps.erosion, 99.5).max(1e-12);
@@ -373,7 +377,7 @@ fn normalize_maps(hf: &Heightfield) -> Vec<f32> {
     out
 }
 
-fn base_colour(c: [u8; 3]) -> [f32; 4] {
+pub(crate) fn base_colour(c: [u8; 3]) -> [f32; 4] {
     // Convert sRGB palette colours to linear floats for the shader.
     let l = |v: u8| -> f32 {
         let s = v as f32 / 255.0;

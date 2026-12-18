@@ -1,0 +1,629 @@
+//! Immediate-mode 2D renderer for the editor UI (panels, text, icons, graph
+//! and the viewport image). One instanced quad pipeline draws everything.
+
+use crate::font;
+use bytemuck::{Pod, Zeroable};
+use std::borrow::Cow;
+
+const UI_SHADER: &str = r#"
+struct Uniforms {
+  screen: vec4<f32>,
+};
+@group(0) @binding(0) var<uniform> U: Uniforms;
+@group(0) @binding(1) var font_tex: texture_2d<f32>;
+@group(0) @binding(2) var scene_tex: texture_2d<f32>;
+@group(0) @binding(3) var samp_nearest: sampler;
+@group(0) @binding(4) var samp_linear: sampler;
+
+struct Instance {
+  @location(0) p0: vec2<f32>,
+  @location(1) p1: vec2<f32>,
+  @location(2) p2: vec2<f32>,
+  @location(3) uv: vec4<f32>,
+  @location(4) color: vec4<f32>,
+  @location(5) mode: f32,
+};
+
+struct VsOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+  @location(1) color: vec4<f32>,
+  @location(2) mode: f32,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) vi: u32, inst: Instance) -> VsOut {
+  var corners = array<vec2<f32>, 6>(
+    vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0),
+    vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 1.0)
+  );
+  let c = corners[vi];
+  let px = inst.p0 + c.x * (inst.p1 - inst.p0) + c.y * (inst.p2 - inst.p0);
+  var out: VsOut;
+  out.pos = vec4<f32>(px.x / U.screen.x * 2.0 - 1.0, 1.0 - px.y / U.screen.y * 2.0, 0.0, 1.0);
+  out.uv = vec2<f32>(mix(inst.uv.x, inst.uv.z, c.x), mix(inst.uv.y, inst.uv.w, c.y));
+  out.color = inst.color;
+  out.mode = inst.mode;
+  return out;
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+  let fa = textureSample(font_tex, samp_nearest, in.uv).r;
+  let sc = textureSample(scene_tex, samp_linear, in.uv).rgb;
+  if (in.mode < 0.5) {
+    return in.color;
+  }
+  if (in.mode < 1.5) {
+    return vec4<f32>(in.color.rgb, in.color.a * fa);
+  }
+  return vec4<f32>(sc, 1.0);
+}
+"#;
+
+/// Convert an sRGB byte colour to linear floats for an sRGB target.
+pub fn col(c: [u8; 3]) -> [f32; 4] {
+    let l = |v: u8| (v as f32 / 255.0).powf(2.2);
+    [l(c[0]), l(c[1]), l(c[2]), 1.0]
+}
+
+/// Same as [`col`] with an explicit alpha.
+pub fn col_a(c: [u8; 3], a: f32) -> [f32; 4] {
+    let mut v = col(c);
+    v[3] = a;
+    v
+}
+
+/// Meridian palette shortcuts (sRGB bytes).
+pub mod colours {
+    use terrane_core::palette as p;
+    pub const INK: [u8; 3] = p::INK.rgb;
+    pub const DEEP: [u8; 3] = p::DEEP.rgb;
+    pub const SEA: [u8; 3] = p::SEA.rgb;
+    pub const MERIDIAN: [u8; 3] = p::MERIDIAN.rgb;
+    pub const SHALLOW: [u8; 3] = p::SHALLOW.rgb;
+    pub const SNOW: [u8; 3] = p::SNOW.rgb;
+    pub const ROCK: [u8; 3] = p::ROCK.rgb;
+    pub const ROCK_DARK: [u8; 3] = p::ROCK_DARK.rgb;
+    pub const AMBER: [u8; 3] = p::AMBER.rgb;
+    pub const FLOW: [u8; 3] = p::FLOW.rgb;
+    pub const EROSION: [u8; 3] = p::EROSION.rgb;
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Instance {
+    p0: [f32; 2],
+    p1: [f32; 2],
+    p2: [f32; 2],
+    uv: [f32; 4],
+    color: [f32; 4],
+    mode: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct ScreenUniform {
+    screen: [f32; 4],
+}
+
+/// 2D UI renderer bound to a wgpu device and target format.
+pub struct UiRenderer {
+    pipeline: wgpu::RenderPipeline,
+    bgl: wgpu::BindGroupLayout,
+    uniform_buf: wgpu::Buffer,
+    font_tex: wgpu::Texture,
+    scene_tex: wgpu::Texture,
+    scene_view: wgpu::TextureView,
+    scene_size: (u32, u32),
+    bind_group: wgpu::BindGroup,
+    sampler_nearest: wgpu::Sampler,
+    sampler_linear: wgpu::Sampler,
+    instance_buf: wgpu::Buffer,
+    capacity: usize,
+    instances: Vec<Instance>,
+    screen: [f32; 2],
+}
+
+impl UiRenderer {
+    /// Create the UI pipeline, font atlas and a 2x2 placeholder scene texture.
+    pub fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        target_format: wgpu::TextureFormat,
+    ) -> Self {
+        let font_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("ui font atlas"),
+            size: wgpu::Extent3d {
+                width: font::ATLAS_W,
+                height: font::ATLAS_H,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let atlas = font::atlas();
+        queue.write_texture(
+            wgpu::ImageCopyTexture {
+                texture: &font_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &atlas,
+            wgpu::ImageDataLayout {
+                offset: 0,
+                bytes_per_row: Some(font::ATLAS_W),
+                rows_per_image: Some(font::ATLAS_H),
+            },
+            wgpu::Extent3d {
+                width: font::ATLAS_W,
+                height: font::ATLAS_H,
+                depth_or_array_layers: 1,
+            },
+        );
+        let scene_tex = create_scene_texture(device, 2, 2);
+        let scene_view = scene_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ui screen uniform"),
+            size: std::mem::size_of::<ScreenUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let sampler_nearest = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("ui nearest"),
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            ..Default::default()
+        });
+        let sampler_linear = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("ui linear"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ui bind group layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                texture_entry(1),
+                texture_entry(2),
+                sampler_entry(3),
+                sampler_entry(4),
+            ],
+        });
+        let bind_group = make_bind_group(
+            device,
+            &bgl,
+            &uniform_buf,
+            &font_tex,
+            &scene_view,
+            &sampler_nearest,
+            &sampler_linear,
+        );
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("ui shader"),
+            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(UI_SHADER)),
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("ui pipeline layout"),
+            bind_group_layouts: &[&bgl],
+            push_constant_ranges: &[],
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("ui pipeline"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: "vs_main",
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<Instance>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &[
+                        wgpu::VertexAttribute {
+                            offset: 0,
+                            shader_location: 0,
+                            format: wgpu::VertexFormat::Float32x2,
+                        },
+                        wgpu::VertexAttribute {
+                            offset: 8,
+                            shader_location: 1,
+                            format: wgpu::VertexFormat::Float32x2,
+                        },
+                        wgpu::VertexAttribute {
+                            offset: 16,
+                            shader_location: 2,
+                            format: wgpu::VertexFormat::Float32x2,
+                        },
+                        wgpu::VertexAttribute {
+                            offset: 24,
+                            shader_location: 3,
+                            format: wgpu::VertexFormat::Float32x4,
+                        },
+                        wgpu::VertexAttribute {
+                            offset: 40,
+                            shader_location: 4,
+                            format: wgpu::VertexFormat::Float32x4,
+                        },
+                        wgpu::VertexAttribute {
+                            offset: 56,
+                            shader_location: 5,
+                            format: wgpu::VertexFormat::Float32,
+                        },
+                    ],
+                }],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: "fs_main",
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: target_format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+        });
+        let capacity = 4096usize;
+        let instance_buf = create_instance_buf(device, capacity);
+        UiRenderer {
+            pipeline,
+            bgl,
+            uniform_buf,
+            font_tex,
+            scene_tex,
+            scene_view,
+            scene_size: (2, 2),
+            bind_group,
+            sampler_nearest,
+            sampler_linear,
+            instance_buf,
+            capacity,
+            instances: Vec::with_capacity(capacity),
+            screen: [1.0, 1.0],
+        }
+    }
+
+    /// Make sure the scene texture has the requested size and return its view
+    /// for the terrain pass.
+    pub fn ensure_scene(
+        &mut self,
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+    ) -> &wgpu::TextureView {
+        let width = width.max(16);
+        let height = height.max(16);
+        if self.scene_size != (width, height) {
+            self.scene_tex = create_scene_texture(device, width, height);
+            self.scene_view = self
+                .scene_tex
+                .create_view(&wgpu::TextureViewDescriptor::default());
+            self.scene_size = (width, height);
+            self.bind_group = make_bind_group(
+                device,
+                &self.bgl,
+                &self.uniform_buf,
+                &self.font_tex,
+                &self.scene_view,
+                &self.sampler_nearest,
+                &self.sampler_linear,
+            );
+        }
+        &self.scene_view
+    }
+
+    /// Start a new frame at `width` x `height` physical pixels.
+    pub fn begin_frame(&mut self, width: f32, height: f32) {
+        self.screen = [width.max(1.0), height.max(1.0)];
+        self.instances.clear();
+    }
+
+    /// Push a solid axis-aligned rectangle.
+    pub fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, color: [f32; 4]) {
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        self.instances.push(Instance {
+            p0: [x, y],
+            p1: [x + w, y],
+            p2: [x, y + h],
+            uv: [0.0, 0.0, 1.0, 1.0],
+            color,
+            mode: 0.0,
+        });
+    }
+
+    /// Push a rectangle outline of `t` pixels.
+    pub fn rect_outline(&mut self, x: f32, y: f32, w: f32, h: f32, t: f32, color: [f32; 4]) {
+        self.rect(x, y, w, t, color);
+        self.rect(x, y + h - t, w, t, color);
+        self.rect(x, y + t, t, h - 2.0 * t, color);
+        self.rect(x + w - t, y + t, t, h - 2.0 * t, color);
+    }
+
+    /// Push a filled rotated/axis-aligned quad.
+    fn quad(
+        &mut self,
+        p0: [f32; 2],
+        p1: [f32; 2],
+        p2: [f32; 2],
+        uv: [f32; 4],
+        color: [f32; 4],
+        mode: f32,
+    ) {
+        self.instances.push(Instance {
+            p0,
+            p1,
+            p2,
+            uv,
+            color,
+            mode,
+        });
+    }
+
+    /// Draw the viewport image into a rectangle.
+    pub fn image(&mut self, x: f32, y: f32, w: f32, h: f32) {
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        self.quad(
+            [x, y],
+            [x + w, y],
+            [x, y + h],
+            [0.0, 0.0, 1.0, 1.0],
+            [1.0, 1.0, 1.0, 1.0],
+            2.0,
+        );
+    }
+
+    /// Draw one line segment with a given thickness.
+    pub fn line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, thickness: f32, color: [f32; 4]) {
+        let dx = x1 - x0;
+        let dy = y1 - y0;
+        let len = (dx * dx + dy * dy).sqrt();
+        if len < 1e-4 {
+            return;
+        }
+        let nx = -dy / len * thickness * 0.5;
+        let ny = dx / len * thickness * 0.5;
+        self.quad(
+            [x0 + nx, y0 + ny],
+            [x1 + nx, y1 + ny],
+            [x0 - nx, y0 - ny],
+            [0.0, 0.0, 1.0, 1.0],
+            color,
+            0.0,
+        );
+    }
+
+    /// Draw a circle outline.
+    pub fn circle_outline(
+        &mut self,
+        cx: f32,
+        cy: f32,
+        radius: f32,
+        thickness: f32,
+        color: [f32; 4],
+        segments: usize,
+    ) {
+        let mut prev = (cx + radius, cy);
+        for i in 1..=segments {
+            let a = i as f32 / segments as f32 * std::f32::consts::TAU;
+            let p = (cx + radius * a.cos(), cy + radius * a.sin());
+            self.line(prev.0, prev.1, p.0, p.1, thickness, color);
+            prev = p;
+        }
+    }
+
+    /// Draw a filled circle using horizontal spans (for port dots and icons).
+    pub fn disc(&mut self, cx: f32, cy: f32, radius: f32, color: [f32; 4]) {
+        let steps = ((radius * 2.0).ceil() as usize).clamp(4, 24);
+        let mut y = cy - radius;
+        let step = (radius * 2.0) / steps as f32;
+        for _ in 0..steps {
+            let yy = y + step * 0.5;
+            let dy = yy - cy;
+            let half = (radius * radius - dy * dy).max(0.0).sqrt();
+            self.rect(cx - half, y, half * 2.0, step, color);
+            y += step;
+        }
+    }
+
+    /// Draw a line of text and return its width in pixels.
+    pub fn text(&mut self, x: f32, y: f32, text: &str, scale: f32, color: [f32; 4]) -> f32 {
+        let mut cx = x;
+        let gw = font::GLYPH_W as f32 * scale;
+        let gh = font::GLYPH_H as f32 * scale;
+        for ch in text.chars() {
+            if ch != ' ' {
+                let uv = font::glyph_uv(ch);
+                self.quad([cx, y], [cx + gw, y], [cx, y + gh], uv, color, 1.0);
+            }
+            cx += font::CELL_W as f32 * scale;
+        }
+        cx - x
+    }
+
+    /// Draw right-aligned text ending at `right`.
+    pub fn text_right(&mut self, right: f32, y: f32, text: &str, scale: f32, color: [f32; 4]) {
+        let w = font::text_width(text, scale);
+        self.text(right - w, y, text, scale, color);
+    }
+
+    /// Draw text clipped to `max_w` pixels, ending with `..` when truncated.
+    pub fn text_clipped(
+        &mut self,
+        x: f32,
+        y: f32,
+        max_w: f32,
+        text: &str,
+        scale: f32,
+        color: [f32; 4],
+    ) {
+        let full = font::text_width(text, scale);
+        if full <= max_w {
+            self.text(x, y, text, scale, color);
+            return;
+        }
+        let cw = font::CELL_W as f32 * scale;
+        let max_chars = ((max_w - 2.0 * cw) / cw).floor().max(0.0) as usize;
+        let clipped: String = text.chars().take(max_chars).collect();
+        self.text(x, y, &format!("{clipped}.."), scale, color);
+    }
+
+    /// Submit the UI pass into `target_view`.
+    pub fn render(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        target_view: &wgpu::TextureView,
+    ) {
+        let uniform = ScreenUniform {
+            screen: [self.screen[0], self.screen[1], 0.0, 0.0],
+        };
+        queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&uniform));
+        while self.instances.len() > self.capacity {
+            self.capacity *= 2;
+            self.instance_buf = create_instance_buf(device, self.capacity);
+        }
+        if !self.instances.is_empty() {
+            queue.write_buffer(&self.instance_buf, 0, bytemuck::cast_slice(&self.instances));
+        }
+        let ink = col(colours::INK);
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("ui pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target_view,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                        r: ink[0] as f64,
+                        g: ink[1] as f64,
+                        b: ink[2] as f64,
+                        a: 1.0,
+                    }),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            occlusion_query_set: None,
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.bind_group, &[]);
+        pass.set_vertex_buffer(0, self.instance_buf.slice(..));
+        if !self.instances.is_empty() {
+            pass.draw(0..6, 0..self.instances.len() as u32);
+        }
+    }
+}
+
+fn texture_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
+
+fn sampler_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+        count: None,
+    }
+}
+
+fn create_scene_texture(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("ui scene preview"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    })
+}
+
+fn create_instance_buf(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("ui instances"),
+        size: (capacity.max(1) * std::mem::size_of::<Instance>()) as u64,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+fn make_bind_group(
+    device: &wgpu::Device,
+    bgl: &wgpu::BindGroupLayout,
+    uniform_buf: &wgpu::Buffer,
+    font_tex: &wgpu::Texture,
+    scene_view: &wgpu::TextureView,
+    sampler_nearest: &wgpu::Sampler,
+    sampler_linear: &wgpu::Sampler,
+) -> wgpu::BindGroup {
+    let font_view = font_tex.create_view(&wgpu::TextureViewDescriptor::default());
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("ui bind group"),
+        layout: bgl,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform_buf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(&font_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::TextureView(scene_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::Sampler(sampler_nearest),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::Sampler(sampler_linear),
+            },
+        ],
+    })
+}

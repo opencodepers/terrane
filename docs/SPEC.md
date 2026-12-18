@@ -1,8 +1,8 @@
-# Terrane specification (v0.1.0)
+# Terrane specification (v0.2.0)
 
-This document describes what Terrane 0.1.0 stores, computes and guarantees. It
+This document describes what Terrane 0.2.0 stores, computes and guarantees. It
 matches the code in `crates/terrane-core`, `crates/terrane-render`,
-`crates/terrane-cli` and `crates/terrane-mcp`.
+`crates/terrane-cli`, `crates/terrane-mcp` and `crates/terrane-app`.
 
 ## 1. Heightfield model
 
@@ -28,20 +28,28 @@ y / (height - 1) * world_size_m)`.
 Erosion maps (`Maps`) are optional per-cell `f32` arrays with the same shape:
 `erosion`, `deposition`, `flow` and `wetness`, each in `[0, 1]`.
 
-## 2. `.terrane` file format, version 1
+## 2. `.terrane` file format, versions 1 and 2
 
 All integers are little-endian. Layout:
 
 | Offset | Size | Content |
 | --- | --- | --- |
 | 0 | 8 | Magic `TERRANE\0` |
-| 8 | 4 | `u32` format version (`1`) |
+| 8 | 4 | `u32` format version (`1` or `2`) |
 | 12 | 4 | `u32` header length in bytes |
 | 16 | N | UTF-8 JSON header |
 | 16+N | P | `f32` payload, channels in header order |
 | 16+N+P | 4 | CRC32 of every byte from offset 0 to the end of the payload |
 
-Header JSON:
+Version 1 is the 0.1.0 format. Version 2 (0.2.0) has the same preamble, payload
+and checksum, and adds one optional header field, `graph`, holding the node
+graph as a JSON object (section 2.1). Readers accept both versions; writers
+always write version 2. A version 1 file opens unchanged and is rewritten as
+version 2 on the next save (with no graph unless one was added in the editor).
+Version 3 and newer are rejected with a clear "newer" error; version 0 and
+older are rejected as "older".
+
+Header JSON for version 2 with a graph:
 
 ```json
 {
@@ -55,6 +63,12 @@ Header JSON:
     "height_scale_m": 1150.0,
     "sea_level_m": 69.0,
     "seed": 7
+  },
+  "graph": {
+    "format": "terrane-graph",
+    "version": 1,
+    "nodes": [],
+    "connections": []
   }
 }
 ```
@@ -62,18 +76,122 @@ Header JSON:
 - `channels` is `["height"]` or all five channels in that exact order.
 - `height` is the normalized heightfield; `erosion`, `deposition`, `flow` and
   `wetness` come from the last hydraulic erosion run.
-- Files are written buffers-first in one pass (`format::save`), and loaded with
-  one read and one checksum pass (`format::load`).
+- `graph` is optional in version 2. Version 1 files never contain it; a version
+  2 file without it is valid.
+- Files are written buffers-first in one pass (`format::save`,
+  `save_with_graph`, `save_project`), and loaded with one read and one checksum
+  pass (`format::load`, `load_project`, `parse_project`). Loading or saving a
+  file whose embedded graph fails validation returns an "invalid node graph"
+  error and writes nothing.
 
 Error cases (all return `TerraneError::Format` with a plain message):
 
 - file shorter than 16 bytes or wrong magic;
-- unknown version (for example `2` from a newer build, or `0`);
+- unknown version (for example `3` from a newer build, or `0`);
 - header length that does not fit the file, invalid UTF-8 or invalid JSON;
 - missing or unknown channel names, duplicate channels, non-square zero size;
 - payload length different from `width * height * channels * 4`;
 - non-finite height or map values, metadata that fails validation;
+- invalid embedded graph;
 - CRC32 mismatch.
+
+### 2.1 Node graph schema
+
+The graph is stored in the header under `"graph"` and is also accepted by
+`terrane graph validate/run`, batch `graph` jobs and the MCP graph tools.
+
+```json
+{
+  "format": "terrane-graph",
+  "version": 1,
+  "nodes": [
+    {"id": "gen1", "kind": {"type": "generator", "generator": {"type": "fbm", "seed": 7, "frequency": 2.6, "octaves": 8, "lacunarity": 2.0, "gain": 0.5, "offset": 0.0}}, "x": 16.0, "y": 12.0},
+    {"id": "op1", "kind": {"type": "operation", "op": {"op": "blend", "layer": {"kind": "constant", "value": 0.5}, "amount": 0.42}}, "x": 204.0, "y": 50.0},
+    {"id": "out1", "kind": {"type": "output"}, "x": 204.0, "y": 500.0}
+  ],
+  "connections": [
+    {"from": {"node": "gen1", "port": "height"}, "to": {"node": "op1", "port": "height"}},
+    {"from": {"node": "op1", "port": "height"}, "to": {"node": "out1", "port": "height"}}
+  ]
+}
+```
+
+- `format` must be `"terrane-graph"`, `version` must be `1`.
+- `nodes`: each node has a unique non-empty `id`, a `kind` object tagged by
+  `type`, and finite canvas coordinates `x`, `y` (used only by the editor).
+- `connections`: `from.node`/`from.port` must be an output port of the source
+  node and `to.node`/`to.port` an input port of the target node; port types
+  must match; a node cannot connect to itself; each input takes at most one
+  connection; the graph must be acyclic (checked with Kahn's algorithm).
+- Exactly one `output` node is required. Nodes not reachable from the output
+  are allowed and are not evaluated, so adding a node in the editor does not
+  invalidate the graph.
+
+Node kinds and ports:
+
+| `type` | Parameters | Inputs | Outputs |
+| --- | --- | --- | --- |
+| `generator` | `generator`: any generator object from section 3 (with its seed) | none | `height` (heightfield) |
+| `scalar` | `value` (finite number) | none | `value` (scalar) |
+| `mask` | `value` (number in `0..=1`) | none | `value` (mask) |
+| `operation` | `op`: any operation object from section 3 (`add`, `multiply`, `blend`, `min`, `max`, `clamp`, `curve`, `levels`, `invert`, `autolevel`) | `height` (heightfield) plus, by op: `add`/`multiply` add `layer` (heightfield) and `scale` (scalar); `blend` adds `layer` (heightfield) and `amount` (mask); `min`/`max` add `layer` (heightfield); `clamp` adds `min` (mask) and `max` (mask) | `height` (heightfield) |
+| `erosion` | `params`: `ErosionParams` from section 4 (optional, defaults apply when omitted) | `height` (heightfield) | `height` (heightfield) plus the four erosion maps |
+| `thermal` | `params`: `ThermalParams` from section 5 (optional), `strata`: optional layer count `1..=512` | `height` (heightfield) | `height` (heightfield) |
+| `output` | none | `height` (heightfield) | none |
+
+Port types are `heightfield`, `scalar` and `mask`. `scalar` and `mask` are
+numeric inputs; a mask is restricted to `0..=1` and is accepted where the
+operation parameter has the same range.
+
+Evaluation (`NodeGraph::run`):
+
+1. Validate the graph, grid size and metadata.
+2. Topologically order the ancestors of the output node; other nodes are
+   skipped. The order is deterministic (node declaration order breaks ties).
+3. A `generator` node evaluates its generator at the graph grid size with the
+   metadata passed to the run. A connected `scalar` or `mask` input overrides
+   the matching field of the node's stored parameters (`scale` for add and
+   multiply, `amount` for blend, `min` and `max` for clamp); an unconnected
+   input keeps the stored value. Connected `layer` inputs replace the stored
+   layer operand. This is the same `apply_op` function the CLI pipeline uses,
+   so a graph with no port overrides gives the same bits as the equivalent
+   `gen --ops` pipeline.
+4. `erosion` runs `erode_hydraulic` with its parameters and stores the maps in
+   its output; the maps of the output node's producer become the project maps.
+   `thermal` runs `erode_thermal`; with `strata: N` it builds hardness with
+   `strata_hardness(seed + 41, N)`, matching `terrane thermal --strata N`.
+5. The output node's input heightfield and maps become the result.
+
+Only nodes that feed the output are evaluated, and evaluation uses the same
+`terrane-core` functions as the CLI, MCP and editor. A graph run in the editor,
+CLI or MCP therefore produces bit-identical heights for the same graph, grid
+size and metadata on the same build and platform.
+
+## 2.2 Brush tools
+
+`terrane-core::brush::apply_brush` applies one brush dab to a heightfield in
+place. The stroke fields are `tool` (`raise`, `lower`, `smooth`, `flatten`),
+`x` and `y` in normalized `0..=1` terrain coordinates (`0,0` is the north-west
+corner), `radius` as a fraction of the tile (`0 < radius <= 1`), `strength` in
+`0..=1`, and optional `target` in `0..=1` for `flatten`.
+
+For each cell inside the brush ellipse, `d` is the normalized distance from the
+center (`dx = (x - cx) / (radius * (w - 1))`, similarly for y), the falloff is
+`smoothstep(1 - d)` and the weight is `falloff * strength`. Cells with
+`d >= 1` or zero weight are untouched. Then:
+
+- `raise`: `h + weight * 0.25`
+- `lower`: `h - weight * 0.25`
+- `smooth`: move toward the 3x3 neighbourhood average of the pre-stroke
+  heightfield by `weight`
+- `flatten`: move toward `target`, or toward the weighted mean height under the
+  brush when `target` is absent, by `weight`
+
+Results clamp to `[0, 1]`. The tool returns a `BrushReport` with `tool`,
+`affected_cells`, `changed_cells`, `max_delta` and `mean_delta`. Brush edits
+are deterministic, leave erosion maps untouched, and never modify the node
+graph. In the editor, one mouse drag is one undoable edit; each CLI or MCP call
+is one dab.
 
 ## 3. Generators
 
@@ -285,9 +403,18 @@ lavapipe (`llvmpipe (LLVM 20.1.2, 256 bits)`, Vulkan) with no display.
 
 ## 8. CLI, MCP and batches
 
-The CLI (`terrane`) exposes `new`, `gen`, `erode`, `thermal`, `info`, `maps`,
-`export`, `render`, `set-meta`, `batch`, `mcp` and `presets`. See
+The CLI (`terrane`) has 14 top-level commands: `new`, `gen`, `erode`, `thermal`,
+`info`, `maps`, `export`, `render`, `set-meta`, `graph` (with subcommands
+`validate` and `run`), `brush`, `batch`, `mcp` and `presets`. See
 [CLI.md](CLI.md).
+
+`terrane graph validate (--file graph.json | --in project.terrane)` prints a
+validation report; it exits 1 and lists every error when the graph is invalid.
+`terrane graph run` evaluates a graph from a JSON file or from a project's
+embedded graph and saves a `.terrane` v2 project with the graph embedded.
+`terrane brush` applies one dab to a project and saves it, keeping any embedded
+graph. `info --json` reports `format_version` and a `graph` summary (`nodes`,
+`connections`, `output`, `evaluated_nodes`, `node_types`) when present.
 
 `batch --file plan.json` runs `{"jobs": [{"cmd": "...", ...}]}` one job at a time
 in a single process. Argument names are the long flags with dashes replaced by
@@ -295,7 +422,49 @@ underscores (`--max-vertices` becomes `max_vertices`, `--out-dir` becomes
 `out_dir`). `batch` and `mcp` cannot be nested.
 
 The MCP server (`terrane mcp` or `terrane-mcp`) speaks newline-delimited
-JSON-RPC 2.0 over stdio with protocol version `2024-11-05`. See [MCP.md](MCP.md).
+JSON-RPC 2.0 over stdio with protocol version `2024-11-05`. It has 12 tools:
+`terrane_list_presets`, `terrane_generate`, `terrane_erode`, `terrane_thermal`,
+`terrane_info`, `terrane_set_meta`, `terrane_maps`, `terrane_export`,
+`terrane_render`, `terrane_graph_validate`, `terrane_graph_run` and
+`terrane_brush`. See [MCP.md](MCP.md).
+
+## 8.1 Editor application (`terrane-app`)
+
+`terrane-app` is a native winit 0.30 + wgpu 0.20 desktop editor and is part of
+the workspace only; it adds no UI logic to the other crates.
+
+- **Layout**: 48 px top bar, left tool/parameter panel (up to 292 px), terrain
+  viewport and right node graph panel (up to 420 px, wider fraction on narrow
+  windows). Minimum window is 960x640; the default is 1440x900. Panels never
+  overlap at the minimum size and the eight-node default graph fits the graph
+  canvas there.
+- **Viewport**: orbit camera (drag with Orbit, right-drag pan, wheel zoom),
+  live shaded preview drawn by `terrane-render::LiveTerrain` with the same
+  terrain shader as `terrane render`, and brush tools raise, lower, smooth and
+  flatten applied at the cursor with an on-screen brush ring. One drag is one
+  undo step.
+- **Node graph**: generator, scalar, mask, operation, erosion, thermal and
+  output nodes drawn with typed port dots and bezier links. Add from the
+  palette, drag to move, click an input/output port to connect (type-checked),
+  right-click a link to disconnect, delete removes a node, and parameter rows
+  cycle or step values and re-evaluate. Undo/redo covers graph edits, node
+  moves, brush strokes and Clear.
+- **Project**: open/save `.terrane` v2 with the graph embedded. Version 1 files
+  open with their heights intact and get a minimal fBm-to-output starter graph
+  (status line says so; press G to evaluate). Save validates the graph first.
+  Clear fills the active heightfield with 0.5 and clears maps (undoable).
+- **Realtime preview**: interactive frames (orbit or brush drag) render the
+  terrain shader at a reduced preview resolution; when input stops, the preview
+  steps up to a mid resolution and then to full resolution over a few frames.
+  `--bench-preview` measures the same offscreen path.
+- **Headless modes**: `--snapshot PATH` renders the whole UI offscreen to PNG
+  with wgpu (works with llvmpipe, no display); `--bench-preview` measures
+  interactive, mid and full preview frames; `--smoke --frames N` opens the real
+  window, renders frames, applies a brush dab and an undo, checks them, and
+  prints a JSON result before exiting. `--backend auto|vulkan|gl` selects the
+  wgpu backend. `--version` prints `terrane-app 0.2.0`.
+- **Undo/redo**: snapshot-based, capped at 32 steps, shared by graph and brush
+  edits; one `begin_drag`/`end_drag` records at most one step.
 
 ## 9. Determinism and errors
 
