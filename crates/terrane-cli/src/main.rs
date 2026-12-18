@@ -79,8 +79,10 @@ enum Command {
     Batch(BatchArgs),
     /// Run the built-in MCP server over stdio
     Mcp,
-    /// List built-in terrain, erosion, river, road and object presets
+    /// List built-in terrain, erosion, prompt, river, road and object presets
     Presets(PresetsArgs),
+    /// Turn a text description into a proposed heightmap plan (offline rules or a local model)
+    Prompt(PromptArgs),
 }
 
 #[derive(Args, Debug)]
@@ -1127,6 +1129,44 @@ struct BatchArgs {
 
 #[derive(Args, Debug)]
 struct PresetsArgs {
+    /// Print JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct PromptArgs {
+    /// Description of the terrain, for example "snowy mountain ridge with a river valley"
+    #[arg(long)]
+    text: String,
+    /// Seed for every procedural choice (default 7)
+    #[arg(long)]
+    seed: Option<u64>,
+    /// Force offline keyword rules even when --model-endpoint is given
+    #[arg(long)]
+    offline: bool,
+    /// Loopback OpenAI-compatible endpoint, for example http://127.0.0.1:8080/v1/chat/completions.
+    /// The model is used only when this flag is given explicitly; endpoints are never read from the environment
+    #[arg(long)]
+    model_endpoint: Option<String>,
+    /// Model name sent to the local server (only with --model-endpoint)
+    #[arg(long)]
+    model: Option<String>,
+    /// Build and save the proposed project (requires --out)
+    #[arg(long)]
+    apply: bool,
+    /// Output .terrane project path (only used with --apply)
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Square grid size for --apply (default 512)
+    #[arg(long, default_value_t = 512)]
+    size: usize,
+    /// Grid width for --apply (overrides --size)
+    #[arg(long)]
+    width: Option<usize>,
+    /// Grid height for --apply (overrides --size)
+    #[arg(long)]
+    height: Option<usize>,
     /// Print JSON
     #[arg(long)]
     json: bool,
@@ -4444,8 +4484,120 @@ fn cmd_set_meta(args: SetMetaArgs) -> Result<Value> {
     Ok(value)
 }
 
+fn prompt_plan_fields(plan: &terrane_core::PromptPlan) -> Value {
+    json!({
+        "source": plan.source,
+        "model": plan.model,
+        "endpoint": plan.endpoint,
+        "disclosure": plan.disclosure,
+        "text": plan.text,
+        "seed": plan.seed,
+        "preset": plan.preset,
+        "keywords": plan.keywords,
+        "meta": plan.meta,
+        "steps": plan.steps,
+        "graph": {
+            "nodes": plan.graph.nodes.len(),
+            "connections": plan.graph.connections.len(),
+        },
+        "rivers": plan.rivers.len(),
+        "roads": plan.roads.len(),
+        "objects": plan.objects.iter().map(|o| o.name.clone()).collect::<Vec<_>>(),
+        "materials": plan.materials,
+        "splats": plan.splats.len(),
+        "albedo_layers": plan.albedo_layers.len(),
+    })
+}
+
+fn cmd_prompt(args: PromptArgs) -> Result<Value> {
+    if args.apply && args.out.is_none() {
+        bail!("prompt --apply requires --out PATH for the output .terrane project");
+    }
+    let started = Instant::now();
+    let plan = terrane_core::plan_for(
+        &args.text,
+        args.seed,
+        args.offline,
+        args.model_endpoint.as_deref(),
+        args.model.as_deref(),
+    )
+    .map_err(|e| anyhow!("{e}"))?;
+    plan.validate().map_err(|e| anyhow!("{e}"))?;
+    let fields = prompt_plan_fields(&plan);
+    let value = if args.apply {
+        let out = args.out.clone().expect("checked above");
+        let w = args.width.unwrap_or(args.size);
+        let h = args.height.unwrap_or(args.size);
+        let project = plan.apply(w, h).map_err(|e| anyhow!("{e}"))?;
+        let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+        let mut extra = fields.clone();
+        if let Value::Object(map) = &mut extra {
+            map.insert("applied".into(), json!(true));
+            map.insert("elapsed_ms".into(), json!(elapsed));
+            map.insert("plan".into(), fields);
+            map.insert("prompt_plan".into(), json!(plan));
+        }
+        save_project_report(&project, &out, extra)?
+    } else {
+        let mut value = fields.clone();
+        if let Value::Object(map) = &mut value {
+            map.insert("applied".into(), json!(false));
+            map.insert("plan".into(), fields.clone());
+            map.insert("prompt_plan".into(), json!(plan));
+        }
+        value
+    };
+    if !print_enabled() {
+        return Ok(value);
+    }
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&value)?);
+    } else {
+        println!("Prompt proposal ({}):", plan.source);
+        println!("  {}", plan.disclosure);
+        println!("  Preset: {}", plan.preset);
+        println!("  Seed: {}", plan.seed);
+        if !plan.keywords.is_empty() {
+            println!("  Keywords: {}", plan.keywords.join(", "));
+        }
+        println!(
+            "  Graph: {} nodes, {} connections",
+            plan.graph.nodes.len(),
+            plan.graph.connections.len()
+        );
+        println!("  Steps:");
+        for step in &plan.steps {
+            println!("    - {step}");
+        }
+        if args.apply {
+            println!(
+                "Applied proposal -> {} ({}x{}) in {:.0} ms",
+                value["output"].as_str().unwrap_or(""),
+                value["width"],
+                value["height"],
+                value["elapsed_ms"].as_f64().unwrap_or(0.0)
+            );
+        } else {
+            println!("Nothing was applied or written. Re-run with --apply --out PATH to build the project.");
+        }
+    }
+    Ok(value)
+}
+
 fn cmd_presets(args: PresetsArgs) -> Result<Value> {
     let list: Vec<Value> = presets::list()
+        .into_iter()
+        .map(|p| {
+            json!({
+                "name": p.name,
+                "description": p.description,
+                "erosion": p.erosion,
+                "thermal": p.thermal,
+                "meta": p.meta,
+            })
+        })
+        .collect();
+    let prompt_list: Vec<Value> = presets::list_prompt()
         .into_iter()
         .map(|p| {
             json!({
@@ -4463,6 +4615,7 @@ fn cmd_presets(args: PresetsArgs) -> Result<Value> {
     let value = json!({
         "terrain_presets": list,
         "erosion_presets": presets::EROSION_PRESET_NAMES,
+        "prompt_presets": prompt_list,
         "river_presets": river_list,
         "road_presets": road_list,
         "object_presets": object_list.iter().map(object_summary).collect::<Vec<_>>(),
@@ -4481,6 +4634,10 @@ fn cmd_presets(args: PresetsArgs) -> Result<Value> {
             "Erosion presets: {}",
             presets::EROSION_PRESET_NAMES.join(", ")
         );
+        println!("Prompt presets:");
+        for p in presets::list_prompt() {
+            println!("  {:<20} {}", p.name, p.description);
+        }
         println!(
             "River presets:  {}",
             river_list
@@ -4631,6 +4788,7 @@ fn run(cli: Cli) -> Result<Option<Value>> {
         Command::Render(a) => Ok(Some(cmd_render(a)?)),
         Command::SetMeta(a) => Ok(Some(cmd_set_meta(a)?)),
         Command::Presets(a) => Ok(Some(cmd_presets(a)?)),
+        Command::Prompt(a) => Ok(Some(cmd_prompt(a)?)),
         Command::Graph(a) => Ok(Some(match a.command {
             GraphCommand::Validate(v) => cmd_graph_validate(v)?,
             GraphCommand::Run(r) => cmd_graph_run(r)?,

@@ -355,6 +355,37 @@ This is one CPU software-rasteriser run. No hardware GPU timing was measured,
 and the 2048x2048 and larger grid cases were not benchmarked for carving,
 object export or object rendering.
 
+## Prompt to heightmap (v0.6.0)
+
+VM: **Freebuff cloud VM `tl9amwnysw` - 2 vCPU AMD Ryzen 7 3800X, 3.8 GiB RAM,
+Linux x86_64, no GPU**. Command: `scripts/bench-prompt.sh`, release build of
+`terrane 0.6.0`, single runs on 2026-12-18. Offline proposal uses the keyword
+rules with no model and no network; applying runs graph evaluation (generators,
+operations, hydraulic erosion with 100k to 180k droplets and thermal erosion),
+then river or road carving, splat masks and albedo layers, and saves the v5
+project. Wall time is from the shell and includes process start-up; JSON time
+is the binary's own `elapsed_ms`. No render ran in this table, so llvmpipe is
+not involved. The mock local model is the loopback server in
+`crates/terrane-core/examples/mock_local_model.rs`; no real model ran.
+
+| Task | Wall time | JSON `elapsed_ms` | Details |
+| --- | --- | --- | --- |
+| Offline proposal preview (`snowy mountain ridge with a river valley`) | 3 ms | n/a | writes nothing; 7-node graph proposal |
+| Offline apply 512x512, mountain + river | 3,846 ms | 3,817.84 | river carved, 3 splat materials, 3 albedo layers; file 9,440,468 B |
+| Offline apply 512x512 repeat (determinism check) | 3,190 ms | n/a | two project files are byte-identical (`cmp`) |
+| Offline apply 1024x1024, mountain + river | 20,738 ms | 20,584.15 | river carved, mask stored; file 37,752,022 B |
+| Offline apply 1024x1024, desert dunes | 21,485 ms | 21,380.73 | sand/rock splat; file 29,363,021 B |
+| Offline apply 1024x1024, rolling hills + road | 25,885 ms | 25,726.70 | road carved, mask stored; file 37,751,996 B |
+| Mock local model preview (loopback OpenAI-compatible server) | 3 ms | n/a | `source: model`, model `mock-local`, disclosure names model and endpoint |
+| Mock local model apply 512x512, mountain + river | 3,186 ms | 3,154.28 | same apply cost as offline; file 9,440,468 B |
+| `info` load prompt-built 1024x1024 project (graph, mask, river, splat, albedo) | 87 ms | n/a | 37,752,022 B project |
+
+The offline preview and mock model preview both round to 3 ms wall in the
+shell, which is dominated by process start-up; they only build and print the
+plan. Most apply time is hydraulic erosion and the thermal pass in the graph,
+as in the other tables on this VM. The model path was not run against a real
+llama.cpp or Ollama server, so no real-model latency is reported.
+
 ## What is not measured
 
 - Any hardware GPU (NVIDIA, AMD, Intel, Apple) render or editor time.
@@ -379,6 +410,14 @@ object export or object rendering.
 - Object rendering on a hardware GPU, and the live editor viewport with mesh
   objects (the editor shows footprints in its Objects view; object renders use
   `terrane render` and the offscreen snapshots).
-- Not built in 0.5.0 and therefore not measured: constructive solid geometry
+- Any real local model latency or reply quality for prompt-to-heightmap: the
+  model path was measured only against the loopback mock server. Large model
+  responses, prompt tokens per second and GPU-offloaded model inference were
+  not measured.
+- Prompt apply at 2048x2048 or larger; the prompt table covers preview and
+  512x512 and 1024x1024 apply only.
+- The editor Prompt panel as an interactive window; its offscreen snapshot and
+  Xvfb smoke test exist, but no frame timing was measured with the panel open.
+- Not built in 0.6.0 and therefore not measured: constructive solid geometry
   (subtract/union) for mesh objects, erosion masks for roads and rivers,
-  prompt tools and EXR/TIFF exports.
+  EXR/TIFF exports, a normal-map generator and STL import.

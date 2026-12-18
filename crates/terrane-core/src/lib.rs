@@ -20,6 +20,7 @@ pub mod noise;
 pub mod objects;
 pub mod palette;
 pub mod presets;
+pub mod prompt;
 
 pub use brush::{apply_brush, BrushReport, BrushStroke, BrushTool};
 pub use carve::{
@@ -46,6 +47,11 @@ pub use mesh::{export_obj, export_obj_scene, export_stl, export_stl_scene, mesh_
 pub use objects::{
     load_obj_file, object_footprint_mask, parse_obj, render_meshes, scene_meshes, validate_objects,
     MeshObject, MeshObjectKind, WorldMesh,
+};
+pub use prompt::{
+    model_plan, offline_plan, plan_for, validate_local_endpoint, PromptPlan, PromptSplat,
+    DEFAULT_MODEL_NAME, DEFAULT_MODEL_TIMEOUT_SECS, DEFAULT_PROMPT_SEED, PROMPT_PLAN_FORMAT,
+    PROMPT_PLAN_VERSION,
 };
 
 /// Crate version, kept in step with the workspace version.

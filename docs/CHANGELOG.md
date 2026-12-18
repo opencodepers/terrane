@@ -5,6 +5,98 @@ All notable changes to Terrane are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 Terrane uses [Semantic Versioning](https://semver.org/).
 
+## [0.6.0] - 2026-12-18
+
+Sixth release: **Prompt to heightmap**.
+
+### Added
+
+- **Prompt plans** (`terrane-core::prompt`): a text description becomes a
+  validated, deterministic `PromptPlan` (`format: "terrane-prompt"`,
+  `version: 1`) holding disclosure, source, keywords, preset, metadata, a
+  typed node graph, rivers, roads, mesh objects, splat materials, mask-driven
+  splat weights and albedo layers. `PromptPlan::apply` evaluates the graph
+  (generators, operations, hydraulic erosion, thermal erosion), carves rivers
+  then roads with their masks, creates the normalized splat map and albedo
+  layers, and places the objects. Nothing is written or applied until a caller
+  accepts the plan.
+- **Offline keyword fallback**: whole-word keyword rules map descriptions to
+  eight new prompt-friendly presets (`prompt_presets`): `mountain-river`,
+  `alpine-peaks`, `desert-dunes`, `coastal-cliffs`, `rolling-road`,
+  `volcanic-crater-lake`, `rolling-hills` and `canyon`. Rules add a river
+  (with its mask) for river/stream/valley words, a road (with its mask) for
+  road/pass words, and a watchtower, lighthouse or cabin object for those
+  words. The same text and seed always produce the same plan. It works with
+  zero network and zero model, and says in the plan disclosure that offline
+  keyword rules were used. It is simple keyword matching, not language
+  understanding.
+- **Optional local model path**: an explicitly configured OpenAI-compatible
+  HTTP endpoint on loopback only (`http://localhost`, `127.0.0.0/8` or
+  `[::1]`). The model replies with a preset choice plus parameters or a full
+  `terrane-graph`; Terrane validates the reply into the same plan shape. The
+  choice of local server and model is yours (for example llama.cpp or Ollama).
+  There is no bundled model, no API key handling, no environment variable
+  configuration and no default endpoint. HTTPS, LAN and internet hosts are
+  rejected before a socket is opened. Errors are reported clearly; an offline
+  plan is not substituted silently. A mock loopback server is included as
+  `crates/terrane-core/examples/mock_local_model.rs`; the model path was tested
+  against mocks only, not against a real local model, and no model quality is
+  claimed.
+- **Clear disclosure**: every plan carries `source` (`offline` or `model`),
+  optional `model` and `endpoint`, and a plain `disclosure` sentence. CLI,
+  MCP and editor output show it; model plans name the model and endpoint, and
+  offline plans state that no model was used and no network call was made. A
+  CLI test starts a loopback listener, sets common model environment variables
+  for the child process and proves that the default prompt path opens zero
+  connections.
+- **CLI**: new top-level `prompt` command (23 total) with `--text`, `--seed`,
+  `--offline`, `--model-endpoint`, `--model`, `--apply`, `--out`, `--size`,
+  `--width`, `--height` and `--json`. Preview is the default and writes no
+  files; `--apply` requires `--out`. Batch jobs accept `cmd: "prompt"`.
+  `presets` lists the eight prompt presets.
+- **MCP**: two new tools (38 total): `terrane_prompt_propose` (preview only,
+  no writes) and `terrane_prompt_apply` (builds and saves the project), plus
+  `prompt_presets` in `terrane_list_presets`.
+- **Editor Prompt panel**: top-bar `Prompt` button, typeable description, seed
+  stepper, Propose/Enter, Accept, Edit (new seed) and Reject/Esc. The panel
+  shows disclosure, preset, seed, keywords, counts and every step. Proposing
+  changes nothing; Accept applies the plan as one undo step (redo works); Edit
+  advances the seed and proposes again; Reject clears the proposal. Model
+  endpoints are optional, loopback-only and never read from the environment.
+  Snapshot flags: `--prompt-panel`, `--prompt TEXT`, `--prompt-seed N`,
+  `--prompt-model-endpoint URL`, `--prompt-model NAME`.
+- **Showcase renders**: four new renders (40 total): `prompt-mountain-river.png`,
+  `prompt-desert-dunes.png`, `prompt-road-pass.png` and `editor-prompt.png`.
+- **Docs and benchmarks**: new `docs/PROMPT.md`; README, SPEC, DECISIONS, BRAND,
+  CLI, MCP, PERFORMANCE, CONTRIBUTING and ROADMAP updated; `scripts/bench-prompt.sh`
+  wired into `bench-all.sh` with offline and mock-model timings on the VM.
+
+### Changed
+
+- Workspace version is 0.6.0. `.terrane` stays v5: v1 to v5 files load and
+  v5 is written, with no payload change. Prompt plans add no project fields.
+- 296 tests (156 core, 52 CLI, 43 MCP, 17 render, 28 app), fmt and clippy clean.
+
+### Limits and what was not verified
+
+- The local model path was tested against mock loopback OpenAI-compatible
+  servers only. No real llama.cpp, Ollama or other local model was downloaded or
+  run in the VM, and no model reply quality is measured or claimed.
+- Offline rules are fixed keyword matches with a small vocabulary. They do not
+  understand arbitrary language and fall back to rolling hills.
+- Prompt timings are single runs on the Freebuff cloud VM (2 vCPU, 3.8 GiB,
+  no hardware GPU); no hardware GPU timings are claimed. Render timings use
+  llvmpipe software Vulkan only.
+- The editor Prompt panel was verified by unit tests, snapshot argument tests,
+  the Xvfb smoke test and the offscreen `editor-prompt.png` snapshot; it was
+  not opened as an interactive window on a desktop. The editor is source-only
+  and not in the release archives.
+- macOS arm64 and Windows binaries are built by CI but were not run in this
+  VM. Linux was run.
+- Still not built: EXR/TIFF exports, constructive solid geometry
+  (union/subtract) for mesh objects, erosion masks that protect roads and
+  rivers, a normal-map generator, STL import and signed installers.
+
 ## [0.5.0] - 2026-12-18
 
 Fifth release: **Mesh, road and river carving**.

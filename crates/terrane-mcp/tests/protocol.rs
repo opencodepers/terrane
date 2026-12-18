@@ -1,7 +1,9 @@
 use serde_json::{json, Value};
-use std::io::Write;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::thread;
 use tempfile::tempdir;
 use terrane_mcp::{
     call_tool, generator_from_args, handle_request, ops_from_args, tool_definitions,
@@ -59,7 +61,7 @@ fn ping_returns_empty_object() {
 fn tools_list_contains_all_tools_with_schemas() {
     let resp = handle_request(&rpc("tools/list", json!({}))).unwrap();
     let tools = resp["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 36);
+    assert_eq!(tools.len(), 38);
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     for expected in [
         "terrane_list_presets",
@@ -98,6 +100,8 @@ fn tools_list_contains_all_tools_with_schemas() {
         "terrane_object_list",
         "terrane_object_move",
         "terrane_object_remove",
+        "terrane_prompt_propose",
+        "terrane_prompt_apply",
     ] {
         assert!(names.contains(&expected), "missing tool {expected}");
     }
@@ -149,6 +153,11 @@ fn list_presets_tool_returns_five_presets() {
     let v = tool_json("terrane_list_presets", json!({}));
     assert_eq!(v["terrain_presets"].as_array().unwrap().len(), 5);
     assert_eq!(v["erosion_presets"].as_array().unwrap().len(), 5);
+    let prompt = v["prompt_presets"].as_array().unwrap();
+    assert_eq!(prompt.len(), 8);
+    let names: Vec<&str> = prompt.iter().map(|p| p["name"].as_str().unwrap()).collect();
+    assert!(names.contains(&"mountain-river"));
+    assert!(names.contains(&"volcanic-crater-lake"));
 }
 
 #[test]
@@ -513,7 +522,7 @@ fn binary_session_over_stdio() {
     assert_eq!(lines.len(), 4, "notification must not get a response");
     assert_eq!(lines[0]["id"], 1);
     assert_eq!(lines[1]["id"], 2);
-    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 36);
+    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 38);
     assert_eq!(lines[2]["result"]["isError"], false);
     assert_eq!(lines[3]["result"]["isError"], false);
     assert!(out_file.exists());
@@ -1693,4 +1702,227 @@ fn object_tools_add_list_move_remove_and_export_scene() {
             "{tool}: expected '{needle}' in '{text}'"
         );
     }
+}
+
+fn read_mock_request(stream: &mut TcpStream) -> String {
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 4096];
+    let mut header_end = None;
+    let mut content_len = 0usize;
+    loop {
+        let n = stream.read(&mut tmp).unwrap();
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if header_end.is_none() {
+            header_end = buf.windows(4).position(|w| w == b"\r\n\r\n");
+            if let Some(i) = header_end {
+                let headers = String::from_utf8_lossy(&buf[..i]).to_ascii_lowercase();
+                for line in headers.lines() {
+                    if let Some(v) = line.strip_prefix("content-length:") {
+                        content_len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+            }
+        }
+        if let Some(i) = header_end {
+            if buf.len() >= i + 4 + content_len {
+                break;
+            }
+        }
+    }
+    String::from_utf8_lossy(&buf).to_string()
+}
+
+fn mock_model_reply(content: &'static str) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = read_mock_request(&mut stream);
+        let body = serde_json::json!({
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": content}}]
+        })
+        .to_string();
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        stream.write_all(response.as_bytes()).unwrap();
+    });
+    format!("http://127.0.0.1:{port}/v1/chat/completions")
+}
+
+#[test]
+fn prompt_propose_offline_is_deterministic_preview_only() {
+    let dir = tempdir().unwrap();
+    let before: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+    let args = json!({"text": "snowy mountain ridge with a river valley"});
+    let a = tool_json("terrane_prompt_propose", args.clone());
+    let b = tool_json("terrane_prompt_propose", args);
+    assert_eq!(a, b);
+    assert_eq!(a["source"], "offline");
+    assert_eq!(a["preset"], "mountain-river");
+    assert_eq!(a["format"], "terrane-prompt");
+    assert_eq!(a["rivers"].as_array().unwrap().len(), 1);
+    assert!(a["model"].is_null());
+    assert!(a["endpoint"].is_null());
+    let disclosure = a["disclosure"].as_str().unwrap();
+    assert!(disclosure.contains("Offline keyword rules"));
+    assert!(disclosure.contains("no network"));
+    assert!(a["steps"].as_array().unwrap().len() >= 4);
+    assert!(a["graph"]["nodes"].as_array().unwrap().len() >= 6);
+    assert_eq!(a["materials"], json!(["grass", "rock", "snow"]));
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), before.len());
+}
+
+#[test]
+fn prompt_propose_uses_mock_local_model_and_discloses_it() {
+    let reply = r#"{"preset":"desert-dunes","seed":33,"notes":"mock model choice"}"#;
+    let endpoint = mock_model_reply(reply);
+    let v = tool_json(
+        "terrane_prompt_propose",
+        json!({"text": "a sandy place", "model_endpoint": endpoint, "model": "mock-mcp-model"}),
+    );
+    assert_eq!(v["source"], "model");
+    assert_eq!(v["model"], "mock-mcp-model");
+    assert_eq!(v["endpoint"], endpoint);
+    assert_eq!(v["preset"], "desert-dunes");
+    assert_eq!(v["seed"], 33);
+    assert!(v["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|s| s.as_str().unwrap().contains("mock model choice")));
+    let disclosure = v["disclosure"].as_str().unwrap();
+    assert!(disclosure.contains("mock-mcp-model"));
+    assert!(disclosure.contains(&endpoint));
+
+    // A non-local endpoint is rejected clearly.
+    let r = tool_call(
+        "terrane_prompt_propose",
+        json!({"text": "desert dunes", "model_endpoint": "http://192.0.2.5:8080/v1/chat/completions"}),
+    );
+    assert_eq!(r["isError"], true);
+    let text = r["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("not local"), "{text}");
+
+    // offline=true forces rules even with an endpoint supplied.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let v = tool_json(
+        "terrane_prompt_propose",
+        json!({"text": "desert dunes", "offline": true, "model_endpoint": format!("http://127.0.0.1:{port}/v1/chat/completions")}),
+    );
+    assert_eq!(v["source"], "offline");
+    assert!(matches!(
+        listener.accept(),
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock
+    ));
+}
+
+#[test]
+fn prompt_propose_default_never_touches_the_network() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let _ = listener.local_addr().unwrap();
+    let v = tool_json("terrane_prompt_propose", json!({"text": "desert dunes"}));
+    assert_eq!(v["source"], "offline");
+    thread::sleep(std::time::Duration::from_millis(80));
+    assert!(matches!(
+        listener.accept(),
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock
+    ));
+}
+
+#[test]
+fn prompt_apply_builds_project_and_is_deterministic() {
+    let dir = tempdir().unwrap();
+    let a = dir.path().join("a.terrane");
+    let b = dir.path().join("b.terrane");
+    let args = json!({
+        "text": "snowy mountain ridge with a river valley",
+        "out": a,
+        "size": 48,
+        "seed": 9
+    });
+    let va = tool_json("terrane_prompt_apply", args.clone());
+    assert_eq!(va["output"], json!(a));
+    assert_eq!(va["source"], "offline");
+    assert!(va["disclosure"].as_str().unwrap().contains("Offline"));
+    assert_eq!(va["preset"], "mountain-river");
+    assert_eq!(va["width"], 48);
+    assert_eq!(va["river_count"], 1);
+    assert_eq!(va["mask_count"], 1);
+    assert_eq!(va["materials"], json!(["grass", "rock", "snow"]));
+    assert_eq!(va["albedo_layers"], 3);
+    assert!(va["graph"]["nodes"].as_u64().unwrap() > 4);
+    let pa = terrane_core::load_project(&a).unwrap();
+    assert_eq!(
+        pa.graph.as_ref().unwrap().nodes.len() as u64,
+        va["graph"]["nodes"].as_u64().unwrap()
+    );
+    assert_eq!(
+        pa.graph.as_ref().unwrap().connections.len() as u64,
+        va["graph"]["connections"].as_u64().unwrap()
+    );
+    assert_eq!(pa.rivers.len(), 1);
+    assert!(pa.masks.iter().any(|m| m.name == "river"));
+    assert!(pa.splat.is_some());
+    assert_eq!(pa.albedo.layers.len(), 3);
+
+    let mut args_b = args.clone();
+    args_b["out"] = json!(b);
+    tool_json("terrane_prompt_apply", args_b);
+    let pb = terrane_core::load_project(&b).unwrap();
+    let bits =
+        |hf: &terrane_core::Heightfield| hf.data.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+    assert_eq!(bits(&pa.heightfield), bits(&pb.heightfield));
+    assert_eq!(pa.splat, pb.splat);
+    assert_eq!(pa.graph, pb.graph);
+
+    // Desert dunes has no rivers or masks.
+    let desert = dir.path().join("desert.terrane");
+    let vd = tool_json(
+        "terrane_prompt_apply",
+        json!({"text": "desert dunes", "out": desert, "size": 32}),
+    );
+    assert_eq!(vd["river_count"], 0);
+    assert_eq!(vd["mask_count"], 0);
+    assert_eq!(vd["materials"], json!(["sand", "rock"]));
+    let pd = terrane_core::load_project(&desert).unwrap();
+    assert_eq!(pd.splat.unwrap().materials, vec!["sand", "rock"]);
+
+    // Applying from a mock local model works through the same path.
+    let reply = r#"{"preset":"rolling-road","seed":4}"#;
+    let endpoint = mock_model_reply(reply);
+    let model_out = dir.path().join("model.terrane");
+    let vm = tool_json(
+        "terrane_prompt_apply",
+        json!({"text": "a pleasant drive", "out": model_out, "size": 32, "model_endpoint": endpoint, "model": "mock-apply"}),
+    );
+    assert_eq!(vm["source"], "model");
+    assert_eq!(vm["preset"], "rolling-road");
+    assert_eq!(vm["road_count"], 1);
+    assert!(vm["disclosure"].as_str().unwrap().contains("mock-apply"));
+
+    // Missing out and empty text are clean errors.
+    let r = tool_call("terrane_prompt_apply", json!({"text": "desert dunes"}));
+    assert_eq!(r["isError"], true);
+    assert!(r["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("missing required argument 'out'"));
+    let r = tool_call(
+        "terrane_prompt_apply",
+        json!({"text": "  ", "out": dir.path().join("x.terrane")}),
+    );
+    assert_eq!(r["isError"], true);
+    assert!(r["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("must not be empty"));
 }

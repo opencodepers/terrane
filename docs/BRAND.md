@@ -149,3 +149,19 @@ River, road and object views extend the same palette:
   remove, snap, rotation, scale and offset.
 - **Carve parameters** use the same compact `-` / `+` rows as the graph
   parameters in the left panel, with Finish, Undo point and Cancel actions.
+
+## Editor look (v0.6.0)
+
+The Prompt panel follows the same surfaces and typography.
+
+- **Prompt panel** replaces the left-panel palette area when opened from the
+  top-bar `Prompt` button. It uses Ink/Deep surfaces, Sea buttons, Meridian
+  outlines for primary actions and the compact `-` / `+` seed stepper, with
+  Snow text and Shallow secondary text. The panel states that nothing is
+  applied until Accept.
+- **Disclosure line** names the source in plain words: `OFFLINE KEYWORD RULES
+  (NO MODEL, NO NETWORK)` for offline plans, or the local model name and
+  loopback endpoint for explicitly enabled model plans.
+- **Proposal details** list the preset, seed, matched keywords, node and
+  connection counts and every wrapped step. The `editor-prompt.png` showcase
+  snapshot shows an unapplied offline mountain-and-river proposal.

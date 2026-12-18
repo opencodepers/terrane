@@ -1,13 +1,13 @@
 # Terrane
 
-**A free, MIT, native terrain studio: procedural heightfields, erosion, editable masks, splat maps, PNG textures, an albedo colour layer stack, baked material channels, river and road carving, mesh objects, node graph, brush tools, a desktop editor, maps, meshes and offscreen renders. Rust + wgpu. No web wrapper, no Python.**
+**A free, MIT, native terrain studio: procedural heightfields, erosion, editable masks, splat maps, PNG textures, an albedo colour layer stack, baked material channels, river and road carving, mesh objects, prompt-to-heightmap plans (offline keyword rules plus an optional local model), node graph, brush tools, a desktop editor, maps, meshes and offscreen renders. Rust + wgpu. No web wrapper, no Python.**
 
 [![CI](https://github.com/opencodepers/terrane/actions/workflows/ci.yml/badge.svg)](https://github.com/opencodepers/terrane/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/opencodepers/terrane)](https://github.com/opencodepers/terrane/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Rust 1.88](https://img.shields.io/badge/rust-1.88-orange.svg)](rust-toolchain.toml)
 
-![Terrane terrain with mesh objects: box, cylinder, cone and imported OBJ](examples/renders/objects-terrain.png)
+![Prompt-built mountain ridge with a carved river valley](examples/renders/prompt-mountain-river.png)
 
 ## What it is
 
@@ -15,50 +15,55 @@ Terrane is a terrain tool in the class of World Machine, Gaea and World Creator,
 built as a native desktop editor, a command line program and a stdio MCP server
 in one Rust workspace of five crates.
 
-Version 0.5.0 is **Mesh, road and river carving**:
+Version 0.6.0 is **Prompt to heightmap**:
 
-- **River carving**: define a river path as a polyline of normalized points
-  with width, depth, bed slope, meander noise, bank falloff and flow-aligned
-  bed detail. The channel is carved smoothly into the heightfield, never
-  raises terrain, supports multiple rivers, and can write an optional
-  carved-river mask layer.
-- **Road carving**: define a road polyline with width, shoulder, cut/fill/both
-  mode, max cut and fill slopes, crown and profile smoothing. A smoothed
-  centreline profile lays a crowned road surface with blended shoulders and
-  slope-limited cut and fill side slopes; an optional road mask is stored.
-- **Mesh objects**: place boxes, cylinders, cones and imported Wavefront OBJ
-  meshes in the project with position, yaw rotation, uniform scale,
-  snap-to-terrain and vertical offset. Objects are stored in the project
-  (OBJ vertices and triangles embedded), listed, moved and removed from CLI,
-  MCP and editor, rendered by the offscreen renderer with depth against the
-  ray-marched terrain, and exported together with the terrain in OBJ and STL.
-- **`.terrane` format v5**: optional `rivers`, `roads` and `objects` arrays in
-  the JSON header, with no payload change from v4. Version 1 to 4 files still
-  open and rewrite cleanly as v5.
-- **CLI, MCP, batch and presets**: new `river`, `road` and `object` commands
-  (**22 top-level CLI commands**), **10 new MCP tools** (36 total) and new
-  batch actions and presets. Everything runs through the same deterministic
-  `terrane-core` code as the editor.
-- **Editor**: River and Road path tools with carve parameter rows and Finish,
-  Undo point and Cancel actions; an Objects panel for adding primitives,
-  importing OBJ, moving, rotating, scaling, offsetting and removing objects;
-  River, Road and Objects views; snapshot flags `--view river|road|objects`,
-  `--tool river|road|object` and `--objects-panel`. Undo/redo covers carving
-  and object edits.
-- **268 tests**, fmt and clippy clean; 145 core, 45 CLI, 39 MCP, 17 render and
-  22 app tests.
-- Still here from 0.4.0, 0.3.0, 0.2.0 and 0.1.0: the albedo layer stack, PNG
-  textures, baked material channels, editable masks and splat maps, the node
-  graph, brush tools, dense float32 heightfields (16x16 to 8192x8192),
-  procedural generators, ten heightfield operations, hydraulic and thermal
-  erosion with stored maps, PNG/RAW/OBJ/STL exports, and the wgpu offscreen
-  renderer (hillshade, self-shadow, horizon AO, materials, water, haze,
-  wireframe).
+- **Offline prompt rules (default)**: describe a scene in words and Terrane
+  maps it deterministically to a proposal: a node graph from one of eight
+  prompt-friendly presets (`mountain-river`, `alpine-peaks`, `desert-dunes`,
+  `coastal-cliffs`, `rolling-road`, `volcanic-crater-lake`, `rolling-hills`,
+  `canyon`), carved rivers and roads with their masks, splat materials,
+  albedo layers and placed mesh objects. It uses zero network and zero model,
+  says so in its disclosure line, and always builds the same plan for the same
+  text and seed. See [docs/PROMPT.md](docs/PROMPT.md).
+- **Optional local model (explicit opt-in)**: turn on a local
+  OpenAI-compatible server (for example llama.cpp or Ollama) with a loopback
+  `http://` endpoint on the command, MCP call or editor flag. The model picks
+  a preset plus parameters or returns a full node graph; Terrane validates it
+  into the same plan. No model is bundled or downloaded, no endpoint or key is
+  read from the environment, no API key is stored, and HTTPS, LAN and internet
+  hosts are rejected before a socket opens. Default off; a test proves zero
+  connections by default. Model path tested against mock loopback servers
+  only; no real model was run in the VM and no model quality is claimed.
+- **Preview, accept or edit, never silent**: CLI and MCP preview without
+  writing anything; `--apply --out` or `terrane_prompt_apply` builds the
+  project. The editor Prompt panel shows disclosure, preset, seed, keywords
+  and every step; Accept applies the plan as one undo step (redo works), Edit
+  advances the seed and re-proposes, Reject leaves the document untouched.
+- **CLI, MCP, batch and presets**: new top-level `prompt` command (**23"),
+  batch `prompt` jobs and **2 new MCP tools** (**38 total**), plus eight
+  prompt presets listed by `terrane presets`. Everything runs through the same
+  deterministic `terrane-core` code as the editor.
+- **`.terrane` stays v5**: v1 to v5 files load and v5 is written; prompt plans
+  add no project fields. Accepted projects embed the proposed graph.
+- **Editor Prompt panel**: top-bar `Prompt` button, typeable description, seed
+  stepper, Propose, Accept, Edit (new seed) and Reject; snapshot flags
+  `--prompt-panel`, `--prompt TEXT`, `--prompt-seed`, `--prompt-model-endpoint`
+  and `--prompt-model`.
+- **296 tests**, fmt and clippy clean; 156 core, 52 CLI, 43 MCP, 17 render and
+  28 app tests. **40 showcase renders**; VM benchmark timings for offline and
+  mock-model prompt paths.
+- Still here from 0.5.0 to 0.1.0: river and road carving, mesh objects (box,
+  cylinder, cone, OBJ), the albedo layer stack, PNG textures, baked material
+  channels, editable masks and splat maps, the node graph, brush tools, dense
+  float32 heightfields (16x16 to 8192x8192), procedural generators, ten
+  heightfield operations, hydraulic and thermal erosion with stored maps,
+  PNG/RAW/OBJ/STL exports, and the wgpu offscreen renderer (hillshade,
+  self-shadow, horizon AO, materials, water, haze, wireframe, mesh objects).
 
-Not in 0.5.0 yet: prompt-to-heightmap tools, EXR/TIFF exports, constructive
-solid geometry (union/subtract) for mesh objects, erosion masks that protect
-roads and rivers, and a normal-map generator. Those are later milestones on the
-[roadmap](docs/ROADMAP.md); v0.6.0 "Prompt to heightmap" is next.
+Not in 0.6.0 yet: EXR/TIFF exports, constructive solid geometry
+(union/subtract) for mesh objects, erosion masks that protect roads and
+rivers, a normal-map generator and STL import. Those are later milestones on
+the [roadmap](docs/ROADMAP.md); v1.0.0 "Parity with the big tools" is next.
 
 ## Editor quick start
 
@@ -67,8 +72,8 @@ Build the workspace from source with Rust 1.88.0 (pinned in
 
 ```bash
 cargo build --release --locked
-./target/release/terrane --version       # terrane 0.5.0
-./target/release/terrane-app --version   # terrane-app 0.5.0
+./target/release/terrane --version       # terrane 0.6.0
+./target/release/terrane-app --version   # terrane-app 0.6.0
 ./target/release/terrane-app             # open the editor on the demo graph
 ```
 
@@ -119,31 +124,34 @@ splat map (`grass`, `rock`, `sand`, `snow`).
   display, or `--open project.terrane --view texture --colour-layer NAME`);
   add `--view terrain|mask|splat|texture|river|road|objects`, `--mask-name
   NAME`, `--material NAME`, `--colour-layer NAME`, `--objects-panel` and
-  `--tool` to choose the state. `--bench-preview` measures
+  `--tool` to choose the state. Prompt panel flags: `--prompt-panel`,
+  `--prompt TEXT` (offline proposal by default), `--prompt-seed N`, and
+  explicit loopback `--prompt-model-endpoint URL` / `--prompt-model NAME`.
+  `--bench-preview` measures
   the preview path and mask/splat painting; `--smoke --frames 3` opens the real
   window, renders frames and tests a brush dab and undo.
 
-The editor is not in the prebuilt archives in 0.5.0; the archives keep the
+The editor is not in the prebuilt archives in 0.6.0; the archives keep the
 layout `terrane`, `terrane-mcp`, `LICENSE`, `README.md`. Build `terrane-app`
 from source as above.
 
 ## Install
 
-Prebuilt archives are on the [Releases page](https://github.com/opencodepers/terrane/releases/tag/v0.5.0):
+Prebuilt archives are on the [Releases page](https://github.com/opencodepers/terrane/releases/tag/v0.6.0):
 
 | Platform | Asset |
 | --- | --- |
-| Linux x86_64 | `terrane-v0.5.0-linux-x86_64.tar.gz` |
-| macOS arm64 (Apple silicon) | `terrane-v0.5.0-macos-arm64.tar.gz` |
-| Windows x86_64 | `terrane-v0.5.0-windows-x86_64.zip` |
-| Source | `terrane-v0.5.0-source.tar.gz` |
+| Linux x86_64 | `terrane-v0.6.0-linux-x86_64.tar.gz` |
+| macOS arm64 (Apple silicon) | `terrane-v0.6.0-macos-arm64.tar.gz` |
+| Windows x86_64 | `terrane-v0.6.0-windows-x86_64.zip` |
+| Source | `terrane-v0.6.0-source.tar.gz` |
 
-Each archive has a `.sha256` file and `terrane-v0.5.0-SHA256SUMS.txt` lists all
+Each archive has a `.sha256` file and `terrane-v0.6.0-SHA256SUMS.txt` lists all
 four. Unpack, then check the binary:
 
 ```bash
-tar -xzf terrane-v0.5.0-linux-x86_64.tar.gz
-./terrane-v0.5.0-linux-x86_64/terrane --version   # terrane 0.5.0
+tar -xzf terrane-v0.6.0-linux-x86_64.tar.gz
+./terrane-v0.6.0-linux-x86_64/terrane --version   # terrane 0.6.0
 ```
 
 The archives contain `terrane` and `terrane-mcp` (plus `LICENSE` and this
@@ -214,6 +222,16 @@ terrane export --in alpine.terrane --out scene.obj --format obj --json    # terr
 terrane export --in alpine.terrane --out terrain.stl --format stl --no-objects --json
 terrane render --in alpine.terrane --out objects.png --mode colour --width 1440 --height 900 --json
 
+# Prompt to heightmap: preview only, then apply
+terrane prompt --text "snowy mountain ridge with a river valley" --json
+terrane prompt --text "desert dunes" --seed 7 --apply --out dunes.terrane --size 1024 --json
+terrane prompt --text "rolling hills with a road over the pass" \
+  --apply --out road.terrane --size 1024 --json
+# Optional local model: explicit loopback OpenAI-compatible endpoint only
+terrane prompt --text "volcanic crater lake" \
+  --model-endpoint http://127.0.0.1:8080/v1/chat/completions --model local-model --json
+terrane prompt --text "volcanic crater lake" --offline --apply --out crater.terrane --json
+
 # Node graph, info, export and render
 terrane graph validate --file graph.json --json
 terrane graph run --file graph.json --out graph.terrane --size 512 --json
@@ -223,25 +241,35 @@ terrane brush --in graph.terrane --out brushed.terrane \
 terrane maps --in alpine.terrane --out-dir maps
 terrane render --in alpine.terrane --out alpine.png --mode colour --width 1440 --height 900
 
-# MCP server over stdio (36 tools)
+# MCP server over stdio (38 tools)
 terrane mcp
 ```
 
 All commands accept `--json`. `terrane batch --file plan.json` runs a list of
 jobs in one process, including `graph`, `brush`, `mask`, `splat`, `texture`,
-`albedo`, `river`, `road`, `object` and `bake` jobs. See
-[docs/CLI.md](docs/CLI.md), [docs/MCP.md](docs/MCP.md) and
-[docs/SPEC.md](docs/SPEC.md) for the carving, object, texture, albedo, mask,
-splat and graph schemas.
+`albedo`, `river`, `road`, `object`, `prompt` and `bake` jobs. See
+[docs/CLI.md](docs/CLI.md), [docs/MCP.md](docs/MCP.md),
+[docs/PROMPT.md](docs/PROMPT.md) and [docs/SPEC.md](docs/SPEC.md) for the
+prompt, carving, object, texture, albedo, mask, splat and graph schemas.
 
 ## Showcase
 
-All 36 images come from the release binary through
+All 40 images come from the release binary through
 [`scripts/build-showcase.sh`](scripts/build-showcase.sh). The editor images are
 rendered by `terrane-app --snapshot` with the same layout and draw code as the
 window.
 
-New in 0.5.0:
+New in 0.6.0 (prompt-built scenes and the editor Prompt panel):
+
+| Prompt: snowy mountain ridge with a river valley | Prompt: desert dunes |
+| --- | --- |
+| ![Prompt mountain and river](examples/renders/prompt-mountain-river.png) | ![Prompt desert dunes](examples/renders/prompt-desert-dunes.png) |
+
+| Prompt: rolling hills with a road over the pass | Editor Prompt panel (offline proposal) |
+| --- | --- |
+| ![Prompt road over the pass](examples/renders/prompt-road-pass.png) | ![Editor prompt panel](examples/renders/editor-prompt.png) |
+
+From 0.5.0:
 
 | River-carved landscape | Road over a hill |
 | --- | --- |
@@ -326,6 +354,17 @@ Renders, previews and editor snapshots ran on **llvmpipe (LLVM 20.1.2,
 256 bits)**, Mesa's software Vulkan driver. Release build, single runs; a
 shared VM adds run-to-run noise. Full tables and caveats are in
 [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
+
+Prompt to heightmap (0.6.0, same VM, offline rules and mock loopback model; no render involved):
+
+| Task (Freebuff cloud VM: 2 vCPU Ryzen 7 3800X, 3.8 GiB RAM) | Time |
+| --- | --- |
+| Offline proposal preview (mountain + river) / mock local-model preview | 3 ms / 3 ms wall |
+| Offline apply 512x512, mountain + river (9.4 MB project) | 3,846 ms wall (JSON 3,817.84 ms) |
+| Offline apply 1024x1024: mountain + river / desert dunes / rolling hills + road | 20.7 s / 21.5 s / 25.9 s wall |
+| Mock local-model apply 512x512 | 3,186 ms wall |
+| Deterministic repeat 512x512 | 3.2 s, byte-identical project files |
+| `info` load prompt-built 1024x1024 project (37.8 MB) | 87 ms |
 
 Carving, mesh objects and object renders (0.5.0, same VM, 1024x1024 base):
 
@@ -412,10 +451,24 @@ Hardware GPU timing (render or editor) has **not** been measured.
   `remove` deletes only the stored spec (it does not restore terrain), and
   erosion masks that make carved roads and rivers resist later erosion do not
   exist yet. Carving stores at most one combined mask per call.
-- **Not built yet.** Prompt-to-heightmap tools, EXR/TIFF exports and a
-  normal-map generator are later milestones in `docs/ROADMAP.md` (v0.6.0 is
-  next). Normal and roughness maps are imported PNGs, and triplanar blending
-  is a weighted blend, not a full tangent-space normal reconstruction.
+- **Prompt limits.** The offline path is deterministic keyword matching over a
+  small fixed vocabulary (see `docs/PROMPT.md`). It is not language
+  understanding: unknown descriptions fall back to `rolling-hills`, and plans
+  use fixed river/road paths, fixed object positions and conservative
+  parameter choices. The local model path was tested against mock loopback
+  OpenAI-compatible servers only; no real llama.cpp or Ollama model was
+  downloaded or run in this VM, so live model behaviour and reply quality are
+  unverified. The endpoint must be plain `http://` on loopback and is never
+  read from environment variables; there is no bundled model, no API key
+  handling, no HTTPS and no cloud call. The editor Prompt panel was verified by
+  unit tests, snapshot argument tests, the Xvfb smoke test and the offscreen
+  `editor-prompt.png` snapshot, not by hand in a desktop window.
+- **Not built yet.** EXR/TIFF exports, constructive solid geometry
+  (union/subtract) for mesh objects, erosion masks that protect roads and
+  rivers, a normal-map generator and STL import are later milestones in
+  `docs/ROADMAP.md` (v1.0.0 is next). Normal and roughness maps are imported
+  PNGs, and triplanar blending is a weighted blend, not a full tangent-space
+  normal reconstruction.
   Textures are stored uncompressed in `.terrane` files, and the editor imports
   textures and OBJ files only by path or through projects prepared with the
   CLI or MCP (no native file picker). The editor panels are mouse-only for
@@ -423,7 +476,7 @@ Hardware GPU timing (render or editor) has **not** been measured.
   dialog; graph parameter rows have no scrolling, so long lists show the rows
   that fit above the status line at the 960x640 minimum.
 - **Platforms.** The Linux archive was unpacked and run on this VM
-  (`terrane --version` prints `terrane 0.5.0`). The macOS arm64 and Windows
+  (`terrane --version` prints `terrane 0.6.0`). The macOS arm64 and Windows
   x86_64 archives are built by GitHub Actions runners and were not executed on
   this VM, so they are unverified at runtime. Binaries are not code-signed or
   notarised. The prebuilt archives contain `terrane` and `terrane-mcp`;
@@ -452,12 +505,13 @@ Hardware GPU timing (render or editor) has **not** been measured.
 
 ## Documentation
 
-- [docs/SPEC.md](docs/SPEC.md) - formats (v1 to v5), carving, mesh object, texture, albedo, mask and splat schema, graph schema, brush formulas, algorithms and guarantees
+- [docs/SPEC.md](docs/SPEC.md) - formats (v1 to v5), prompt plans, carving, mesh object, texture, albedo, mask and splat schema, graph schema, brush formulas, algorithms and guarantees
+- [docs/PROMPT.md](docs/PROMPT.md) - prompt rules, presets, local model setup, disclosure and proposal schema
 - [docs/ROADMAP.md](docs/ROADMAP.md) - what shipped and what ships next, up to v1.0.0
-- [docs/CHANGELOG.md](docs/CHANGELOG.md) - release notes for 0.5.0, 0.4.0, 0.3.0, 0.2.0 and 0.1.0
+- [docs/CHANGELOG.md](docs/CHANGELOG.md) - release notes for 0.6.0, 0.5.0, 0.4.0, 0.3.0, 0.2.0 and 0.1.0
 - [docs/DECISIONS.md](docs/DECISIONS.md) - design choices and why
 - [docs/CLI.md](docs/CLI.md) - every command and flag
-- [docs/MCP.md](docs/MCP.md) - MCP protocol and all 36 tools
+- [docs/MCP.md](docs/MCP.md) - MCP protocol and all 38 tools
 - [docs/PERFORMANCE.md](docs/PERFORMANCE.md) - benchmark method and full results
 - [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) - build, test and style rules
 - [docs/BRAND.md](docs/BRAND.md) - Meridian palette, editor look and brand rules

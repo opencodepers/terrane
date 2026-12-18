@@ -72,14 +72,22 @@ Shipped 2026-12-18.
 - [x] 268 tests, fmt and clippy clean, VM benchmarks, 36 showcase renders, docs
 - [x] CI and Release green on the v0.5.0 commit with 9 verified assets
 
-## v0.6.0 - Prompt to heightmap (next)
+## v0.6.0 - Prompt to heightmap (shipped 2026-12-18)
 
-- [ ] Optional local model support: turn a text description into a node graph or parameters
-- [ ] Offline fallback: keyword rules that build a preset pipeline without a model
-- [ ] Preview, accept or edit the proposed graph; nothing is applied silently
-- [ ] Clear disclosure when a model is used and no network call unless enabled
+Shipped 2026-12-18.
 
-## v1.0.0 - Parity with the big tools
+- [x] Optional local model support: turn a text description into a node graph or parameters through an explicitly enabled loopback OpenAI-compatible endpoint (llama.cpp, Ollama or another local server); no cloud, no API keys, default off
+- [x] Offline fallback: deterministic keyword rules map descriptions to 8 prompt-friendly presets plus rivers, roads, splat materials, albedo layers and mesh objects with zero network and zero model
+- [x] Preview, accept or edit the proposed graph; nothing is applied silently in CLI, batch, MCP and the editor (accept is one undo step, edit advances the seed, reject leaves the document untouched)
+- [x] Clear disclosure when a model is used and which model, and an explicit offline disclosure; default-off test proves no connection is opened
+- [x] `.terrane` format stays v5 (v1 to v5 load, v5 written); prompt plans add no payload change
+- [x] CLI `prompt` command (23 top-level commands), batch jobs, 2 new MCP tools (38 total) and 8 prompt presets listed by `presets`
+- [x] Editor Prompt panel with proposal steps, Accept, Edit and Reject; snapshot flags `--prompt-panel`, `--prompt TEXT`, `--prompt-seed`, `--prompt-model-endpoint`, `--prompt-model`
+- [x] Model path tested against a mock loopback OpenAI-compatible server; a real local model was not run in the VM and no model quality is claimed
+- [x] 296 tests, fmt and clippy clean, VM benchmarks, 40 showcase renders, docs
+- [x] CI and Release green on the v0.6.0 commit with 9 verified assets
+
+## v1.0.0 - Parity with the big tools (next)
 
 The parity target against World Machine, Gaea and World Creator:
 

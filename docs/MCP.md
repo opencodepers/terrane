@@ -3,7 +3,8 @@
 Terrane includes a Model Context Protocol server so AI clients and editors can
 drive terrain generation, erosion, node graphs, brush edits, masks, splats,
 textures, the albedo layer stack, colour-map baking, river and road carving,
-mesh objects, export and rendering without the CLI. There are 36 tools.
+mesh objects, prompt-to-heightmap plans, export and rendering without the CLI.
+There are 38 tools.
 
 Start it with either binary:
 
@@ -17,12 +18,12 @@ Both speak **newline-delimited JSON-RPC 2.0 over stdio**: one JSON object per
 line on stdin, one JSON object per line on stdout. Nothing else is written to
 stdout. The protocol version reported by `initialize` is `2024-11-05`.
 
-- `initialize` returns server info (`terrane-mcp`, version `0.5.0`), protocol
+- `initialize` returns server info (`terrane-mcp`, version `0.6.0`), protocol
   version and capabilities (`tools` only).
 - `notifications/initialized` is accepted silently (no response for a
   notification without an `id`).
 - `ping` returns an empty result object.
-- `tools/list` returns thirty-six tools, each with a JSON input schema.
+- `tools/list` returns thirty-eight tools, each with a JSON input schema.
 - `tools/call` takes `{"name": "...", "arguments": {...}}` and returns
   `content`: a `text` block with pretty JSON, plus for `terrane_render` an
   `image` block with base64 PNG. Tool failures return `isError: true` with a
@@ -38,7 +39,10 @@ arguments must be present; everything else uses the documented default.
 
 ### terrane_list_presets
 
-List terrain presets and erosion presets. Arguments: none.
+List terrain presets, erosion presets and prompt-friendly scene presets
+(`prompt_presets`: `alpine-peaks`, `mountain-river`, `desert-dunes`,
+`coastal-cliffs`, `rolling-road`, `volcanic-crater-lake`, `rolling-hills`,
+`canyon`). Arguments: none.
 
 ### terrane_generate
 
@@ -528,6 +532,50 @@ Remove a stored object by name. Arguments: `input` (required), `name`
 (required), `output` (optional, default in place). The result has `removed`
 and `object_count`.
 
+### terrane_prompt_propose
+
+Turn a text description into a preview prompt plan: preset, node graph,
+rivers, roads, mesh objects, splat materials, albedo layers and steps. This
+is preview only: it writes no files and applies nothing. The result includes
+`source` (`offline` or `model`), `disclosure`, `keywords`, `preset`, `meta`,
+`graph`, `rivers`, `roads`, `objects`, `materials`, `splats`,
+`albedo_layers` and `steps`.
+
+Offline keyword rules are the default. They need no model and make no network
+call. A local model is used only when `model_endpoint` is explicitly given
+and `offline` is not `true`. The endpoint must be a loopback `http://` URL
+(`localhost`, `127.0.0.1` or `::1`), for example an OpenAI-compatible server
+such as llama.cpp or Ollama. Other hosts and `https://` are rejected. No API
+keys are used and no environment variables are read. The same text, seed and
+endpoint reply always give the same plan.
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `text` | string, required | Terrain description |
+| `seed` | integer | Seed for procedural choices (default 7) |
+| `offline` | boolean | Force keyword rules even when `model_endpoint` is given |
+| `model_endpoint` | string | Optional loopback OpenAI-compatible chat completions URL; supplying it enables the local model |
+| `model` | string | Model name sent to the local server (default `local-model`) |
+
+### terrane_prompt_apply
+
+Build a prompt plan and apply it deterministically in one call: evaluate the
+node graph, carve rivers and roads, create the splat map and albedo layers,
+place mesh objects and save a `.terrane` v5 project with the graph embedded.
+It takes the same `text`, `seed`, `offline`, `model_endpoint` and `model`
+arguments as `terrane_prompt_propose`, plus:
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `out` | string, required | Output `.terrane` v5 path |
+| `size`, `width`, `height` | integer | Grid dimensions (default 512) |
+
+The result includes `output`, `width`, `height`, `meta`, `disclosure`,
+`source`, `model`, `endpoint`, `preset`, `seed`, `keywords`, `steps`,
+`graph` (`nodes`, `connections`), `river_count`, `road_count`,
+`object_count`, `materials`, `albedo_layers`, `mask_count`, `masks` and
+`elapsed_ms`. Applying the same arguments twice gives bit-identical output.
+
 ## Example session
 
 ```bash
@@ -551,12 +599,15 @@ before doing work. Examples of error text returned with `isError: true`:
 - `file format error: CRC32 checksum mismatch ...`
 - `map 'flow' is not available: run hydraulic erosion first ...`
 
-The protocol test suite (`crates/terrane-mcp/tests/protocol.rs`, 39 tests)
-covers initialization, ping, tool listing and schemas for all 36 tools, every
+The protocol test suite (`crates/terrane-mcp/tests/protocol.rs`, 43 tests)
+covers initialization, ping, tool listing and schemas for all 38 tools, every
 tool's happy path, graph validation and execution, brush edits, mask, splat,
 texture and albedo tools, river and road carving with masks, mesh object add,
 list, move, remove, OBJ import and scene export, deterministic colour-map
-bake, v2/v3 to v5 project upgrades, bad arguments, unknown tools and methods,
-parse errors and notifications. Limits: the MCP server does not expose the
-interactive editor or EXR/TIFF textures; material channels reach rendered
-images through the bake and the renderer, and renders on this VM use llvmpipe.
+bake, prompt propose/apply offline rules, mock local model replies, loopback
+rejection, default-off network checks, deterministic apply, v2/v3 to v5
+project upgrades, bad arguments, unknown tools and methods, parse errors and
+notifications. Limits: the MCP server does not expose the interactive editor
+or EXR/TIFF textures; material channels reach rendered images through the
+bake and the renderer, and renders on this VM use llvmpipe. The model path was
+tested against a mock local HTTP server, not a real local LLM.

@@ -446,6 +446,123 @@ fn selected_y(l: &Layout) -> f32 {
     l.left.y + 484.0
 }
 
+const PROMPT_TEXT_Y: f32 = 24.0;
+const PROMPT_TEXT_H: f32 = 48.0;
+const PROMPT_SEED_Y: f32 = 78.0;
+const PROMPT_HINT_Y: f32 = 100.0;
+const PROMPT_BUTTONS_Y: f32 = 122.0;
+const PROMPT_DETAILS_Y: f32 = 182.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PromptAction {
+    Propose,
+    Accept,
+    Edit,
+    Reject,
+    SeedMinus,
+    SeedPlus,
+}
+
+fn prompt_seed_rects(l: &Layout) -> (Rect, Rect) {
+    let y = l.left.y + 326.0 + PROMPT_SEED_Y - 3.0;
+    (
+        Rect {
+            x: l.left.x + l.left.w - 66.0,
+            y,
+            w: 22.0,
+            h: 20.0,
+        },
+        Rect {
+            x: l.left.x + l.left.w - 40.0,
+            y,
+            w: 22.0,
+            h: 20.0,
+        },
+    )
+}
+
+fn prompt_action_rects(l: &Layout) -> Vec<(PromptAction, Rect)> {
+    let cw = ((l.left.w - 24.0 - 6.0) / 2.0).max(1.0);
+    let y0 = l.left.y + 326.0 + PROMPT_BUTTONS_Y;
+    let grid = [
+        PromptAction::Propose,
+        PromptAction::Accept,
+        PromptAction::Edit,
+        PromptAction::Reject,
+    ];
+    let mut out: Vec<(PromptAction, Rect)> = grid
+        .iter()
+        .enumerate()
+        .map(|(i, action)| {
+            let row = i / 2;
+            let col = i % 2;
+            (
+                *action,
+                Rect {
+                    x: l.left.x + 12.0 + col as f32 * (cw + 6.0),
+                    y: y0 + row as f32 * 27.0,
+                    w: cw,
+                    h: 23.0,
+                },
+            )
+        })
+        .collect();
+    let (minus, plus) = prompt_seed_rects(l);
+    out.push((PromptAction::SeedMinus, minus));
+    out.push((PromptAction::SeedPlus, plus));
+    out
+}
+
+fn wrap_prompt_text(text: &str, max_chars: usize) -> Vec<String> {
+    let max_chars = max_chars.max(4);
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    for word in text.split_whitespace() {
+        if word.chars().count() > max_chars {
+            if !current.is_empty() {
+                lines.push(std::mem::take(&mut current));
+            }
+            let mut chunk = String::new();
+            for ch in word.chars() {
+                chunk.push(ch);
+                if chunk.chars().count() >= max_chars {
+                    lines.push(std::mem::take(&mut chunk));
+                }
+            }
+            if !chunk.is_empty() {
+                current = chunk;
+            }
+            continue;
+        }
+        let extra = if current.is_empty() { 0 } else { 1 };
+        if current.chars().count() + extra + word.chars().count() > max_chars {
+            lines.push(std::mem::take(&mut current));
+        }
+        if !current.is_empty() {
+            current.push(' ');
+        }
+        current.push_str(word);
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    lines
+}
+
+fn prompt_action_label(action: PromptAction) -> &'static str {
+    match action {
+        PromptAction::Propose => "Propose (Enter)",
+        PromptAction::Accept => "Accept",
+        PromptAction::Edit => "Edit (new seed)",
+        PromptAction::Reject => "Reject (Esc)",
+        PromptAction::SeedMinus => "-",
+        PromptAction::SeedPlus => "+",
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MaskAction {
     CycleView,
@@ -645,9 +762,10 @@ enum TopAction {
     Redo,
     Mode,
     Eval,
+    Prompt,
 }
 
-const TOP_ACTIONS: [TopAction; 8] = [
+const TOP_ACTIONS: [TopAction; 9] = [
     TopAction::New,
     TopAction::Open,
     TopAction::Save,
@@ -656,10 +774,11 @@ const TOP_ACTIONS: [TopAction; 8] = [
     TopAction::Redo,
     TopAction::Mode,
     TopAction::Eval,
+    TopAction::Prompt,
 ];
 
 fn top_rects() -> Vec<(TopAction, Rect)> {
-    let widths = [54.0, 58.0, 58.0, 64.0, 58.0, 58.0, 76.0, 54.0];
+    let widths = [50.0, 54.0, 54.0, 58.0, 54.0, 54.0, 72.0, 50.0, 64.0];
     let mut x = 140.0;
     let mut out = Vec::new();
     for (action, w) in TOP_ACTIONS.iter().zip(widths) {
@@ -693,6 +812,7 @@ fn top_label(action: TopAction, editor: &Editor) -> &'static str {
             }
         }
         TopAction::Eval => "Eval",
+        TopAction::Prompt => "Prompt",
     }
 }
 
@@ -1682,6 +1802,7 @@ enum Hit {
     CarveParam(usize, bool),
     ObjectList(String),
     ObjectsAction(ObjectsAction),
+    Prompt(PromptAction),
     Viewport,
 }
 
@@ -1702,6 +1823,14 @@ fn hit_test(editor: &Editor, l: &Layout, pan: (f32, f32), x: f32, y: f32) -> Hit
         }
     }
     if l.left.contains(x, y) {
+        if editor.prompt_panel_visible() {
+            for (action, r) in prompt_action_rects(l) {
+                if r.contains(x, y) {
+                    return Hit::Prompt(action);
+                }
+            }
+            return Hit::None;
+        }
         for (i, r) in tool_rects(l).iter().enumerate() {
             if r.contains(x, y) {
                 return Hit::Tool(i);
@@ -2067,7 +2196,8 @@ fn draw_ui(
     );
     for (action, r) in top_rects() {
         let rr = r.scaled(s);
-        let active = matches!(action, TopAction::Mode) && editor.shaded;
+        let active = (matches!(action, TopAction::Mode) && editor.shaded)
+            || (matches!(action, TopAction::Prompt) && editor.prompt_panel_visible());
         let bg = if active {
             col(colours::MERIDIAN)
         } else if hover(r) {
@@ -2193,7 +2323,9 @@ fn draw_ui(
         snow,
         shallow,
     );
-    if matches!(editor.tool, Tool::River | Tool::Road) {
+    if editor.prompt_panel_visible() {
+        draw_prompt_panel(ui, editor, l, s, pointer);
+    } else if matches!(editor.tool, Tool::River | Tool::Road) {
         let title = if editor.tool == Tool::River {
             format!("RIVER TOOL  {} pt", editor.river_points.len())
         } else {
@@ -2741,6 +2873,250 @@ fn draw_ui(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn draw_prompt_panel(
+    ui: &mut UiRenderer,
+    editor: &Editor,
+    l: &Layout,
+    s: f32,
+    pointer: Option<(f32, f32)>,
+) {
+    let snow = col(colours::SNOW);
+    let shallow = col(colours::SHALLOW);
+    let meridian = col(colours::MERIDIAN);
+    let rock = col(colours::ROCK);
+    let ink = col(colours::INK);
+    let deep = col(colours::DEEP);
+    let sea = col(colours::SEA);
+    let amber = col(colours::AMBER);
+    let hover = |r: Rect| pointer.map(|(x, y)| r.contains(x, y)).unwrap_or(false);
+    let top = l.left.y + 326.0;
+    let x = l.left.x + 12.0;
+    let w = l.left.w - 24.0;
+
+    ui.text(
+        x * s,
+        (top + 4.0) * s,
+        "PROMPT TO HEIGHTMAP",
+        2.0 * s,
+        shallow,
+    );
+
+    // Description field.
+    let text_box = Rect {
+        x,
+        y: top + PROMPT_TEXT_Y,
+        w,
+        h: PROMPT_TEXT_H,
+    };
+    let tbr = text_box.scaled(s);
+    ui.rect(tbr.x, tbr.y, tbr.w, tbr.h, ink);
+    ui.rect_outline(tbr.x, tbr.y, tbr.w, tbr.h, s, sea);
+    let text_size = 1.4;
+    let text_chars = ((w - 12.0) / font::text_width("n", text_size * s).max(1.0))
+        .floor()
+        .max(8.0) as usize;
+    let shown = if editor.prompt_text.is_empty() {
+        "type a description..._".to_string()
+    } else {
+        format!("{}_", editor.prompt_text)
+    };
+    let text_colour = if editor.prompt_text.is_empty() {
+        rock
+    } else {
+        snow
+    };
+    for (i, line) in wrap_prompt_text(&shown, text_chars)
+        .into_iter()
+        .take(3)
+        .enumerate()
+    {
+        ui.text_clipped(
+            tbr.x + 6.0 * s,
+            (text_box.y + 5.0 + i as f32 * 14.0) * s,
+            (w - 12.0) * s,
+            &line,
+            text_size * s,
+            text_colour,
+        );
+    }
+
+    // Seed row with -/+ buttons.
+    ui.text(
+        x * s,
+        (top + PROMPT_SEED_Y + 3.0) * s,
+        &format!("seed: {}", editor.prompt_seed),
+        1.2 * s,
+        shallow,
+    );
+    ui.text_right(
+        (l.left.x + l.left.w - 72.0) * s,
+        (top + PROMPT_SEED_Y + 5.0) * s,
+        "EDIT",
+        1.0 * s,
+        rock,
+    );
+    for (action, r) in prompt_action_rects(l) {
+        if matches!(action, PromptAction::SeedMinus | PromptAction::SeedPlus) {
+            let rr = r.scaled(s);
+            ui.rect(
+                rr.x,
+                rr.y,
+                rr.w,
+                rr.h,
+                if hover(r) { col(colours::SHALLOW) } else { sea },
+            );
+            ui.rect_outline(rr.x, rr.y, rr.w, rr.h, s, col(colours::DEEP));
+            let label = prompt_action_label(action);
+            let tw = font::text_width(label, 2.0 * s);
+            ui.text(
+                rr.x + (rr.w - tw) * 0.5,
+                rr.y + (rr.h - 14.0 * s) * 0.5,
+                label,
+                2.0 * s,
+                snow,
+            );
+        }
+    }
+    ui.text(
+        x * s,
+        (top + PROMPT_HINT_Y) * s,
+        "Type to edit text. Enter: propose or accept.",
+        1.0 * s,
+        rock,
+    );
+
+    // Action buttons.
+    let has_plan = editor.prompt_plan.is_some();
+    let has_text = !editor.prompt_text.trim().is_empty();
+    for (action, r) in prompt_action_rects(l) {
+        if matches!(action, PromptAction::SeedMinus | PromptAction::SeedPlus) {
+            continue;
+        }
+        let rr = r.scaled(s);
+        let enabled = match action {
+            PromptAction::Propose => has_text,
+            PromptAction::Accept => has_plan,
+            PromptAction::Edit => has_text,
+            PromptAction::Reject => has_plan,
+            _ => true,
+        };
+        let primary = matches!(
+            action,
+            PromptAction::Propose | PromptAction::Accept | PromptAction::Edit
+        );
+        let bg = if enabled && (hover(r) || action == PromptAction::Accept) {
+            sea
+        } else {
+            deep
+        };
+        ui.rect(rr.x, rr.y, rr.w, rr.h, bg);
+        ui.rect_outline(
+            rr.x,
+            rr.y,
+            rr.w,
+            rr.h,
+            s,
+            if enabled && primary {
+                meridian
+            } else {
+                col(colours::SEA)
+            },
+        );
+        let label = prompt_action_label(action);
+        ui.text_clipped(
+            rr.x + 5.0 * s,
+            rr.y + 5.0 * s,
+            rr.w - 10.0 * s,
+            label,
+            1.2 * s,
+            if enabled { snow } else { rock },
+        );
+    }
+
+    // Proposal details: disclosure, parameters, graph summary and steps.
+    let detail_x = x;
+    let bottom = l.left.bottom() - 26.0;
+    let max_chars = ((w / font::text_width("n", 1.0 * s).max(1.0)).floor() as usize).max(8);
+    let line_h = 12.5;
+    let mut y = top + PROMPT_DETAILS_Y;
+    macro_rules! put {
+        ($text:expr, $colour:expr) => {{
+            let text = $text;
+            for line in wrap_prompt_text(&text, max_chars) {
+                if y + line_h > bottom {
+                    break;
+                }
+                ui.text_clipped(detail_x * s, y * s, w * s, &line, 1.0 * s, $colour);
+                y += line_h;
+            }
+        }};
+    }
+    if let Some(plan) = &editor.prompt_plan {
+        let source = if plan.source == "model" {
+            format!(
+                "SOURCE: LOCAL MODEL '{}' at {} (enabled by you)",
+                plan.model.as_deref().unwrap_or("unknown"),
+                plan.endpoint.as_deref().unwrap_or("unknown")
+            )
+        } else {
+            "SOURCE: OFFLINE KEYWORD RULES (NO MODEL, NO NETWORK)".to_string()
+        };
+        put!(source, amber);
+        put!(plan.disclosure.clone(), snow);
+        put!(
+            format!("preset: {}  seed: {}", plan.preset, plan.seed),
+            snow
+        );
+        if plan.keywords.is_empty() {
+            put!("keywords: (from model)", shallow);
+        } else {
+            put!(format!("keywords: {}", plan.keywords.join(", ")), shallow);
+        }
+        put!(
+            format!(
+                "graph: {} nodes, {} links, {} steps",
+                plan.graph.nodes.len(),
+                plan.graph.connections.len(),
+                plan.steps.len()
+            ),
+            snow
+        );
+        put!(
+            format!(
+                "rivers {}  roads {}  objects {}  materials {}",
+                plan.rivers.len(),
+                plan.roads.len(),
+                plan.objects.len(),
+                plan.materials.len()
+            ),
+            shallow
+        );
+        y += 4.0;
+        put!("PROPOSED STEPS (not applied yet):", amber);
+        for (i, step) in plan.steps.iter().enumerate() {
+            put!(format!("{}. {}", i + 1, step), snow);
+        }
+    } else {
+        put!("No proposal yet.", amber);
+        put!("Describe a terrain, then press Propose. Examples:", shallow);
+        for example in [
+            "snowy mountain ridge with a river valley",
+            "desert dunes",
+            "coastal cliffs with beach",
+            "rolling hills with a road over the pass",
+            "volcanic crater lake",
+        ] {
+            put!(format!("- {example}"), snow);
+        }
+        y += 4.0;
+        put!(
+            "Nothing changes until you press Accept. Reject or editing text discards the proposal.",
+            col_a(colours::ROCK, 0.95)
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn draw_slider(
     ui: &mut UiRenderer,
     l: &Layout,
@@ -3007,6 +3383,11 @@ struct Args {
     material: Option<String>,
     colour_layer: Option<String>,
     objects_panel: bool,
+    prompt_panel: bool,
+    prompt: Option<String>,
+    prompt_seed: Option<u64>,
+    prompt_model_endpoint: Option<String>,
+    prompt_model: Option<String>,
     backend: String,
     version: bool,
     help: bool,
@@ -3028,6 +3409,11 @@ fn parse_args() -> Result<Args, String> {
         material: None,
         colour_layer: None,
         objects_panel: false,
+        prompt_panel: false,
+        prompt: None,
+        prompt_seed: None,
+        prompt_model_endpoint: None,
+        prompt_model: None,
         backend: "auto".to_string(),
         version: false,
         help: false,
@@ -3073,6 +3459,23 @@ fn parse_args() -> Result<Args, String> {
                 args.colour_layer = Some(it.next().ok_or("--colour-layer needs a name")?)
             }
             "--objects-panel" => args.objects_panel = true,
+            "--prompt-panel" => args.prompt_panel = true,
+            "--prompt" => args.prompt = Some(it.next().ok_or("--prompt needs a description")?),
+            "--prompt-seed" => {
+                args.prompt_seed = Some(
+                    it.next()
+                        .ok_or("--prompt-seed needs a number")?
+                        .parse()
+                        .map_err(|_| "--prompt-seed must be a non-negative integer")?,
+                )
+            }
+            "--prompt-model-endpoint" => {
+                args.prompt_model_endpoint =
+                    Some(it.next().ok_or("--prompt-model-endpoint needs a URL")?)
+            }
+            "--prompt-model" => {
+                args.prompt_model = Some(it.next().ok_or("--prompt-model needs a name")?)
+            }
             "--backend" => args.backend = it.next().ok_or("--backend needs a value")?,
             other => return Err(format!("unknown argument '{other}' (try --help)")),
         }
@@ -3149,6 +3552,28 @@ fn load_editor_for(args: &Args) -> Result<Editor, String> {
     if args.objects_panel {
         editor.show_objects_panel = true;
     }
+    if let Some(seed) = args.prompt_seed {
+        editor.prompt_seed = seed;
+    }
+    if let Some(endpoint) = &args.prompt_model_endpoint {
+        terrane_core::prompt::validate_local_endpoint(endpoint).map_err(|e| e.to_string())?;
+        editor.prompt_model_endpoint = Some(endpoint.clone());
+    }
+    if let Some(model) = &args.prompt_model {
+        editor.prompt_model = Some(model.clone());
+    }
+    if let Some(prompt) = &args.prompt {
+        editor.set_prompt_text(prompt);
+        editor.show_prompt_panel = true;
+        editor
+            .propose_prompt()
+            .map_err(|e| format!("prompt snapshot setup failed: {e}"))?;
+    } else if args.prompt_panel
+        || args.prompt_model_endpoint.is_some()
+        || args.prompt_model.is_some()
+    {
+        editor.show_prompt_panel = true;
+    }
     Ok(editor)
 }
 
@@ -3221,6 +3646,26 @@ fn run_snapshot(args: &Args, out: &Path) -> Result<(), String> {
             "roads": editor.roads.iter().map(|r| r.name.clone()).collect::<Vec<_>>(),
             "objects": editor.objects.iter().map(|o| o.name.clone()).collect::<Vec<_>>(),
             "show_objects_panel": editor.objects_panel_visible(),
+            "show_prompt_panel": editor.prompt_panel_visible(),
+            "prompt_seed": editor.prompt_seed,
+            "prompt_plan": match &editor.prompt_plan {
+                Some(p) => json!({
+                    "source": p.source,
+                    "model": p.model,
+                    "endpoint": p.endpoint,
+                    "disclosure": p.disclosure,
+                    "preset": p.preset,
+                    "seed": p.seed,
+                    "keywords": p.keywords,
+                    "nodes": p.graph.nodes.len(),
+                    "connections": p.graph.connections.len(),
+                    "rivers": p.rivers.iter().map(|r| r.name.clone()).collect::<Vec<_>>(),
+                    "roads": p.roads.iter().map(|r| r.name.clone()).collect::<Vec<_>>(),
+                    "objects": p.objects.iter().map(|o| o.name.clone()).collect::<Vec<_>>(),
+                    "steps": p.steps,
+                }),
+                None => serde_json::Value::Null,
+            },
             "river_points": editor.river_points.len(),
             "road_points": editor.road_points.len(),
             "splat_materials": editor
@@ -3619,7 +4064,50 @@ impl WindowState {
                 }
                 self.mark_interacting();
             }
+            TopAction::Prompt => {
+                self.editor.toggle_prompt_panel();
+                if self.editor.prompt_panel_visible() {
+                    self.editor.status = if self.editor.prompt_plan.is_some() {
+                        "Prompt panel: Accept, Edit or Reject the proposal".to_string()
+                    } else {
+                        "Prompt panel: type a description, then Propose".to_string()
+                    };
+                } else {
+                    self.editor.status = "Prompt panel closed".to_string();
+                }
+                self.mark_interacting();
+            }
         }
+    }
+
+    fn prompt_action(&mut self, action: PromptAction) {
+        let result: Result<(), String> = match action {
+            PromptAction::Propose => self.editor.propose_prompt(),
+            PromptAction::Accept => self.editor.accept_prompt(),
+            PromptAction::Edit => self.editor.edit_prompt(),
+            PromptAction::Reject => {
+                self.editor.reject_prompt();
+                Ok(())
+            }
+            PromptAction::SeedMinus => {
+                let seed = self.editor.prompt_seed.saturating_sub(1);
+                self.editor.set_prompt_seed(seed);
+                self.editor.prompt_plan = None;
+                self.editor.status = format!("Prompt seed {seed} - propose again");
+                Ok(())
+            }
+            PromptAction::SeedPlus => {
+                let seed = self.editor.prompt_seed.wrapping_add(1);
+                self.editor.set_prompt_seed(seed);
+                self.editor.prompt_plan = None;
+                self.editor.status = format!("Prompt seed {seed} - propose again");
+                Ok(())
+            }
+        };
+        if let Err(e) = result {
+            self.editor.status = e;
+        }
+        self.mark_interacting();
     }
 
     fn handle_left_press(&mut self, px: f32, py: f32) {
@@ -3682,6 +4170,7 @@ impl WindowState {
                 self.mark_interacting();
             }
             Hit::ObjectsAction(action) => self.objects_action(action),
+            Hit::Prompt(action) => self.prompt_action(action),
             Hit::GraphPort {
                 node,
                 port,
@@ -4182,6 +4671,53 @@ impl WindowState {
                 _ => {}
             }
         }
+        if self.editor.prompt_panel_visible() {
+            match &event.logical_key {
+                Key::Named(NamedKey::Escape) => {
+                    if self.editor.prompt_plan.is_some() {
+                        self.editor.reject_prompt();
+                    } else {
+                        self.editor.show_prompt_panel = false;
+                        self.editor.status = "Prompt panel closed".to_string();
+                    }
+                    self.window.request_redraw();
+                }
+                Key::Named(NamedKey::Enter) => {
+                    let result = if self.editor.prompt_plan.is_some() {
+                        self.editor.accept_prompt()
+                    } else {
+                        self.editor.propose_prompt()
+                    };
+                    if let Err(e) = result {
+                        self.editor.status = e;
+                    }
+                    self.mark_interacting();
+                }
+                Key::Named(NamedKey::Backspace) => {
+                    self.editor.prompt_text.pop();
+                    self.editor.prompt_plan = None;
+                    self.editor.status = "Prompt text edited - propose again".to_string();
+                    self.window.request_redraw();
+                }
+                _ => {
+                    if let Some(text) = &event.text {
+                        let mut changed = false;
+                        for ch in text.chars() {
+                            if !ch.is_control() {
+                                self.editor.prompt_text.push(ch);
+                                changed = true;
+                            }
+                        }
+                        if changed {
+                            self.editor.prompt_plan = None;
+                            self.editor.status = "Prompt text edited - propose again".to_string();
+                        }
+                    }
+                    self.window.request_redraw();
+                }
+            }
+            return;
+        }
         match &event.logical_key {
             Key::Named(NamedKey::Delete) | Key::Named(NamedKey::Backspace) => {
                 if self.editor.objects_panel_visible() {
@@ -4597,7 +5133,7 @@ fn print_help() {
     println!(
         "terrane-app {APP_VERSION} - Terrane interactive editor and node graph\n\n\
 Usage:\n  terrane-app [options]\n\n\
-Options:\n  --open PATH          Open a .terrane project at startup\n  --width N            Window or snapshot width (default {DEFAULT_W})\n  --height N           Window or snapshot height (default {DEFAULT_H})\n  --backend NAME       auto, vulkan or gl (default auto)\n  --snapshot PATH      Render the editor UI offscreen to a PNG and exit\n  --select ID          Select a graph node in snapshot mode\n  --tool NAME          orbit, raise, lower, smooth, flatten, mask, splat, river, road or object\n  --view NAME          terrain, mask, splat, texture, river, road or objects viewport view\n  --mask-name NAME     Active mask layer for mask view and painting\n  --material NAME      Active splat material for assignment and painting\n  --colour-layer NAME  Active albedo layer in the Colour panel (Texture view)\n  --objects-panel      Show the Objects panel in the left panel (snapshot or window)\n  --bench-preview      Benchmark the offscreen preview path and exit\n  --frames N           Frame count for --smoke or --bench-preview\n  --smoke              Open the window, render a few frames, test brush/undo, exit\n  --version            Print the version\n  --help               Print this help\n\n\
+Options:\n  --open PATH          Open a .terrane project at startup\n  --width N            Window or snapshot width (default {DEFAULT_W})\n  --height N           Window or snapshot height (default {DEFAULT_H})\n  --backend NAME       auto, vulkan or gl (default auto)\n  --snapshot PATH      Render the editor UI offscreen to a PNG and exit\n  --select ID          Select a graph node in snapshot mode\n  --tool NAME          orbit, raise, lower, smooth, flatten, mask, splat, river, road or object\n  --view NAME          terrain, mask, splat, texture, river, road or objects viewport view\n  --mask-name NAME     Active mask layer for mask view and painting\n  --material NAME      Active splat material for assignment and painting\n  --colour-layer NAME  Active albedo layer in the Colour panel (Texture view)\n  --objects-panel      Show the Objects panel in the left panel (snapshot or window)\n  --prompt-panel       Show the Prompt panel in the left panel (snapshot or window)\n  --prompt TEXT        Type TEXT in the Prompt panel and propose a plan (offline by default)\n  --prompt-seed N      Seed for the Prompt proposal (default 7)\n  --prompt-model-endpoint URL  Explicit loopback OpenAI-compatible endpoint for the Prompt panel\n  --prompt-model NAME  Model name sent to the Prompt endpoint (default local-model)\n  --bench-preview      Benchmark the offscreen preview path and exit\n  --frames N           Frame count for --smoke or --bench-preview\n  --smoke              Open the window, render a few frames, test brush/undo, exit\n  --version            Print the version\n  --help               Print this help\n\n\
 Controls:\n  Right-drag orbit, Shift+right-drag pan, wheel zoom, 1-7 tools, V cycles view\n  Left-drag paints height, mask or splat with the active brush, or orbits with Orbit\n  Graph: drag nodes, drag from a port to a port to connect, right-click a link to delete\n  Ctrl+Z undo, Ctrl+Shift+Z / Ctrl+Y redo, Ctrl+S save, Ctrl+O open, Ctrl+N new\n  G evaluate graph, M colour/shaded, R reset camera, Delete removes selected node"
     );
 }
@@ -4761,6 +5297,11 @@ mod tests {
             material: None,
             colour_layer: None,
             objects_panel: true,
+            prompt_panel: false,
+            prompt: None,
+            prompt_seed: None,
+            prompt_model_endpoint: None,
+            prompt_model: None,
             backend: "auto".into(),
             version: false,
             help: false,
@@ -4816,6 +5357,11 @@ mod tests {
             material: None,
             colour_layer: Some(second.clone()),
             objects_panel: false,
+            prompt_panel: false,
+            prompt: None,
+            prompt_seed: None,
+            prompt_model_endpoint: None,
+            prompt_model: None,
             backend: "auto".into(),
             version: false,
             help: false,
@@ -4830,6 +5376,113 @@ mod tests {
             ..args
         };
         assert!(load_editor_for(&bad).is_err());
+    }
+
+    #[test]
+    fn snapshot_args_support_prompt_panel_and_offline_proposal() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("flat.terrane");
+        let hf =
+            terrane_core::Heightfield::new(64, 64, 0.5, terrane_core::Meta::default()).unwrap();
+        terrane_core::format::save(&path, &hf).unwrap();
+        let args = Args {
+            open: Some(path),
+            width: 1440,
+            height: 900,
+            snapshot: None,
+            bench_preview: false,
+            frames: 1,
+            smoke: false,
+            select: None,
+            tool: None,
+            view: None,
+            mask_name: None,
+            material: None,
+            colour_layer: None,
+            objects_panel: false,
+            prompt_panel: false,
+            prompt: Some("snowy mountain ridge with a river valley".into()),
+            prompt_seed: Some(9),
+            prompt_model_endpoint: None,
+            prompt_model: None,
+            backend: "auto".into(),
+            version: false,
+            help: false,
+        };
+        let loaded = load_editor_for(&args).unwrap();
+        assert!(loaded.prompt_panel_visible());
+        let plan = loaded.prompt_plan.as_ref().expect("prompt proposal");
+        assert_eq!(plan.source, "offline");
+        assert_eq!(plan.seed, 9);
+        assert_eq!(plan.preset, "mountain-river");
+        assert!(plan.disclosure.contains("Offline keyword rules"));
+        assert!(loaded.rivers.is_empty(), "proposal must not be applied");
+        assert!(loaded.roads.is_empty());
+        assert!(loaded.objects.is_empty());
+        assert_eq!(loaded.undo_depth(), 0);
+        assert!(!loaded.dirty);
+
+        // Flag only opens the panel without a proposal.
+        let open_only = Args {
+            prompt: None,
+            prompt_panel: true,
+            ..args.clone()
+        };
+        let loaded = load_editor_for(&open_only).unwrap();
+        assert!(loaded.prompt_panel_visible());
+        assert!(loaded.prompt_plan.is_none());
+
+        // Remote endpoints are rejected before any connection attempt.
+        let bad = Args {
+            prompt_model_endpoint: Some("http://example.com/v1/chat/completions".into()),
+            ..args.clone()
+        };
+        assert!(load_editor_for(&bad).is_err());
+
+        // Empty text fails clearly.
+        let empty = Args {
+            prompt: Some("   ".into()),
+            ..args
+        };
+        assert!(load_editor_for(&empty).is_err());
+    }
+
+    #[test]
+    fn prompt_panel_rects_fit_and_do_not_cover_top_bar() {
+        for (w, h) in [(MIN_W, MIN_H), (DEFAULT_W as f32, DEFAULT_H as f32)] {
+            let l = layout(w, h);
+            let info_x = w - 250.0;
+            for (action, r) in top_rects() {
+                assert!(
+                    r.x >= l.top.x && r.right() <= l.top.right(),
+                    "top action {action:?} out of top bar"
+                );
+                assert!(
+                    r.right() <= info_x,
+                    "top action {action:?} overlaps file info at {w}x{h}: {} > {info_x}",
+                    r.right()
+                );
+                assert!(r.bottom() <= l.top.bottom());
+            }
+            for (action, r) in prompt_action_rects(&l) {
+                assert!(
+                    r.x >= l.left.x && r.right() <= l.left.right(),
+                    "prompt action {action:?} x out of left panel: {r:?}"
+                );
+                assert!(
+                    r.y >= l.left.y && r.bottom() <= l.left.bottom(),
+                    "prompt action {action:?} y out of left panel: {r:?}"
+                );
+            }
+            let seed_y = l.left.y + 326.0 + PROMPT_DETAILS_Y;
+            assert!(seed_y < l.left.bottom());
+            assert!(
+                wrap_prompt_text("snowy mountain ridge with a river valley", 20)
+                    .iter()
+                    .all(|line| line.chars().count() <= 20)
+            );
+            assert_eq!(wrap_prompt_text("", 20), vec![String::new()]);
+        }
     }
 
     #[test]

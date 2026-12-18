@@ -25,6 +25,7 @@ use terrane_core::mask::{
 use terrane_core::objects::{
     load_obj_file, object_footprint_mask, validate_objects, MeshObject, MeshObjectKind,
 };
+use terrane_core::prompt::{plan_for, PromptPlan, DEFAULT_PROMPT_SEED};
 use terrane_core::{ErosionParams, Heightfield, Meta, ThermalParams};
 use terrane_render::MaterialMaps;
 
@@ -306,6 +307,18 @@ pub struct Editor {
     pub objects: Vec<MeshObject>,
     /// True when the Objects panel is open in the left panel.
     pub show_objects_panel: bool,
+    /// True when the Prompt panel is open.
+    pub show_prompt_panel: bool,
+    /// Description typed into the Prompt panel.
+    pub prompt_text: String,
+    /// Seed used for the prompt proposal.
+    pub prompt_seed: u64,
+    /// Last proposed (unapplied) prompt plan, when present.
+    pub prompt_plan: Option<PromptPlan>,
+    /// Optional loopback model endpoint. `None` keeps the prompt path offline.
+    pub prompt_model_endpoint: Option<String>,
+    /// Optional local model name sent with a model request.
+    pub prompt_model: Option<String>,
     /// Selected object name for the Objects panel and placement tool.
     pub selected_object: Option<String>,
     /// Points of the river path being drawn.
@@ -393,6 +406,12 @@ impl Editor {
             roads: Vec::new(),
             objects: Vec::new(),
             show_objects_panel: false,
+            show_prompt_panel: false,
+            prompt_text: String::new(),
+            prompt_seed: DEFAULT_PROMPT_SEED,
+            prompt_plan: None,
+            prompt_model_endpoint: None,
+            prompt_model: None,
             selected_object: None,
             river_points: Vec::new(),
             river_name: "river".to_string(),
@@ -493,6 +512,12 @@ impl Editor {
             roads: project.roads,
             objects: project.objects,
             show_objects_panel: false,
+            show_prompt_panel: false,
+            prompt_text: String::new(),
+            prompt_seed: DEFAULT_PROMPT_SEED,
+            prompt_plan: None,
+            prompt_model_endpoint: None,
+            prompt_model: None,
             selected_object: None,
             river_points: Vec::new(),
             river_name: "river".to_string(),
@@ -1594,6 +1619,131 @@ impl Editor {
     /// panel.
     pub fn objects_panel_visible(&self) -> bool {
         self.show_objects_panel || self.tool == Tool::Object || self.view_mode == ViewMode::Objects
+    }
+
+    /// Toggle the Prompt panel.
+    pub fn toggle_prompt_panel(&mut self) {
+        self.show_prompt_panel = !self.show_prompt_panel;
+    }
+
+    /// True when the Prompt panel is shown instead of the node palette.
+    pub fn prompt_panel_visible(&self) -> bool {
+        self.show_prompt_panel
+    }
+
+    /// Set the description used by the next proposal.
+    pub fn set_prompt_text(&mut self, text: &str) {
+        self.prompt_text = text.to_string();
+    }
+
+    /// Set the seed used by the next proposal.
+    pub fn set_prompt_seed(&mut self, seed: u64) {
+        self.prompt_seed = seed;
+    }
+
+    /// Build a proposal from the current text and seed. Nothing in the
+    /// document changes: the proposal stays in `prompt_plan` until accepted.
+    pub fn propose_prompt(&mut self) -> Result<(), String> {
+        let text = self.prompt_text.trim().to_string();
+        if text.is_empty() {
+            self.prompt_plan = None;
+            let msg = "Prompt error: enter a description first".to_string();
+            self.status = msg.clone();
+            return Err(msg);
+        }
+        let endpoint = self
+            .prompt_model_endpoint
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let offline = endpoint.is_none();
+        let plan = plan_for(
+            &text,
+            Some(self.prompt_seed),
+            offline,
+            endpoint,
+            self.prompt_model.as_deref(),
+        )
+        .map_err(|e| {
+            let msg = format!("Prompt error: {e}");
+            self.status = msg.clone();
+            msg
+        })?;
+        plan.validate().map_err(|e| {
+            let msg = format!("Prompt error: {e}");
+            self.status = msg.clone();
+            msg
+        })?;
+        self.prompt_plan = Some(plan.clone());
+        self.status = format!(
+            "Proposed preset '{}' ({} nodes, {} steps, seed {}) - Accept, Edit or Reject. {}",
+            plan.preset,
+            plan.graph.nodes.len(),
+            plan.steps.len(),
+            plan.seed,
+            plan.disclosure
+        );
+        Ok(())
+    }
+
+    /// Apply the current proposal as one undoable edit. The proposal is only
+    /// applied when this is called explicitly.
+    pub fn accept_prompt(&mut self) -> Result<(), String> {
+        let plan = self
+            .prompt_plan
+            .clone()
+            .ok_or_else(|| "no prompt proposal to accept".to_string())?;
+        plan.validate().map_err(|e| e.to_string())?;
+        let project = plan
+            .apply(self.heightfield.width, self.heightfield.height)
+            .map_err(|e| {
+                let msg = format!("Prompt apply error: {e}");
+                self.status = msg.clone();
+                msg
+            })?;
+        self.record();
+        self.heightfield = project.heightfield;
+        self.graph = project.graph.unwrap_or_else(|| self.graph.clone());
+        self.masks = project.masks;
+        self.splat = project.splat;
+        self.albedo = project.albedo;
+        self.rivers = project.rivers;
+        self.roads = project.roads;
+        self.objects = project.objects;
+        self.selected_node = self
+            .graph
+            .nodes
+            .iter()
+            .find(|n| matches!(n.kind, NodeKind::Output))
+            .or_else(|| self.graph.nodes.first())
+            .map(|n| n.id.clone());
+        self.selected_object = self.objects.first().map(|o| o.name.clone());
+        self.sync_selection();
+        self.prompt_plan = None;
+        self.heightfield_rev += 1;
+        self.dirty = true;
+        self.status = format!(
+            "Applied prompt '{}' ({} rivers, {} roads, {} objects). {}",
+            plan.preset,
+            plan.rivers.len(),
+            plan.roads.len(),
+            plan.objects.len(),
+            plan.disclosure
+        );
+        Ok(())
+    }
+
+    /// Reject the current proposal. The document is left untouched.
+    pub fn reject_prompt(&mut self) {
+        self.prompt_plan = None;
+        self.status = "Prompt proposal rejected".to_string();
+    }
+
+    /// Edit the proposal by advancing to the next deterministic seed and
+    /// proposing again. Nothing is applied.
+    pub fn edit_prompt(&mut self) -> Result<(), String> {
+        self.prompt_seed = self.prompt_seed.wrapping_add(1);
+        self.propose_prompt()
     }
 
     /// Add a point to the river path being drawn.
@@ -3647,6 +3797,155 @@ mod tests {
         reopened.view_mode = ViewMode::Road;
         let ov = reopened.overlay_rgb().unwrap();
         assert!(ov.iter().any(|c| c[0] > c[2]));
+    }
+
+    #[test]
+    fn prompt_propose_is_side_effect_free_and_accept_is_one_undo_step() {
+        let mut ed = editor_with(simple_graph(3));
+        let before_hf: Vec<u32> = ed.heightfield.data.iter().map(|v| v.to_bits()).collect();
+        let before_graph = ed.graph.clone();
+        let before_rivers = ed.rivers.clone();
+        let before_roads = ed.roads.clone();
+        let before_objects = ed.objects.clone();
+        let before_masks = ed.masks.clone();
+        let before_splat = ed.splat.clone();
+        let before_albedo = ed.albedo.clone();
+        assert_eq!(ed.undo_depth(), 0);
+        assert_eq!(ed.redo_depth(), 0);
+        assert!(ed.prompt_model_endpoint.is_none());
+        assert!(ed.prompt_model.is_none());
+        assert!(!ed.prompt_panel_visible());
+
+        ed.show_prompt_panel = true;
+        assert!(ed.prompt_panel_visible());
+        ed.set_prompt_text("snowy mountain ridge with a river valley");
+        ed.propose_prompt().unwrap();
+        let plan = ed.prompt_plan.clone().expect("proposal stored");
+        assert_eq!(plan.source, "offline");
+        assert!(plan.disclosure.contains("Offline keyword rules"));
+        assert!(plan.disclosure.contains("no network"));
+        assert_eq!(plan.preset, "mountain-river");
+        assert_eq!(plan.seed, 7);
+        assert!(ed.status.contains("Offline keyword rules"));
+        // Proposing changes nothing in the document.
+        let after_propose: Vec<u32> = ed.heightfield.data.iter().map(|v| v.to_bits()).collect();
+        assert_eq!(after_propose, before_hf);
+        assert_eq!(ed.graph, before_graph);
+        assert_eq!(ed.rivers, before_rivers);
+        assert_eq!(ed.roads, before_roads);
+        assert_eq!(ed.objects, before_objects);
+        assert_eq!(ed.masks, before_masks);
+        assert_eq!(ed.splat, before_splat);
+        assert_eq!(ed.albedo, before_albedo);
+        assert_eq!(ed.undo_depth(), 0);
+        assert_eq!(ed.redo_depth(), 0);
+        assert!(!ed.dirty);
+
+        // Accept applies the plan as one undo step.
+        ed.accept_prompt().unwrap();
+        assert!(ed.prompt_plan.is_none());
+        assert_eq!(ed.graph, plan.graph);
+        assert_eq!(ed.rivers.len(), 1);
+        assert_eq!(ed.rivers[0].name, "river");
+        assert!(ed.masks.iter().any(|m| m.name == "river"));
+        assert_eq!(
+            ed.splat.as_ref().unwrap().materials,
+            vec!["grass", "rock", "snow"]
+        );
+        assert_eq!(ed.albedo.layers.len(), 3);
+        assert_eq!(ed.undo_depth(), 1);
+        assert!(ed.dirty);
+        assert!(ed.status.contains("Offline keyword rules"));
+        let accepted_hf: Vec<u32> = ed.heightfield.data.iter().map(|v| v.to_bits()).collect();
+        assert_ne!(accepted_hf, before_hf);
+        let accepted_graph = ed.graph.clone();
+        let accepted_rivers = ed.rivers.clone();
+        let accepted_splat = ed.splat.clone();
+
+        // Undo restores the previous document, redo reapplies it.
+        assert!(ed.undo());
+        let undone: Vec<u32> = ed.heightfield.data.iter().map(|v| v.to_bits()).collect();
+        assert_eq!(undone, before_hf);
+        assert_eq!(ed.graph, before_graph);
+        assert_eq!(ed.rivers, before_rivers);
+        assert_eq!(ed.roads, before_roads);
+        assert_eq!(ed.objects, before_objects);
+        assert_eq!(ed.masks, before_masks);
+        assert_eq!(ed.splat, before_splat);
+        assert_eq!(ed.albedo, before_albedo);
+        assert!(ed.redo());
+        let redone: Vec<u32> = ed.heightfield.data.iter().map(|v| v.to_bits()).collect();
+        assert_eq!(redone, accepted_hf);
+        assert_eq!(ed.graph, accepted_graph);
+        assert_eq!(ed.rivers, accepted_rivers);
+        assert_eq!(ed.splat, accepted_splat);
+    }
+
+    #[test]
+    fn prompt_reject_leaves_document_untouched() {
+        let mut ed = editor_with(simple_graph(4));
+        ed.show_prompt_panel = true;
+        ed.set_prompt_text("rolling hills with a road over the pass");
+        ed.propose_prompt().unwrap();
+        let hf: Vec<u32> = ed.heightfield.data.iter().map(|v| v.to_bits()).collect();
+        let graph = ed.graph.clone();
+        let roads = ed.roads.clone();
+        assert!(ed.prompt_plan.is_some());
+        ed.reject_prompt();
+        assert!(ed.prompt_plan.is_none());
+        assert_eq!(ed.status, "Prompt proposal rejected");
+        let after: Vec<u32> = ed.heightfield.data.iter().map(|v| v.to_bits()).collect();
+        assert_eq!(after, hf);
+        assert_eq!(ed.graph, graph);
+        assert_eq!(ed.roads, roads);
+        assert_eq!(ed.undo_depth(), 0);
+        assert!(!ed.dirty);
+    }
+
+    #[test]
+    fn prompt_proposals_are_deterministic_and_edit_changes_seed() {
+        let mut ed = editor_with(simple_graph(1));
+        ed.show_prompt_panel = true;
+        ed.set_prompt_text("desert dunes");
+        ed.set_prompt_seed(12);
+        ed.propose_prompt().unwrap();
+        let first = ed.prompt_plan.clone().unwrap();
+        assert_eq!(first.source, "offline");
+        ed.propose_prompt().unwrap();
+        let again = ed.prompt_plan.clone().unwrap();
+        assert_eq!(first, again);
+
+        ed.edit_prompt().unwrap();
+        let edited = ed.prompt_plan.clone().unwrap();
+        assert_eq!(edited.seed, 13);
+        assert_eq!(edited.source, "offline");
+        assert_ne!(edited.graph, first.graph);
+        assert_ne!(edited.meta, first.meta);
+        assert_eq!(ed.undo_depth(), 0);
+        assert!(!ed.dirty);
+
+        // Empty text fails clearly and leaves no stale proposal.
+        ed.set_prompt_text("   ");
+        let err = ed.propose_prompt().unwrap_err();
+        assert!(err.contains("enter a description"), "{err}");
+        assert!(ed.prompt_plan.is_none());
+
+        // Accepting without a proposal is a clear error.
+        let err = ed.accept_prompt().unwrap_err();
+        assert!(err.contains("no prompt proposal"), "{err}");
+    }
+
+    #[test]
+    fn prompt_refuses_remote_model_endpoints() {
+        let mut ed = editor_with(simple_graph(1));
+        ed.show_prompt_panel = true;
+        ed.set_prompt_text("desert dunes");
+        ed.prompt_model_endpoint = Some("http://example.com/v1/chat/completions".to_string());
+        let err = ed.propose_prompt().unwrap_err();
+        assert!(err.contains("not local"), "{err}");
+        assert!(ed.prompt_plan.is_none());
+        assert_eq!(ed.undo_depth(), 0);
+        assert!(!ed.dirty);
     }
 
     impl Editor {

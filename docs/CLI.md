@@ -31,10 +31,11 @@ Commands:
   bake      Bake colour, roughness and normal maps at grid resolution
   batch     Run a JSON file of jobs
   mcp       Run the built-in MCP server over stdio
-  presets   List built-in terrain, erosion, river, road and object presets
+  presets   List built-in terrain, erosion, prompt, river, road and object presets
+  prompt    Turn a text description into a proposed heightmap plan (offline rules or a local model)
 ```
 
-There are 22 top-level commands; `graph`, `mask`, `splat`, `texture`,
+There are 23 top-level commands; `graph`, `mask`, `splat`, `texture`,
 `albedo`, `river`, `road` and `object` have subcommands. Files are written in
 the `.terrane` v5 format; v1 to v4 files still load and rewrite as v5.
 
@@ -503,6 +504,61 @@ and `object remove` take `--in` and `--json` (`remove` also takes `--out`).
 Stored objects are rendered by `render` and included by default in OBJ/STL
 `export`.
 
+## prompt
+
+Turn a text description into a proposed heightmap plan. By default the
+command only prints the proposal (the graph and its parameters); it writes no
+files and applies nothing until you pass `--apply --out PATH`.
+
+```bash
+terrane prompt --text "snowy mountain ridge with a river valley" --json
+terrane prompt --text "desert dunes" --seed 12 --size 512 --apply --out dunes.terrane --json
+terrane prompt --text "rolling hills with a road over the pass" --offline --json
+```
+
+Flags: `--text` (required), `--seed` (default 7), `--offline` (force offline
+keyword rules), `--model-endpoint URL`, `--model NAME`, `--apply`, `--out PATH`
+(required with `--apply`), `--size` (default 512), `--width`, `--height`,
+`--json`.
+
+Two paths exist:
+
+- **Offline keyword rules** (default): deterministic keyword rules map the
+description to one of the prompt presets (`alpine-peaks`, `mountain-river`,
+`desert-dunes`, `coastal-cliffs`, `rolling-road`, `volcanic-crater-lake`,
+`rolling-hills`, `canyon`), build a node graph from generators, operations,
+hydraulic and thermal erosion, and add carved rivers, a carved road, splat
+materials, albedo layers and optional mesh objects (for example a watchtower,
+lighthouse or cabin). The same text and seed always give the same plan and the
+same project. This path uses no model and makes no network call.
+- **Local model** (`--model-endpoint`): explicitly enable an
+  OpenAI-compatible local server such as llama.cpp (`llama-server`) or Ollama
+  (`POST /v1/chat/completions`), for example:
+  `terrane prompt --text "coastal cliffs with beach" --model-endpoint http://127.0.0.1:8080/v1/chat/completions --model local-model --json`.
+  Only loopback `http://` URLs (`localhost`, `127.0.0.1` and `[::1]`) are
+  accepted; LAN hosts, remote hosts and `https://` are rejected before any
+  connection. The model is used only when `--model-endpoint` is passed on the
+  command line. No endpoint, API key or model is read from the environment,
+  no defaults are set and no `Authorization` header is sent. `--offline`
+  forces the keyword rules even when an endpoint is passed.
+
+The JSON output always includes `source` (`offline` or `model`), `model`,
+`endpoint`, `disclosure` (a plain sentence that says whether offline rules or
+a named local model were used), `preset`, `keywords`, `steps`, graph counts
+and the full proposed `prompt_plan`. With `--apply` it also includes the
+saved `output`, `width`, `height`, `masks`, `splat_materials`, `size_bytes`,
+`applied: true` and `elapsed_ms`.
+
+The local model is asked for one JSON object: either a `preset` name with
+optional seed, metadata, rivers, roads, objects, materials, splats and albedo
+layers, or a full `graph` object (`terrane-graph` version 1) plus optional
+carve extras. The reply is validated and applied through the same
+`PromptPlan::apply` path as the offline fallback. If the server is not
+running, returns an HTTP error or returns invalid JSON, the command exits 1
+with a clear message; use `--offline` to build a plan without a model. The
+model path was tested against a local mock OpenAI server, not against real
+model weights in the release VM.
+
 ## batch
 
 Run a list of jobs in one process. Job argument keys are the long flags with
@@ -540,6 +596,17 @@ river, road and object jobs need `"action"` matching their subcommand
 and
 `{"cmd":"albedo","action":"layer","in":"work/base.terrane","name":"rock","kind":"texture","texture":"rock"}`.
 Top-level `bake` jobs take `in`, `out` and optional `roughness` and `normal`.
+`prompt` jobs have no `action`; give `text` plus optional `seed`, `offline`,
+`model_endpoint`, `model`, `apply`, `out`, `size`, `width`, `height`.
+
+```json
+{
+  "jobs": [
+    {"cmd": "prompt", "text": "desert dunes", "json": true},
+    {"cmd": "prompt", "text": "snowy mountain ridge with a river valley", "seed": 7, "size": 512, "apply": true, "out": "work/river.terrane"}
+  ]
+}
+```
 Carve and object jobs accept the same fields, for example
 `{"cmd":"river","action":"carve","in":"work/base.terrane","name":"creek","points":"0.1,0.3;0.9,0.7","width":160,"depth":60,"mask":"creek_mask"}`,
 `{"cmd":"road","action":"carve","in":"work/base.terrane","name":"track","points":"0.1,0.7;0.9,0.3","width":120,"mode":"fill"}`
@@ -557,18 +624,21 @@ and
 
 ## presets
 
-List terrain, erosion, river, road and object presets with their full
+List terrain, erosion, prompt, river, road and object presets with their full
 parameters.
 
 ```bash
 terrane presets --json
 ```
 
-Flags: `--json`. The JSON has `terrain_presets`, `erosion_presets`,
-`river_presets` (`alpine-river`, `valley-creek`), `road_presets` (`hill-road`,
-`ridge-track`) and `object_presets` (`cabin`, `watchtower`, `spire`). The river,
-road and object entries are ready-to-use example specs for the carve and
-object commands.
+Flags: `--json`. The JSON has `terrain_presets` (five presets),
+`erosion_presets` (five presets), `prompt_presets` (the eight prompt-friendly
+scene presets `alpine-peaks`, `mountain-river`, `desert-dunes`,
+`coastal-cliffs`, `rolling-road`, `volcanic-crater-lake`, `rolling-hills` and
+`canyon`), `river_presets` (`alpine-river`, `valley-creek`), `road_presets`
+(`hill-road`, `ridge-track`) and `object_presets` (`cabin`, `watchtower`,
+`spire`). The river, road and object entries are ready-to-use example specs
+for the carve and object commands.
 
 ## mcp
 

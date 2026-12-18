@@ -31,6 +31,18 @@ pub struct Preset {
 /// Names of all built-in terrain presets.
 pub const PRESET_NAMES: [&str; 5] = ["alpine", "island", "canyon", "badlands", "dunes"];
 
+/// Names of prompt-friendly scene presets used by the offline prompt rules.
+pub const PROMPT_PRESET_NAMES: [&str; 8] = [
+    "alpine-peaks",
+    "mountain-river",
+    "desert-dunes",
+    "coastal-cliffs",
+    "rolling-road",
+    "volcanic-crater-lake",
+    "rolling-hills",
+    "canyon",
+];
+
 /// Names of built-in erosion setting presets.
 pub const EROSION_PRESET_NAMES: [&str; 5] = ["alpine", "island", "canyon", "badlands", "dunes"];
 
@@ -485,5 +497,279 @@ pub fn list() -> Vec<Preset> {
     PRESET_NAMES
         .iter()
         .filter_map(|n| preset(n, None).ok())
+        .collect()
+}
+
+/// Build a prompt-friendly scene preset used by offline keyword rules.
+///
+/// These presets reuse the same generators, operations and erosion code as
+/// the terrain presets. Seeds are deterministic and can be overridden.
+pub fn prompt_preset(name: &str, seed: Option<u64>) -> Result<Preset> {
+    let s = seed.unwrap_or(7);
+    let mut p = match name.to_ascii_lowercase().as_str() {
+        "alpine-peaks" => {
+            let mut p = preset("alpine", seed)?;
+            p.name = "alpine-peaks";
+            p.description = "High snowy peaks: warped fBm and ridged ranges with eroded valleys";
+            p.meta.name = "alpine-peaks".to_string();
+            p.meta.height_scale_m = 1500.0;
+            p.meta.sea_level_m = 0.05 * p.meta.height_scale_m;
+            p
+        }
+        "mountain-river" => {
+            let mut p = preset("alpine", seed)?;
+            p.name = "mountain-river";
+            p.description = "Snowy mountain ridge with a broad eroded valley for a carved river";
+            p.meta.name = "mountain-river".to_string();
+            p.meta.height_scale_m = 1650.0;
+            p.meta.sea_level_m = 0.04 * p.meta.height_scale_m;
+            if let Some(er) = &mut p.erosion {
+                er.droplets = 180_000;
+                er.inertia = 0.08;
+            }
+            p
+        }
+        "desert-dunes" => {
+            let mut p = preset("dunes", seed)?;
+            p.name = "desert-dunes";
+            p.description = "Wind-shaped desert dunes from billow noise and a directional gradient";
+            p.meta.name = "desert-dunes".to_string();
+            p.meta.height_scale_m = 320.0;
+            p
+        }
+        "coastal-cliffs" => {
+            let meta = Meta {
+                name: "coastal-cliffs".to_string(),
+                world_size_m: 4096.0,
+                height_scale_m: 900.0,
+                sea_level_m: 0.27 * 900.0,
+                seed: s,
+            };
+            let island = Generator::Island(IslandParams {
+                seed: s,
+                frequency: 2.2,
+                octaves: 8,
+                lacunarity: 2.0,
+                gain: 0.52,
+                warp: 0.08,
+                mask: IslandMask::Radial {
+                    edge: 0.64,
+                    falloff: 1.65,
+                },
+                offset: 0.0,
+            });
+            let cliffs = warp(ridged(s.wrapping_add(41), 3.0, 7), s, 0.07);
+            let pipeline = Pipeline {
+                generator: warp(island, s.wrapping_add(5), 0.05),
+                operations: vec![
+                    Op::Blend {
+                        layer: gen_layer(cliffs),
+                        amount: 0.22,
+                    },
+                    Op::Curve {
+                        points: vec![
+                            [0.0, 0.0],
+                            [0.28, 0.16],
+                            [0.5, 0.46],
+                            [0.78, 0.84],
+                            [1.0, 1.0],
+                        ],
+                    },
+                    Op::AutoLevel {
+                        low_percentile: 0.2,
+                        high_percentile: 99.8,
+                    },
+                ],
+            };
+            let mut erosion = erosion_preset("island", s)?;
+            erosion.droplets = 180_000;
+            Preset {
+                name: "coastal-cliffs",
+                description: "Steep coastal cliffs and a sandy beach around a sea-edged island",
+                pipeline,
+                erosion: Some(erosion),
+                thermal: Some(ThermalParams {
+                    talus_angle_deg: 35.0,
+                    iterations: 22,
+                    rate: 0.5,
+                }),
+                meta,
+            }
+        }
+        "rolling-road" => {
+            let base = warp(fbm(s, 1.7, 7, 0.0), s, 0.07);
+            let hills = warp(ridged(s.wrapping_add(17), 2.0, 5), s, 0.05);
+            let pipeline = Pipeline {
+                generator: base,
+                operations: vec![
+                    Op::Blend {
+                        layer: gen_layer(hills),
+                        amount: 0.22,
+                    },
+                    Op::Curve {
+                        points: vec![
+                            [0.0, 0.02],
+                            [0.32, 0.22],
+                            [0.62, 0.58],
+                            [0.86, 0.88],
+                            [1.0, 1.0],
+                        ],
+                    },
+                    Op::AutoLevel {
+                        low_percentile: 0.5,
+                        high_percentile: 99.5,
+                    },
+                ],
+            };
+            let mut erosion = erosion_preset("island", s)?;
+            erosion.droplets = 120_000;
+            Preset {
+                name: "rolling-road",
+                description: "Gentle rolling hills and a broad pass for a carved road",
+                pipeline,
+                erosion: Some(erosion),
+                thermal: Some(ThermalParams {
+                    talus_angle_deg: 31.0,
+                    iterations: 20,
+                    rate: 0.5,
+                }),
+                meta: Meta {
+                    name: "rolling-road".to_string(),
+                    world_size_m: 4096.0,
+                    height_scale_m: 430.0,
+                    sea_level_m: 0.0,
+                    seed: s,
+                },
+            }
+        }
+        "volcanic-crater-lake" => {
+            let island = Generator::Island(IslandParams {
+                seed: s,
+                frequency: 2.1,
+                octaves: 7,
+                lacunarity: 2.0,
+                gain: 0.52,
+                warp: 0.05,
+                mask: IslandMask::Radial {
+                    edge: 0.61,
+                    falloff: 1.5,
+                },
+                offset: 0.0,
+            });
+            let rim = warp(ridged(s.wrapping_add(53), 2.7, 6), s, 0.05);
+            let pipeline = Pipeline {
+                generator: island,
+                operations: vec![
+                    Op::Invert,
+                    Op::Blend {
+                        layer: gen_layer(rim),
+                        amount: 0.26,
+                    },
+                    Op::Curve {
+                        points: vec![
+                            [0.0, 0.03],
+                            [0.3, 0.14],
+                            [0.56, 0.34],
+                            [0.8, 0.68],
+                            [1.0, 0.96],
+                        ],
+                    },
+                    Op::AutoLevel {
+                        low_percentile: 0.3,
+                        high_percentile: 99.7,
+                    },
+                ],
+            };
+            let mut erosion = erosion_preset("alpine", s)?;
+            erosion.droplets = 140_000;
+            erosion.inertia = 0.14;
+            Preset {
+                name: "volcanic-crater-lake",
+                description: "Volcanic caldera rim around a deep crater lake",
+                pipeline,
+                erosion: Some(erosion),
+                thermal: Some(ThermalParams {
+                    talus_angle_deg: 33.0,
+                    iterations: 24,
+                    rate: 0.5,
+                }),
+                meta: Meta {
+                    name: "volcanic-crater-lake".to_string(),
+                    world_size_m: 4096.0,
+                    height_scale_m: 950.0,
+                    sea_level_m: 0.27 * 950.0,
+                    seed: s,
+                },
+            }
+        }
+        "rolling-hills" => {
+            let base = warp(fbm(s, 1.9, 7, 0.0), s, 0.08);
+            let streets = warp(ridged(s.wrapping_add(23), 2.3, 5), s, 0.05);
+            let pipeline = Pipeline {
+                generator: base,
+                operations: vec![
+                    Op::Blend {
+                        layer: gen_layer(streets),
+                        amount: 0.18,
+                    },
+                    Op::Curve {
+                        points: vec![
+                            [0.0, 0.02],
+                            [0.35, 0.24],
+                            [0.64, 0.58],
+                            [0.85, 0.86],
+                            [1.0, 1.0],
+                        ],
+                    },
+                    Op::AutoLevel {
+                        low_percentile: 0.5,
+                        high_percentile: 99.5,
+                    },
+                ],
+            };
+            let mut erosion = erosion_preset("island", s)?;
+            erosion.droplets = 140_000;
+            Preset {
+                name: "rolling-hills",
+                description: "Soft rolling green hills with shallow eroded valleys",
+                pipeline,
+                erosion: Some(erosion),
+                thermal: Some(ThermalParams {
+                    talus_angle_deg: 31.0,
+                    iterations: 18,
+                    rate: 0.5,
+                }),
+                meta: Meta {
+                    name: "rolling-hills".to_string(),
+                    world_size_m: 4096.0,
+                    height_scale_m: 480.0,
+                    sea_level_m: 0.0,
+                    seed: s,
+                },
+            }
+        }
+        "canyon" => {
+            let mut p = preset("canyon", seed)?;
+            p.name = "canyon";
+            p.description = "Terraced canyon plateau cut by sharp gorges";
+            p.meta.name = "canyon".to_string();
+            p
+        }
+        other => {
+            return Err(TerraneError::Invalid(format!(
+                "unknown prompt preset '{other}' (choose {})",
+                PROMPT_PRESET_NAMES.join(", ")
+            )))
+        }
+    };
+    p.meta.seed = s;
+    Ok(p)
+}
+
+/// All prompt-friendly preset descriptions for listing.
+pub fn list_prompt() -> Vec<Preset> {
+    PROMPT_PRESET_NAMES
+        .iter()
+        .filter_map(|n| prompt_preset(n, None).ok())
         .collect()
 }

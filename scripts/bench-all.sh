@@ -14,3 +14,5 @@ echo
 bash "$ROOT/scripts/bench-textures.sh"
 echo
 bash "$ROOT/scripts/bench-carve.sh"
+echo
+bash "$ROOT/scripts/bench-prompt.sh"

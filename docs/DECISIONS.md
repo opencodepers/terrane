@@ -457,3 +457,51 @@ present, otherwise a non-destructive carve preview for corridor views, and
 `object_footprint_mask` for object footprints. Snapshot flags were extended
 with `--view river|road|objects`, `--tool river|road|object` and
 `--objects-panel`.
+
+## D40. Offline prompt rules are the default; model use is explicit and loopback-only
+
+`terrane prompt`, MCP `terrane_prompt_propose`/`apply`, batch jobs and the
+editor Prompt panel use deterministic offline keyword rules unless the caller
+explicitly passes a loopback OpenAI-compatible endpoint. Endpoints are never
+read from environment variables, no endpoint is stored in the repository, no
+API key is read or sent, and the HTTP client is a small `std::net::TcpStream`
+POST in `terrane-core::prompt` with no TLS or redirect support. The endpoint
+parser accepts only `http://` with host `localhost`, a loopback IP or `[::1]`,
+so a model call cannot leave the machine. `--offline` (or `offline: true`) wins
+when an endpoint is also present. A test sets common model environment
+variables for a child process and proves zero connections reach a local
+listener on the default path.
+
+## D41. A prompt proposal is a validated plan, not a silent edit
+
+`PromptPlan` carries the text, seed, source, disclosure, preset, metadata,
+typed graph, rivers, roads, objects, splat materials, splats, albedo layers and
+steps. CLI, MCP and batch preview by default and write nothing; applying is a
+separate explicit path. The editor stores a proposal in `prompt_plan` without
+touching the document; Accept applies it as one undo snapshot, Edit advances
+the seed and re-proposes, Reject clears it. Every path calls the same core plan
+builder and `PromptPlan::apply`, in the order graph, rivers, roads, splat and
+albedo, objects, so CLI, batch, MCP and editor give bit-identical projects.
+
+## D42. The model reply schema has two shapes
+
+A local model replies with one JSON object: either `preset` (one of the eight
+prompt presets) with optional seed, metadata overrides, rivers, roads, objects,
+materials, splats, albedo layers and notes, or a full `terrane-graph` v1 plus
+optional rivers, roads, objects and materials. Both are parsed with serde and
+validated with the same core validators as offline plans. Connection errors,
+non-2xx responses, invalid JSON, unknown presets and invalid plans are returned
+as clear errors; Terrane does not silently substitute an offline plan. The
+model path was tested against loopback mocks only; no real model is bundled,
+downloaded or quality-measured.
+
+## D43. Prompt presets live beside terrain presets, and format stays v5
+
+Prompt-friendly presets (`presets::prompt_preset`, listed under
+`PROMPT_PRESET_NAMES` and `prompt_presets`) reuse the existing generators,
+operations and erosion code, but are separate from the five terrain presets so
+existing `presets` shapes stay compatible. They are converted to a typed node
+graph by `terrane-core::prompt` so accepted projects remain editable. The
+format is unchanged at v5: a plan is an input recipe, and the applied project
+is a normal v5 project with graph, masks, splat, albedo, rivers, roads and
+objects. No v6 file format is needed.

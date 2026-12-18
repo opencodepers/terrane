@@ -1,6 +1,6 @@
-# Terrane specification (v0.5.0)
+# Terrane specification (v0.6.0)
 
-This document describes what Terrane 0.5.0 stores, computes and guarantees. It
+This document describes what Terrane 0.6.0 stores, computes and guarantees. It
 matches the code in `crates/terrane-core`, `crates/terrane-render`,
 `crates/terrane-cli`, `crates/terrane-mcp` and `crates/terrane-app`.
 
@@ -442,6 +442,39 @@ returns a per-cell footprint overlay (`1` inside each object's bounding radius,
 fading to 0 at the radius) used by the editor Objects view. CLI `export`
 includes stored objects by default (`--no-objects` omits them).
 
+## 2.7 Prompt plans (`terrane-core::prompt`)
+
+A prompt plan (`format: "terrane-prompt"`, `version: 1`) is a validated
+proposal built from a text description. It stores `text`, `seed`, `source`
+(`offline` or `model`), optional `model` and loopback `endpoint`, a plain
+`disclosure` sentence, matched `keywords`, `preset`, `meta`, a typed `graph`,
+`rivers`, `roads`, `objects`, `materials`, mask-weighted `splats`,
+`albedo_layers` and human-readable `steps`. Format stays v5; a plan is not a
+project file and adds no `.terrane` fields.
+
+Offline rules are deterministic whole-word matches over a fixed vocabulary.
+They score eight prompt presets (`alpine-peaks`, `mountain-river`,
+`desert-dunes`, `coastal-cliffs`, `rolling-road`, `volcanic-crater-lake`,
+`rolling-hills`, `canyon`) and add a river for river/stream/valley words, a road
+for road/pass words and a cylinder or box object for tower/lighthouse/cabin
+words. No network or model is used. Model plans are built only when a loopback
+`http://` endpoint (`localhost`, `127.0.0.0/8` or `[::1]`) is passed
+explicitly; no environment variable or API key is read. The HTTP client is a
+minimal `std::net::TcpStream` POST to `/v1/chat/completions` (or the given
+path). The model replies with a preset choice plus parameters or a full
+`terrane-graph`; replies are parsed and validated. Errors are returned, not
+silently replaced. Offline plans require the model and endpoint fields to be
+absent; model plans require them to be present.
+
+`PromptPlan::apply(width, height)` runs the same core functions as manual
+editing in a fixed order: evaluate the graph (generators, operations, hydraulic
+and thermal erosion), carve rivers in listed order with one mask per river,
+carve roads with one mask per road, build the normalized splat map from mask
+generators, set the albedo layers and validate them, then validate and attach
+the objects. Applying the same plan at the same size is bit-identical. Nothing
+is written until the CLI `--apply`, MCP `terrane_prompt_apply`, batch apply or
+editor Accept path is used.
+
 ## 3. Generators
 
 All generators take the grid dimensions, the seed and parameters; output is
@@ -675,14 +708,15 @@ lavapipe (`llvmpipe (LLVM 20.1.2, 256 bits)`, Vulkan) with no display.
 
 ## 8. CLI, MCP and batches
 
-The CLI (`terrane`) has 22 top-level commands: `new`, `gen`, `erode`, `thermal`,
+The CLI (`terrane`) has 23 top-level commands: `new`, `gen`, `erode`, `thermal`,
 `info`, `maps`, `export`, `render`, `set-meta`, `graph` (with subcommands
 `validate` and `run`), `brush`, `mask` (with `generate`, `op`, `paint`,
 `export`, `list`), `splat` (with `assign`, `paint`, `export`, `list`),
 `texture` (with `import`, `list`), `albedo` (with `layer`, `list`, `roughness`,
 `normal`, `clear`), `river` (with `carve`, `list`, `remove`), `road` (with
 `carve`, `list`, `remove`), `object` (with `add`, `list`, `move`, `remove`),
-`bake`, `batch`, `mcp` and `presets`. See [CLI.md](CLI.md).
+`bake`, `batch`, `mcp`, `prompt` and `presets`. See [CLI.md](CLI.md) and
+[PROMPT.md](PROMPT.md).
 
 `terrane graph validate (--file graph.json | --in project.terrane)` prints a
 validation report; it exits 1 and lists every error when the graph is invalid.
@@ -695,7 +729,11 @@ texture` imports PNG textures and lists them; `terrane albedo` edits the colour
 layer stack and the roughness/normal channels; `terrane river` / `terrane road`
 carve channels and roads and list or remove specs; `terrane object` adds (box,
 cylinder, cone, OBJ), lists, moves or removes mesh objects; `terrane bake`
-writes the colour map and optional roughness/normal PNGs. `gen --mask-png PATH`, `erode --mask NAME_OR_PNG` and
+writes the colour map and optional roughness/normal PNGs; `terrane prompt`
+previews or applies a prompt plan (`--text`, `--seed`, `--offline`,
+`--model-endpoint`, `--model`, `--apply`, `--out`, `--size`/`--width`/`--height`,
+`--json`), previewing and writing nothing unless `--apply --out` is given.
+`gen --mask-png PATH`, `erode --mask NAME_OR_PNG` and
 `thermal --mask NAME_OR_PNG` apply mask inputs. `info --json` reports
 `format_version` (5), `masks`, `splat`, `textures`, `albedo` (`layers`,
 `roughness`, `normal`), `rivers`, `roads` and `objects` summaries and a `graph`
@@ -708,7 +746,7 @@ underscores (`--max-vertices` becomes `max_vertices`, `--out-dir` becomes
 `out_dir`). `batch` and `mcp` cannot be nested.
 
 The MCP server (`terrane mcp` or `terrane-mcp`) speaks newline-delimited
-JSON-RPC 2.0 over stdio with protocol version `2024-11-05`. It has 36 tools:
+JSON-RPC 2.0 over stdio with protocol version `2024-11-05`. It has 38 tools:
 `terrane_list_presets`, `terrane_generate`, `terrane_erode`, `terrane_thermal`,
 `terrane_info`, `terrane_set_meta`, `terrane_maps`, `terrane_export`,
 `terrane_render`, `terrane_graph_validate`, `terrane_graph_run`, `terrane_brush`,
@@ -719,8 +757,9 @@ JSON-RPC 2.0 over stdio with protocol version `2024-11-05`. It has 36 tools:
 `terrane_albedo_clear`, `terrane_river_carve`, `terrane_river_list`,
 `terrane_river_remove`, `terrane_road_carve`, `terrane_road_list`,
 `terrane_road_remove`, `terrane_object_add`, `terrane_object_list`,
-`terrane_object_move`, `terrane_object_remove` and `terrane_bake`. See
-[MCP.md](MCP.md).
+`terrane_object_move`, `terrane_object_remove`, `terrane_bake`,
+`terrane_prompt_propose` (preview only, no writes) and `terrane_prompt_apply`.
+See [MCP.md](MCP.md).
 
 ## 8.1 Editor application (`terrane-app`)
 
@@ -789,10 +828,21 @@ the workspace only; it adds no UI logic to the other crates.
   `--view terrain|mask|splat|texture|river|road|objects`, `--mask-name NAME`,
   `--material NAME`, `--colour-layer NAME`, `--objects-panel` and `--tool`
   (including `river`, `road`, `object`) choose the snapshot state.
-  `--backend auto|vulkan|gl` selects the wgpu backend. `--version` prints
-  `terrane-app 0.5.0`.
+  `--backend auto|vulkan|gl` selects the wgpu backend. `--prompt-panel` opens
+  the Prompt panel; `--prompt TEXT` also proposes a plan (offline by default),
+  with `--prompt-seed N` and optional explicit loopback
+  `--prompt-model-endpoint URL` / `--prompt-model NAME`. `--version` prints
+  `terrane-app 0.6.0`.
+- **Prompt panel**: the top-bar `Prompt` button opens a panel in the left
+  area. Type a description, use seed `-`/`+` or Enter/Propose to build a
+  proposal without changing the document. The panel shows source, disclosure,
+  preset, seed, keywords, counts and every step. Accept applies the plan as one
+  undo step (redo works); Edit (new seed) proposes again with the next seed;
+  Reject/Esc clears the proposal. Model endpoints are explicit, loopback-only
+  and never read from the environment.
 - **Undo/redo**: snapshot-based, capped at 32 steps, shared by graph, brush,
-  mask and splat edits; one `begin_drag`/`end_drag` records at most one step.
+  mask, splat, prompt apply, carving and object edits; one
+  `begin_drag`/`end_drag` records at most one step.
 
 ## 9. Determinism and errors
 

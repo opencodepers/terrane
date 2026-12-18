@@ -81,7 +81,10 @@ editor smoke test under Xvfb on `ubuntu-24.04`.
   test when you add such an algorithm.
 - No panics on bad user input. Validate parameters (`validate()` methods,
   `TerraneError::Invalid`) and test the error path.
-- No network calls, no telemetry, no global mutable state.
+- No network calls by default, no telemetry, no global mutable state. The only
+  network code is the explicit loopback-only model client in
+  `terrane-core::prompt`; never add default endpoints, environment-variable
+  model settings or API keys.
 - Keep crate boundaries: data and CPU algorithms in `terrane-core`, GPU and
   shaders in `terrane-render`, command wiring in `terrane-cli`, MCP tool
   schemas and dispatch in `terrane-mcp`, and window/UI, editor state and
@@ -89,7 +92,7 @@ editor smoke test under Xvfb on `ubuntu-24.04`.
   render only; do not put UI logic in them. Graph evaluation must go through
   `terrane-core::graph` so the editor, CLI and MCP stay bit-for-bit identical.
 
-## Tests (268 tests in 0.5.0)
+## Tests (296 tests in 0.6.0)
 
 - Core tests live in `crates/terrane-core/tests/` and cover heightfields,
   file format v1 to v5 corruption and project round trips, texture import
@@ -100,7 +103,9 @@ editor smoke test under Xvfb on `ubuntu-24.04`.
   and hardness, map sanity, mesh geometry, node graph validation/evaluation,
   brush tools, every mask generator and operation, mask inputs on generator,
   operation, hydraulic and thermal erosion, splat normalization and 8-bit PNG
-  export, v2 to v3, v3 to v4 and v4 to v5 round trips.
+  export, prompt preset graphs, offline keyword mapping, plan validation and
+  apply determinism, model reply parsing against a mock loopback server and
+  loopback-only endpoint validation, v2 to v3, v3 to v4 and v4 to v5 round trips.
 - CLI tests in `crates/terrane-cli/tests/cli.rs` run the built binary end to end.
 - MCP tests in `crates/terrane-mcp/tests/protocol.rs` start the server and send
   JSON-RPC lines.
@@ -109,8 +114,9 @@ editor smoke test under Xvfb on `ubuntu-24.04`.
 - Editor tests live in `crates/terrane-app/src/editor.rs` and `main.rs`
   (headless state: graph edits, undo/redo, brush, mask and splat editing,
   colour and texture layers with undo, river and road tools, objects panel,
-  River/Road/Objects views, masked erosion, v5 save/reopen, layout and font) and run with plain
-  `cargo test --workspace`.
+  River/Road/Objects views, masked erosion, Prompt panel propose/accept/edit/
+  reject with undo/redo, prompt snapshot flags, v5 save/reopen, layout and
+  font) and run with plain `cargo test --workspace`.
 - Add a test for every new behavior and every fixed bug. Keep tests fast; use
   small grids (64, 96, 128) except where resolution is the point.
 
@@ -123,7 +129,8 @@ editor smoke test under Xvfb on `ubuntu-24.04`.
   the `## [version]` section readable on its own.
 - Performance claims need a measurement. Add or update a script in `scripts/`
   (`bench-masks.sh` covers mask generators, ops, masked erosion, splat export
-  and editor mask/splat painting) and record the number with the machine name
+  and editor mask/splat painting; `bench-prompt.sh` covers offline proposal,
+  offline apply and the mock local-model path) and record the number with the machine name
   in `docs/PERFORMANCE.md`. Do not write a time you did not measure.
 
 ## License

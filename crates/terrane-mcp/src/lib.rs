@@ -2137,10 +2137,82 @@ fn tool_list_presets() -> Result<ToolOutput, String> {
             })
         })
         .collect();
+    let prompt_list: Vec<Value> = presets::list_prompt()
+        .into_iter()
+        .map(|p| {
+            json!({
+                "name": p.name,
+                "description": p.description,
+                "erosion": p.erosion,
+                "thermal": p.thermal,
+                "meta": p.meta,
+            })
+        })
+        .collect();
     Ok(ToolOutput {
-        value: json!({ "terrain_presets": list, "erosion_presets": presets::EROSION_PRESET_NAMES }),
+        value: json!({
+            "terrain_presets": list,
+            "erosion_presets": presets::EROSION_PRESET_NAMES,
+            "prompt_presets": prompt_list,
+        }),
         image: None,
     })
+}
+
+fn prompt_plan_from_args(args: &Value) -> Result<terrane_core::prompt::PromptPlan, String> {
+    let text = req_str(args, "text")?;
+    let seed = opt_u64(args, "seed")?;
+    let offline = opt_bool(args, "offline")?.unwrap_or(false);
+    let endpoint = opt_str(args, "model_endpoint")?;
+    let model = opt_str(args, "model")?;
+    terrane_core::prompt::plan_for(&text, seed, offline, endpoint.as_deref(), model.as_deref())
+        .map_err(|e| e.to_string())
+}
+
+fn tool_prompt_propose(args: &Value) -> Result<ToolOutput, String> {
+    let plan = prompt_plan_from_args(args)?;
+    plan.validate().map_err(|e| e.to_string())?;
+    let value = serde_json::to_value(&plan).map_err(|e| e.to_string())?;
+    Ok(ToolOutput { value, image: None })
+}
+
+fn tool_prompt_apply(args: &Value) -> Result<ToolOutput, String> {
+    let out = req_str(args, "out")?;
+    let plan = prompt_plan_from_args(args)?;
+    plan.validate().map_err(|e| e.to_string())?;
+    let (w, h) = dims_from_args(args, 512)?;
+    let started = std::time::Instant::now();
+    let project = plan.apply(w, h).map_err(|e| e.to_string())?;
+    let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let graph = json!({
+        "nodes": plan.graph.nodes.len(),
+        "connections": plan.graph.connections.len(),
+    });
+    let mask_names: Vec<String> = project.masks.iter().map(|m| m.name.clone()).collect();
+    let value = save_full_project_report(
+        &project,
+        &out,
+        json!({
+            "disclosure": plan.disclosure,
+            "source": plan.source,
+            "model": plan.model,
+            "endpoint": plan.endpoint,
+            "preset": plan.preset,
+            "seed": plan.seed,
+            "keywords": plan.keywords,
+            "steps": plan.steps,
+            "graph": graph,
+            "river_count": project.rivers.len(),
+            "road_count": project.roads.len(),
+            "object_count": project.objects.len(),
+            "materials": project.splat.as_ref().map(|s| s.materials.clone()).unwrap_or_default(),
+            "albedo_layers": project.albedo.layers.len(),
+            "mask_count": project.masks.len(),
+            "masks": mask_names,
+            "elapsed_ms": elapsed_ms,
+        }),
+    )?;
+    Ok(ToolOutput { value, image: None })
 }
 
 fn obj_schema(properties: Value, required: &[&str]) -> Value {
@@ -2161,7 +2233,7 @@ pub fn tool_definitions() -> Vec<Value> {
     vec![
         json!({
             "name": "terrane_list_presets",
-            "description": "List built-in terrain presets and erosion presets.",
+            "description": "List built-in terrain presets, erosion presets and prompt-friendly scene presets.",
             "inputSchema": obj_schema(json!({}), &[]),
         }),
         json!({
@@ -2532,6 +2604,32 @@ pub fn tool_definitions() -> Vec<Value> {
             "description": "Remove a stored mesh object by name from a .terrane v5 project. Writes in place unless output is given.",
             "inputSchema": obj_schema(json!({ "input": string, "output": string, "name": string }), &["input", "name"]),
         }),
+        json!({
+            "name": "terrane_prompt_propose",
+            "description": "Turn a terrain text description into a preview prompt plan: preset, node graph, rivers, roads, objects, splat materials and albedo layers, plus a disclosure saying whether offline keyword rules or an explicitly enabled local model was used. Preview only: writes no files and applies nothing. Offline by default and never touches the network unless model_endpoint is explicitly given. Only loopback http:// endpoints (localhost, 127.0.0.1, ::1) are accepted; no API keys or environment variables are read.",
+            "inputSchema": obj_schema(json!({
+                "text": {"type": "string", "description": "Terrain description, for example 'snowy mountain ridge with a river valley'"},
+                "seed": {"type": "integer", "minimum": 0, "description": "Seed for procedural choices (default 7)"},
+                "offline": {"type": "boolean", "description": "Force offline keyword rules even when model_endpoint is given (default false)"},
+                "model_endpoint": {"type": "string", "description": "Optional loopback OpenAI-compatible chat completions URL, for example http://127.0.0.1:8080/v1/chat/completions. Supplying it explicitly enables the local model."},
+                "model": {"type": "string", "description": "Model name sent to the local server (default 'local-model')"},
+            }), &["text"]),
+        }),
+        json!({
+            "name": "terrane_prompt_apply",
+            "description": "Turn a terrain text description into a prompt plan and apply it deterministically: evaluate the proposed graph, carve rivers and roads, build the splat map and albedo layers, place mesh objects and save a .terrane v5 project with the graph embedded. The result discloses whether offline keyword rules or an explicitly enabled local model was used. Offline by default; the model is used only when model_endpoint is explicitly supplied and loopback-only.",
+            "inputSchema": obj_schema(json!({
+                "text": {"type": "string", "description": "Terrain description"},
+                "out": {"type": "string", "description": "Output .terrane v5 project path"},
+                "seed": {"type": "integer", "minimum": 0, "description": "Seed for procedural choices (default 7)"},
+                "offline": {"type": "boolean", "description": "Force offline keyword rules even when model_endpoint is given (default false)"},
+                "model_endpoint": {"type": "string", "description": "Optional loopback OpenAI-compatible chat completions URL; supplying it explicitly enables the local model"},
+                "model": {"type": "string", "description": "Model name sent to the local server (default 'local-model')"},
+                "size": {"type": "integer", "minimum": 16, "maximum": 8192, "description": "Square grid size (default 512)"},
+                "width": {"type": "integer", "minimum": 16, "maximum": 8192, "description": "Grid width (overrides size)"},
+                "height": {"type": "integer", "minimum": 16, "maximum": 8192, "description": "Grid height (overrides size)"},
+            }), &["text", "out"]),
+        }),
     ]
 }
 
@@ -2583,6 +2681,8 @@ pub fn call_tool(name: &str, args: &Value) -> Result<ToolOutput, RpcError> {
         "terrane_object_list" => tool_object_list(&args).map_err(map_err),
         "terrane_object_move" => tool_object_move(&args).map_err(map_err),
         "terrane_object_remove" => tool_object_remove(&args).map_err(map_err),
+        "terrane_prompt_propose" => tool_prompt_propose(&args).map_err(map_err),
+        "terrane_prompt_apply" => tool_prompt_apply(&args).map_err(map_err),
         other => Err(RpcError::new(-32602, format!("unknown tool '{other}'"))),
     }
 }
@@ -2649,7 +2749,7 @@ pub fn handle_request(req: &Value) -> Option<Value> {
                 "protocolVersion": PROTOCOL_VERSION,
                 "capabilities": { "tools": { "listChanged": false } },
                 "serverInfo": { "name": "terrane", "version": VERSION },
-                "instructions": "Terrane terrain studio. Use terrane_generate, terrane_erode, terrane_thermal, terrane_info, terrane_set_meta, terrane_maps, terrane_export, terrane_render, terrane_graph_validate, terrane_graph_run, terrane_brush, terrane_mask_generate, terrane_mask_op, terrane_mask_paint, terrane_splat_assign, terrane_splat_paint, terrane_splat_export, terrane_texture_import, terrane_texture_list, terrane_albedo_layer, terrane_albedo_list, terrane_albedo_roughness, terrane_albedo_normal, terrane_albedo_clear and terrane_bake. All paths are on the local machine. Renders are offscreen and work on llvmpipe."
+                "instructions": "Terrane terrain studio. Use terrane_prompt_propose to preview a text-to-terrain plan and terrane_prompt_apply to build and save it; both use offline keyword rules by default and call a local OpenAI-compatible model only when model_endpoint is explicitly given (loopback http:// only, no API keys or environment variables). Other tools: terrane_generate, terrane_erode, terrane_thermal, terrane_info, terrane_set_meta, terrane_maps, terrane_export, terrane_render, terrane_graph_validate, terrane_graph_run, terrane_brush, terrane_mask_generate, terrane_mask_op, terrane_mask_paint, terrane_splat_assign, terrane_splat_paint, terrane_splat_export, terrane_texture_import, terrane_texture_list, terrane_albedo_layer, terrane_albedo_list, terrane_albedo_roughness, terrane_albedo_normal, terrane_albedo_clear, terrane_bake, terrane_river_carve, terrane_river_list, terrane_river_remove, terrane_road_carve, terrane_road_list, terrane_road_remove, terrane_object_add, terrane_object_list, terrane_object_move and terrane_object_remove. All paths are on the local machine. Renders are offscreen and work on llvmpipe."
             }),
         )),
         "ping" => Some(rpc_result(id, json!({}))),
