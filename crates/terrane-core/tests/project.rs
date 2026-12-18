@@ -62,7 +62,7 @@ fn v1_bytes(hf: &Heightfield) -> Vec<u8> {
 }
 
 #[test]
-fn v1_files_load_and_rewrite_as_v3() {
+fn v1_files_load_and_rewrite_as_v4() {
     let original = hf();
     let bytes = v1_bytes(&original);
     assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 1);
@@ -81,9 +81,9 @@ fn v1_files_load_and_rewrite_as_v3() {
     let v3_path = dir.path().join("new.terrane");
     save(&v3_path, &loaded_again).unwrap();
     let rewritten = std::fs::read(&v3_path).unwrap();
-    assert_eq!(u32::from_le_bytes(rewritten[8..12].try_into().unwrap()), 3);
+    assert_eq!(u32::from_le_bytes(rewritten[8..12].try_into().unwrap()), 4);
     let (version, header) = format::read_header(&v3_path).unwrap();
-    assert_eq!(version, 3);
+    assert_eq!(version, 4);
     assert!(header.get("graph").is_none());
     assert_eq!(load(&v3_path).unwrap(), original);
 }
@@ -102,6 +102,8 @@ fn project_save_and_load_roundtrip_with_graph_and_maps() {
         graph: Some(graph.clone()),
         masks: Vec::new(),
         splat: None,
+        textures: Vec::new(),
+        albedo: Default::default(),
     };
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("with-graph.terrane");
@@ -111,7 +113,7 @@ fn project_save_and_load_roundtrip_with_graph_and_maps() {
     assert_eq!(loaded.heightfield, h);
     assert_eq!(load(&path).unwrap(), h);
     let (version, header) = format::read_header(&path).unwrap();
-    assert_eq!(version, 3);
+    assert_eq!(version, 4);
     assert_eq!(header["graph"]["format"], "terrane-graph");
     assert_eq!(header["channels"].as_array().unwrap().len(), 5);
 }
@@ -132,6 +134,8 @@ fn saving_an_invalid_graph_is_rejected() {
         graph: Some(bad),
         masks: Vec::new(),
         splat: None,
+        textures: Vec::new(),
+        albedo: Default::default(),
     };
     let err = save_project(&path, &project).unwrap_err().to_string();
     assert!(err.contains("exactly one output"), "{err}");

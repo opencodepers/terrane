@@ -1,20 +1,25 @@
-//! Native `.terrane` file format, version 3.
+//! Native `.terrane` file format, version 4.
 //!
 //! Layout (little endian):
 //! - 8 bytes magic `TERRANE\0`
-//! - u32 version (`3`; versions `1` and `2` still load and rewrite as `3`)
+//! - u32 version (`4`; versions `1`, `2` and `3` still load and rewrite as `4`)
 //! - u32 header length in bytes
-//! - UTF-8 JSON header, optionally with an embedded node graph, mask names
-//!   and splat material names
+//! - UTF-8 JSON header, optionally with an embedded node graph, mask names,
+//!   splat material names, texture metadata and albedo layer config
 //! - f32 payload, channels in header order (height first)
+//! - raw RGBA8 bytes for each texture, in header order
 //! - u32 CRC32 of every byte before the checksum
 //!
 //! Version 2 added an optional `graph` field. Version 3 adds optional `masks`
 //! and `splat` metadata in the JSON header and stores each mask and splat
 //! weight plane as a float32 payload channel named `mask:<name>` or
-//! `splat:<material>`. Files without masks or splats are byte-compatible with
-//! the v2 payload layout apart from the version number.
+//! `splat:<material>`. Version 4 adds optional `textures` (name, kind, width,
+//! height) and `albedo` (layer stack and channel settings) to the header, with
+//! each texture's raw RGBA8 pixels after the float channels. Files without
+//! textures or albedo layers are byte-compatible with the v3 payload layout
+//! apart from the version number.
 
+use crate::color::{AlbedoConfig, Texture, TextureKind};
 use crate::graph::NodeGraph;
 use crate::heightfield::{Heightfield, Maps, Meta};
 use crate::mask::{MaskLayer, SplatMap};
@@ -28,9 +33,9 @@ use std::path::Path;
 /// File magic.
 pub const MAGIC: &[u8; 8] = b"TERRANE\0";
 /// Format version written by this build.
-pub const FORMAT_VERSION: u32 = 3;
+pub const FORMAT_VERSION: u32 = 4;
 /// Format versions this build can read.
-pub const SUPPORTED_VERSIONS: [u32; 3] = [1, 2, 3];
+pub const SUPPORTED_VERSIONS: [u32; 4] = [1, 2, 3, 4];
 /// Extension used by Terrane files.
 pub const EXTENSION: &str = "terrane";
 
@@ -40,6 +45,18 @@ pub const CHANNELS: [&str; 5] = ["height", "erosion", "deposition", "flow", "wet
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 struct SplatHeader {
     materials: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+struct TextureHeader {
+    name: String,
+    kind: TextureKind,
+    width: usize,
+    height: usize,
+}
+
+fn albedo_is_empty(config: &AlbedoConfig) -> bool {
+    config.is_empty()
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -55,10 +72,14 @@ struct FileHeader {
     masks: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     splat: Option<SplatHeader>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    textures: Vec<TextureHeader>,
+    #[serde(default, skip_serializing_if = "albedo_is_empty")]
+    albedo: AlbedoConfig,
 }
 
-/// A `.terrane` project: a heightfield, optional node graph, editable masks
-/// and an optional splat map.
+/// A `.terrane` project: a heightfield, optional node graph, editable masks,
+/// an optional splat map, stored textures and the albedo layer stack.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Project {
     /// The terrain grid.
@@ -69,21 +90,28 @@ pub struct Project {
     pub masks: Vec<MaskLayer>,
     /// Splat map stored in the file, when present.
     pub splat: Option<SplatMap>,
+    /// PNG textures stored in the file.
+    pub textures: Vec<Texture>,
+    /// Albedo layer stack and material channel settings.
+    pub albedo: AlbedoConfig,
 }
 
 impl Project {
-    /// Create a project with no graph, masks or splat map.
+    /// Create a project with no graph, masks, splat map, textures or albedo.
     pub fn new(heightfield: Heightfield) -> Self {
         Project {
             heightfield,
             graph: None,
             masks: Vec::new(),
             splat: None,
+            textures: Vec::new(),
+            albedo: AlbedoConfig::default(),
         }
     }
 }
 
-/// Save a heightfield to a `.terrane` v3 file (without a graph, masks or splat).
+/// Save a heightfield to a `.terrane` v4 file (without a graph, masks, splat,
+/// textures or albedo layers).
 ///
 /// The write is buffered and writes one contiguous payload, so a 4096x4096
 /// heightfield saves in a single pass.
@@ -91,18 +119,15 @@ pub fn save(path: &Path, hf: &Heightfield) -> Result<()> {
     save_with_graph(path, hf, None)
 }
 
-/// Save a heightfield and optional node graph as a `.terrane` v3 project.
+/// Save a heightfield and optional node graph as a `.terrane` v4 project.
 pub fn save_with_graph(path: &Path, hf: &Heightfield, graph: Option<&NodeGraph>) -> Result<()> {
-    let project = Project {
-        heightfield: hf.clone(),
-        graph: graph.cloned(),
-        masks: Vec::new(),
-        splat: None,
-    };
+    let mut project = Project::new(hf.clone());
+    project.graph = graph.cloned();
     write_project(path, &project)
 }
 
-/// Save a project (heightfield, graph, masks and splat map) as `.terrane` v3.
+/// Save a project (heightfield, graph, masks, splat map, textures and albedo)
+/// as `.terrane` v4.
 pub fn save_project(path: &Path, project: &Project) -> Result<()> {
     write_project(path, project)
 }
@@ -142,6 +167,26 @@ fn write_project(path: &Path, project: &Project) -> Result<()> {
             }
         }
     }
+    let mut texture_headers = Vec::new();
+    let mut seen_textures = HashSet::new();
+    for tex in &project.textures {
+        tex.validate()?;
+        if !seen_textures.insert(tex.name.as_str()) {
+            return Err(TerraneError::Invalid(format!(
+                "duplicate texture name '{}'",
+                tex.name
+            )));
+        }
+        texture_headers.push(TextureHeader {
+            name: tex.name.clone(),
+            kind: tex.kind,
+            width: tex.width,
+            height: tex.height,
+        });
+    }
+    project
+        .albedo
+        .validate(&project.textures, &project.masks, project.splat.as_ref())?;
     let include_maps = hf.maps.erosion.len() == cells
         && hf.maps.deposition.len() == cells
         && hf.maps.flow.len() == cells
@@ -171,11 +216,14 @@ fn write_project(path: &Path, project: &Project) -> Result<()> {
         splat: project.splat.as_ref().map(|s| SplatHeader {
             materials: s.materials.clone(),
         }),
+        textures: texture_headers,
+        albedo: project.albedo.clone(),
     };
     let header_bytes = serde_json::to_vec(&header)
         .map_err(|e| TerraneError::Format(format!("cannot encode header: {e}")))?;
 
-    let payload_len = cells * header.channels.len() * 4;
+    let texture_bytes: usize = project.textures.iter().map(|t| t.pixels.len()).sum();
+    let payload_len = cells * header.channels.len() * 4 + texture_bytes;
     let mut buf = Vec::with_capacity(8 + 4 + 4 + header_bytes.len() + payload_len + 4);
     buf.extend_from_slice(MAGIC);
     buf.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
@@ -208,6 +256,9 @@ fn write_project(path: &Path, project: &Project) -> Result<()> {
             }
         }
     }
+    for tex in &project.textures {
+        buf.extend_from_slice(&tex.pixels);
+    }
     let checksum = crc32fast::hash(&buf);
     buf.extend_from_slice(&checksum.to_le_bytes());
 
@@ -218,9 +269,9 @@ fn write_project(path: &Path, project: &Project) -> Result<()> {
     Ok(())
 }
 
-/// Load a heightfield from a `.terrane` file. Versions 1, 2 and 3 all load;
-/// an embedded graph, masks and splat map are ignored. Use [`load_project`]
-/// to keep them.
+/// Load a heightfield from a `.terrane` file. Versions 1, 2, 3 and 4 all load;
+/// an embedded graph, masks, splat map, textures and albedo config are
+/// ignored. Use [`load_project`] to keep them.
 ///
 /// Returns clear errors for bad magic, unsupported versions, truncated data,
 /// malformed headers, unknown channels and checksum mismatches.
@@ -228,7 +279,8 @@ pub fn load(path: &Path) -> Result<Heightfield> {
     load_project(path).map(|p| p.heightfield)
 }
 
-/// Load a `.terrane` project including its graph, masks and splat map.
+/// Load a `.terrane` project including its graph, masks, splat map, textures
+/// and albedo config.
 pub fn load_project(path: &Path) -> Result<Project> {
     let mut bytes = Vec::new();
     File::open(path)?.read_to_end(&mut bytes)?;
@@ -266,7 +318,7 @@ pub fn parse_project(bytes: &[u8]) -> Result<Project> {
             "this is an older or unknown Terrane version"
         };
         return Err(TerraneError::Format(format!(
-            "unsupported Terrane file version {version} (this build reads versions 1, 2 and 3; {hint})"
+            "unsupported Terrane file version {version} (this build reads versions 1, 2, 3 and 4; {hint})"
         )));
     }
     let header_len = u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]) as usize;
@@ -413,11 +465,48 @@ pub fn parse_project(bytes: &[u8]) -> Result<Project> {
             "payload has splat channels but header has no splat metadata".to_string(),
         ));
     }
+    // Texture metadata and payload bytes (version 4).
+    let mut seen_tex: HashSet<&str> = HashSet::new();
+    for t in &header.textures {
+        if version < 4 {
+            return Err(TerraneError::Format(
+                "texture metadata is not valid in a version {version} file".to_string(),
+            ));
+        }
+        if t.name.is_empty() || t.name.contains(':') || !seen_tex.insert(t.name.as_str()) {
+            return Err(TerraneError::Format(format!(
+                "invalid or duplicate texture name '{}' in header",
+                t.name
+            )));
+        }
+        if t.width == 0 || t.height == 0 {
+            return Err(TerraneError::Format(format!(
+                "texture '{}' has invalid size {}x{}",
+                t.name, t.width, t.height
+            )));
+        }
+    }
+    if version < 4 && !header.albedo.is_empty() {
+        return Err(TerraneError::Format(
+            "albedo config is not valid in a version 3 or older file".to_string(),
+        ));
+    }
+    let texture_bytes: usize = header
+        .textures
+        .iter()
+        .try_fold(0usize, |acc, t| {
+            t.width
+                .checked_mul(t.height)
+                .and_then(|n| n.checked_mul(4))
+                .and_then(|n| acc.checked_add(n))
+        })
+        .ok_or_else(|| TerraneError::Format("texture payload size overflow".to_string()))?;
     let payload_len = header
         .channels
         .len()
         .checked_mul(cells)
         .and_then(|n| n.checked_mul(4))
+        .and_then(|n| n.checked_add(texture_bytes))
         .ok_or_else(|| TerraneError::Format("payload size overflow".to_string()))?;
     let payload_end = header_end
         .checked_add(payload_len)
@@ -513,6 +602,19 @@ pub fn parse_project(bytes: &[u8]) -> Result<Project> {
             weights,
         }
     });
+    let mut textures = Vec::with_capacity(header.textures.len());
+    for t in &header.textures {
+        let len = t.width * t.height * 4;
+        let pixels = bytes[offset..offset + len].to_vec();
+        offset += len;
+        textures.push(Texture {
+            name: t.name.clone(),
+            kind: t.kind,
+            width: t.width,
+            height: t.height,
+            pixels,
+        });
+    }
     let hf = Heightfield {
         width: header.width,
         height: header.height,
@@ -521,11 +623,17 @@ pub fn parse_project(bytes: &[u8]) -> Result<Project> {
         meta: header.meta,
     };
     hf.validate()?;
+    header
+        .albedo
+        .validate(&textures, &masks, splat.as_ref())
+        .map_err(|e| TerraneError::Format(format!("invalid albedo config in header: {e}")))?;
     Ok(Project {
         heightfield: hf,
         graph: header.graph,
         masks,
         splat,
+        textures,
+        albedo: header.albedo,
     })
 }
 
@@ -547,5 +655,9 @@ pub fn read_header(path: &Path) -> Result<(u32, serde_json::Value)> {
         .map_err(|_| TerraneError::Format("truncated Terrane header".to_string()))?;
     let value: serde_json::Value = serde_json::from_slice(&header)
         .map_err(|e| TerraneError::Format(format!("malformed JSON header: {e}")))?;
-    Ok((version, value))
+    let _ = version;
+    Ok((
+        u32::from_le_bytes([prefix[8], prefix[9], prefix[10], prefix[11]]),
+        value,
+    ))
 }

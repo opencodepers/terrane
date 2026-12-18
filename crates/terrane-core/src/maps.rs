@@ -629,6 +629,78 @@ pub fn save_map_png(
     }
 }
 
+/// Load any PNG as RGBA8 pixels, expanding grayscale, grayscale-alpha, RGB and
+/// palette images as needed.
+pub fn load_png_rgba(path: &Path) -> Result<(usize, usize, Vec<u8>)> {
+    let mut file = File::open(path)?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(&bytes));
+    decoder.set_transformations(png::Transformations::EXPAND);
+    let mut reader = decoder
+        .read_info()
+        .map_err(|e| TerraneError::Png(format!("cannot read PNG: {e}")))?;
+    let mut buf = vec![0u8; reader.output_buffer_size()];
+    let info = reader
+        .next_frame(&mut buf)
+        .map_err(|e| TerraneError::Png(format!("cannot decode PNG: {e}")))?;
+    let w = info.width as usize;
+    let h = info.height as usize;
+    if w == 0 || h == 0 || w > 16384 || h > 16384 {
+        return Err(TerraneError::Invalid(format!(
+            "texture PNG has unsupported size {w}x{h}"
+        )));
+    }
+    let data = &buf[..info.buffer_size()];
+    let channels = info.color_type.samples();
+    let depth = info.bit_depth as usize;
+    let bytes_per_sample = depth / 8;
+    if depth != 8 && depth != 16 {
+        return Err(TerraneError::Png(format!(
+            "unsupported PNG bit depth {depth}"
+        )));
+    }
+    let row_bytes = w * channels * bytes_per_sample;
+    let mut out = vec![0u8; w * h * 4];
+    for y in 0..h {
+        for x in 0..w {
+            let base = y * row_bytes + x * channels * bytes_per_sample;
+            // For 16-bit samples the high byte is the 8-bit approximation.
+            let sample = |c: usize| -> u8 { data[base + c * bytes_per_sample] };
+            let o = (y * w + x) * 4;
+            match channels {
+                1 => {
+                    let g = sample(0);
+                    out[o] = g;
+                    out[o + 1] = g;
+                    out[o + 2] = g;
+                    out[o + 3] = 255;
+                }
+                2 => {
+                    let g = sample(0);
+                    out[o] = g;
+                    out[o + 1] = g;
+                    out[o + 2] = g;
+                    out[o + 3] = sample(1);
+                }
+                3 => {
+                    out[o] = sample(0);
+                    out[o + 1] = sample(1);
+                    out[o + 2] = sample(2);
+                    out[o + 3] = 255;
+                }
+                _ => {
+                    out[o] = sample(0);
+                    out[o + 1] = sample(1);
+                    out[o + 2] = sample(2);
+                    out[o + 3] = sample(3);
+                }
+            }
+        }
+    }
+    Ok((w, h, out))
+}
+
 /// Load a grayscale hardness map from PNG (8 or 16 bit, gray, RGB or RGBA).
 ///
 /// Values are normalized to `[0, 1]`. Dimensions must match the heightfield.

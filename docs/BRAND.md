@@ -92,9 +92,10 @@ palette, built from the same colours in `crates/terrane-app/src/ui.rs`.
   eight-node graph fits the graph canvas without panning.
 - **Images.** Editor screenshots in `examples/renders` (`editor.png`,
   `editor-graph.png`, `editor-min.png`, `editor-mask.png`, `editor-splat.png`,
-  `splat-terrain.png`) come from the offscreen snapshot mode of the release
-  binary through `scripts/build-showcase.sh`, so they are reproducible on a
-  headless machine with llvmpipe.
+  `editor-texture.png`, `editor-textured.png`, `splat-terrain.png`) come from
+  the offscreen snapshot mode of the release binary through
+  `scripts/build-showcase.sh`, so they are reproducible on a headless machine
+  with llvmpipe.
 
 ## Editor look (v0.3.0)
 
@@ -116,3 +117,20 @@ Masks and splats extend the Meridian look without new accent colours.
 - **Mask and splat planes** exported as PNG are grayscale 8-bit data images;
   only the combined preview uses material colours. Mask previews in
   `examples/renders` (`mask-*.png`) are grayscale.
+
+## Editor look (v0.4.0)
+
+Colour layers and textures extend the same panel family.
+
+- **`COLOUR / TEXTURE` panel** sits below `MASKS / SPLATS` in the viewport with
+  the same Ink/Deep/Sea surfaces, Rock Dark hairlines and Meridian-outlined
+  buttons: add colour layer (cycling palette), layer cycle, blend cycle,
+  opacity -/+, enable/disable, remove, add texture layer, cycle texture and
+  roughness -/+. The active colour layer name is shown in the status bar.
+- **Texture view** shows the baked albedo colour map as an overlay on the
+  terrain, like mask and splat views; water is hidden. Terrain and Shaded views
+  use baked material channels on the terrain shader when the project has them.
+- **Texture renders** (`textured-terrain.png`, `textured-closeup.png`) use the
+  normal terrain renderer with baked material channels; the albedo and
+  roughness bakes (`bake-colour.png`, `bake-roughness.png`) are grid-resolution
+  8-bit PNGs written by `terrane bake`.

@@ -5,6 +5,114 @@ All notable changes to Terrane are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 Terrane uses [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] - 2026-12-18
+
+Fourth release: **Texture and colour splatting**.
+
+### Added
+
+- **Albedo layer stack**: ordered colour layers stored in the project, bottom
+  to top, each with opacity, blend mode (`normal`, `multiply`, `add`, `screen`,
+  `overlay`), an optional mask (`mask` layer or `splat` material weight) and an
+  enabled flag. Layer kinds: `colour`, `slope` (min/max angle in degrees),
+  `height` (low/high normalized bounds), `noise` (fBm seed, frequency, octaves,
+  lacunarity, gain, two colours), `splat_mask` (one splat material's weight
+  times a colour) and `texture`. Every layer is evaluated per cell and cells
+  are independent, so bakes are deterministic for any thread count.
+- **PNG texture import**: textures are loaded as RGBA8 (gray, RGB, RGBA and
+  palette PNGs, 8 or 16 bit; 16-bit uses the high byte), stored in the project
+  with a name and kind (`albedo`, `roughness`, `normal`), and referenced by
+  texture layers or material channels. Mapping parameters: `tiling` (repeats
+  across the tile), `scale` (extra zoom), `rotation_deg`, and `triplanar`
+  (top projection on flat ground blended with X and Z side projections by
+  normal weight on slopes; `planar` disables it). Bilinear sampling with
+  clamp-to-edge at texel edges and repeat wrapping across tiles.
+- **Material channels**: roughness (`base`, optional roughness texture,
+  `strength`) and normal (optional normal texture, `strength`) settings plus
+  baked grid-resolution albedo, roughness and normal maps. The offscreen
+  renderer and the editor's live terrain shader blend them: baked albedo is the
+  surface colour, roughness scales specular strength and power, and the normal
+  map perturbs the shading normal (0.5 neutral leaves it unchanged). Projects
+  without material data render exactly as before.
+- **Colour-map bake and export**: `bake_color` produces RGB8 albedo, float
+  roughness and RGB8 normal at grid resolution. PNG export writes
+  `<prefix>-albedo.png`, `<prefix>-roughness.png` and `<prefix>-normal.png`.
+  The colour map is also available through the existing `maps` command
+  (`--maps albedo`, aliases `baked`, `material`; included by default when the
+  project has albedo layers or a splat map) and `export --format png8 --map
+  albedo`.
+- **CLI**: new top-level commands `texture` (`import`, `list`), `albedo`
+  (`layer`, `list`, `roughness`, `normal`, `clear`) and `bake`, for **19
+  top-level commands**. `texture`, `albedo` and `bake` work in batch jobs.
+  `render` bakes material channels and passes them to the renderer; `info`
+  reports format version 4, texture metadata and the albedo stack.
+- **MCP**: eight new tools, `terrane_texture_import`, `terrane_texture_list`,
+  `terrane_albedo_layer`, `terrane_albedo_list`, `terrane_albedo_roughness`,
+  `terrane_albedo_normal`, `terrane_albedo_clear` and `terrane_bake`, for **26
+  tools** total. `terrane_info` reports format version 4, textures and albedo.
+- **Editor**: `COLOUR / TEXTURE` panel with add colour layer, layer cycle,
+  blend cycle, opacity and roughness controls, enable/disable, remove, add
+  texture layer from stored textures and cycle a layer's texture; bake used for
+  the Texture view; Texture viewport view (key V cycles Terrain, Mask, Splat,
+  Texture) showing the baked albedo colour map; Terrain and Shaded views use
+  the material channels when the project has them; colour layer and texture
+  edits are in the undo stack and saved in the project. New snapshot flag
+  `--colour-layer NAME`; `--view texture` works with `--open`.
+- **`.terrane` format v4**: optional `textures` metadata (name, kind, width,
+  height) and `albedo` config (layers and channel settings) in the JSON header,
+  with each texture's raw RGBA8 bytes after the float channels in header order.
+  Version 1, 2 and 3 files open unchanged and rewrite as v4; schema in
+  `docs/SPEC.md`, choices in `docs/DECISIONS.md` D28 to D34.
+- **Showcase**: new renders in `examples/renders` from the release binary:
+  `bake-colour.png`, `bake-roughness.png`, `textured-terrain.png`,
+  `textured-closeup.png`, `editor-texture.png` and `editor-textured.png`; all
+  22 earlier renders kept and regenerated, 28 renders in total, all produced by
+  `scripts/build-showcase.sh`.
+- **Benchmarks**: `scripts/bench-textures.sh` (included in
+  `scripts/bench-all.sh`) measures texture import, each albedo layer kind,
+  channel settings, bake, deterministic repeat, v4 load, material render and
+  editor preview on the same Freebuff cloud VM (2 vCPU Ryzen 7 3800X, 3.8 GiB
+  RAM, llvmpipe); numbers in `docs/PERFORMANCE.md`.
+- **Tests**: **236 tests** across the workspace (213 existing plus 23 new, with
+  existing version assertions updated): core 130, CLI 39, MCP 36, render 14,
+  app 17. New coverage includes texture import and sampling, layer validation,
+  every layer kind, blend modes, layer masks, roughness and normal channels,
+  bake determinism, PNG export, v3 to v4 rewrite, CLI/MCP commands and editor
+  colour/texture editing with undo.
+
+### Changed
+
+- Workspace, crate, CLI, MCP server and editor versions are **0.4.0**.
+- `.terrane` files are format version 4; v1, v2 and v3 files open and rewrite
+  cleanly as v4.
+- `terrane info --json` adds `textures` and `albedo` (`layers`, `roughness`,
+  `normal`) and reports `format_version` 4.
+- `terrane render --json` adds `material` (`true` when baked material channels
+  were passed to the renderer). `terrane maps` default output includes
+  `albedo.png` when the project has albedo layers or a splat map, so map
+  counts stay the same for projects without them.
+- Counts: 236 tests, 19 top-level CLI commands, 26 MCP tools, 5 crates,
+  28 showcase renders.
+
+### Notes
+
+- The editor stays source-only in the prebuilt archives; the Linux archive
+  contains `terrane`, `terrane-mcp`, `LICENSE` and `README.md`.
+- Not in 0.4.0: road and river carving, mesh objects, prompt tools and EXR/TIFF
+  exports. Those are later milestones in `docs/ROADMAP.md` (v0.5.0 is next).
+- Normal maps are imported and blended in the renderer, but there is no normal
+  map generator in 0.4.0; roughness and normal textures are supplied as PNGs.
+  Triplanar blending is a weighted normal blend, not a full tangent-space
+  triplanar normal reconstruction.
+- macOS arm64 and Windows x86_64 binaries are built by CI but not run on the
+  build VM. No hardware GPU timings were measured; all renderer, editor and
+  preview numbers are llvmpipe software Vulkan on the 2-vCPU VM. The editor
+  window is verified by the Xvfb smoke test in CI and offscreen snapshots; the
+  editor was not run by hand on a desktop or on macOS/Windows.
+- Texture data is stored uncompressed in `.terrane` files (three 1024x1024
+  textures add about 12 MiB), and the editor imports textures only through
+  projects prepared with the CLI or MCP; there is no file picker in the editor.
+
 ## [0.3.0] - 2026-12-18
 
 Third release: **Masks and splat maps**.
@@ -239,6 +347,7 @@ First public release: **Heightfield core and erosion**.
   build VM; see `docs/PERFORMANCE.md`.
 - No prebuilt binaries were code-signed or notarised.
 
+[0.4.0]: https://github.com/opencodepers/terrane/releases/tag/v0.4.0
 [0.3.0]: https://github.com/opencodepers/terrane/releases/tag/v0.3.0
 [0.2.0]: https://github.com/opencodepers/terrane/releases/tag/v0.2.0
 [0.1.0]: https://github.com/opencodepers/terrane/releases/tag/v0.1.0

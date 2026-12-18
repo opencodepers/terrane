@@ -1,13 +1,13 @@
 # Terrane
 
-**A free, MIT, native terrain studio: procedural heightfields, erosion, editable masks, splat maps, node graph, brush tools, a desktop editor, maps, meshes and offscreen renders. Rust + wgpu. No web wrapper, no Python.**
+**A free, MIT, native terrain studio: procedural heightfields, erosion, editable masks, splat maps, PNG textures, an albedo colour layer stack, baked material channels, node graph, brush tools, a desktop editor, maps, meshes and offscreen renders. Rust + wgpu. No web wrapper, no Python.**
 
 [![CI](https://github.com/opencodepers/terrane/actions/workflows/ci.yml/badge.svg)](https://github.com/opencodepers/terrane/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/opencodepers/terrane)](https://github.com/opencodepers/terrane/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Rust 1.88](https://img.shields.io/badge/rust-1.88-orange.svg)](rust-toolchain.toml)
 
-![Terrane editor with the mask/splat panel and a splat-weighted terrain view](examples/renders/editor-splat.png)
+![Terrane editor with the colour/texture panel and a textured terrain view](examples/renders/editor-texture.png)
 
 ## What it is
 
@@ -15,43 +15,51 @@ Terrane is a terrain tool in the class of World Machine, Gaea and World Creator,
 built as a native desktop editor, a command line program and a stdio MCP server
 in one Rust workspace of five crates.
 
-Version 0.3.0 is **Masks and splat maps**:
+Version 0.4.0 is **Texture and colour splatting**:
 
-- **Editable mask layers** stored in the project: seven deterministic generators
-  (slope, height, curvature, flow, wetness, noise, painted) and six operations
-  (combine, invert, blur, erode, dilate, levels). Masks are float32 data in
-  `0..=1`, painted or generated, and preserved by save/load.
-- **Mask inputs** on generators, operations, hydraulic erosion and thermal
-  erosion, in the node graph, CLI and MCP: a mask limits where generation
-  applies, where operation results blend in, and where erosion and deposition
-  happen. Mask 0 leaves heights unchanged; mask 1 matches the unmasked run.
-- **Splat maps**: material weight planes normalized per cell. Assign from masks
-  or constants, paint weights, and export each material as an 8-bit grayscale
-  PNG plus a combined RGB preview.
-- **Editor mask and splat editing**: Mask and Splat brush tools (keys 6 and 7),
-  Terrain/Mask/Splat viewport views (key V), a `MASKS / SPLATS` panel with mask
-  and material cycling, assign, generate, invert/blur and mask-node buttons,
-  and mask/splat-aware undo/redo. Default project: three masks, four materials
-  and a height-masked erosion node.
-- **`.terrane` format v3**: masks are stored as `mask:<name>` payload channels
-  and splat weights as `splat:<material>` channels, with ordered metadata in
-  the JSON header. Version 1 and 2 files still open and rewrite cleanly as v3.
-- **CLI, MCP and batch**: new `mask` and `splat` commands, 16 top-level CLI
-  commands, 18 MCP tools and mask/splat batch jobs. Everything runs through the
-  same deterministic `terrane-core` code as the editor.
-- **213 tests**, fmt and clippy clean; 121 core, 34 CLI, 33 MCP, 11 render and
-  14 app tests.
-- Still here from 0.2.0 and 0.1.0: the native winit + wgpu editor with node
-  graph, orbit camera, live preview, realtime refine and brush tools; dense
-  float32 heightfields (16x16 to 8192x8192); procedural generators (fBm, ridged,
-  billow, domain warp, island, terraces, gradient); ten heightfield operations;
-  hydraulic and thermal erosion with stored maps; PNG/RAW/OBJ/STL exports; and
-  the wgpu offscreen renderer (hillshade, self-shadow, horizon AO, materials,
-  water, haze, wireframe).
+- **Albedo layer stack** stored in the project: `colour`, `slope`, `height`,
+  `noise`, `splat_mask` and `texture` layers, each with opacity, blend mode
+  (`normal`, `multiply`, `add`, `screen`, `overlay`), an optional mask (mask
+  layer or splat material weight) and an enabled flag.
+- **PNG texture import**: textures are stored as RGBA8 with a name and kind
+  (`albedo`, `roughness`, `normal`) and sampled with tiling, scale, rotation
+  and triplanar projection on slopes (or planar projection).
+- **Material channels**: albedo, roughness and normal baked at grid resolution
+  and blended in the offscreen renderer and the editor's live terrain shader:
+  baked albedo as surface colour, roughness on specular strength and power,
+  normal map on the shading normal. Projects without material data render
+  exactly as before.
+- **Colour-map bake and export**: `terrane bake` writes the colour map PNG
+  (optionally roughness and normal PNGs) at grid resolution; the colour map is
+  also available as `maps --maps albedo` (included in default `maps` when the
+  project has albedo or splat data) and `export --format png8 --map albedo`.
+  The bake is deterministic and available from the CLI, batch jobs and MCP.
+- **Editor colour and texture support**: a `COLOUR / TEXTURE` panel for adding
+  and editing colour layers, texture layers and roughness, all undoable; a
+  Texture viewport view (key V) showing the baked colour map; Terrain and
+  Shaded views use baked material channels when present; snapshot flags
+  `--view texture` and `--colour-layer NAME`.
+- **`.terrane` format v4**: optional `textures` and `albedo` metadata in the
+  JSON header, with raw RGBA8 texture pixels after the float channels. Version
+  1, 2 and 3 files still open and rewrite cleanly as v4.
+- **CLI, MCP and batch**: new `texture`, `albedo` and `bake` commands, **19
+  top-level CLI commands**, **26 MCP tools** and new batch actions. Everything
+  runs through the same deterministic `terrane-core` code as the editor.
+- **236 tests**, fmt and clippy clean; 130 core, 39 CLI, 36 MCP, 14 render and
+  17 app tests.
+- Still here from 0.3.0, 0.2.0 and 0.1.0: editable masks and splat maps with
+  mask inputs on generators, operations and erosion; the native winit + wgpu
+  editor with node graph, orbit camera, live preview, realtime refine and
+  brush tools; dense float32 heightfields (16x16 to 8192x8192); procedural
+  generators (fBm, ridged, billow, domain warp, island, terraces, gradient);
+  ten heightfield operations; hydraulic and thermal erosion with stored maps;
+  PNG/RAW/OBJ/STL exports; and the wgpu offscreen renderer (hillshade,
+  self-shadow, horizon AO, materials, water, haze, wireframe).
 
-Not in 0.3.0 yet: textures, colour splatting layers, road or river carving,
-prompt tools and EXR/TIFF exports. Those are later milestones on the
-[roadmap](docs/ROADMAP.md).
+Not in 0.4.0 yet: road and river carving, mesh objects, prompt tools and
+EXR/TIFF exports. Those are later milestones on the
+[roadmap](docs/ROADMAP.md); v0.5.0 "Mesh, road and river carving" is next.
+Normal maps are imported and blended, but 0.4.0 has no normal-map generator.
 
 ## Editor quick start
 
@@ -60,8 +68,8 @@ Build the workspace from source with Rust 1.88.0 (pinned in
 
 ```bash
 cargo build --release --locked
-./target/release/terrane --version       # terrane 0.3.0
-./target/release/terrane-app --version   # terrane-app 0.3.0
+./target/release/terrane --version       # terrane 0.4.0
+./target/release/terrane-app --version   # terrane-app 0.4.0
 ./target/release/terrane-app             # open the editor on the demo graph
 ```
 
@@ -73,49 +81,56 @@ splat map (`grass`, `rock`, `sand`, `snow`).
 - **Viewport**: Orbit tool (1) drags to orbit; with any brush tool, left-drag
   paints and right-drag orbits. Shift+right-drag pans, the wheel zooms. Tools:
   Orbit, Raise, Lower, Smooth, Flatten, Mask, Splat (keys 1 to 7); radius and
-  strength sliders on the left. V cycles Terrain, Mask and Splat views.
+  strength sliders on the left. V cycles Terrain, Mask, Splat and Texture
+  views.
 - **Masks and splats**: the `MASKS / SPLATS` panel cycles view, active mask and
   active material; assigns the active material from the active mask; creates
   noise or height masks; inverts or blurs a mask; and adds mask generator or
   mask operation nodes. Mask and splat painting use the same soft dab falloff as
   terrain brushes and are undoable.
+- **Colour and textures**: the `COLOUR / TEXTURE` panel adds colour layers
+  (cycling palette), cycles layer, blend and texture, adjusts opacity and
+  roughness base, toggles and removes layers, and adds a texture layer from the
+  stored albedo textures; edits are undoable. Load textures with
+  `terrane texture import` first (the editor has no PNG file picker).
 - **Node graph**: click a node to select and edit it in the left panel (use
   `-` / `+` on parameter rows). Drag nodes to move them. Drag from an output
   port dot to an input port dot to connect; right-click a link to disconnect;
   Delete removes the selected node (the only Output node cannot be removed).
   Add nodes from the palette; press G or click Eval to evaluate.
-- **Files**: New (Ctrl+N), Open (Ctrl+O, `.terrane` v1, v2 or v3), Save
+- **Files**: New (Ctrl+N), Open (Ctrl+O, `.terrane` v1, v2, v3 or v4), Save
   (Ctrl+S), Clear (fills the active heightfield with 0.5, undoable), Undo
   (Ctrl+Z), Redo (Ctrl+Shift+Z or Ctrl+Y), Shade (M switches clay/colour), R
   resets the camera. Open and Save use a simple path prompt.
 - **Headless modes**: `terrane-app --snapshot out.png --width 1440 --height 900
   --backend vulkan` renders the whole UI offscreen (works on llvmpipe with no
-  display); add `--view terrain|mask|splat`, `--mask-name NAME`, `--material
-  NAME` to choose the state. `--bench-preview` measures the preview path and
-  mask/splat painting; `--smoke --frames 3` opens the real window, renders
-  frames and tests a brush dab and undo.
+  display, or `--open project.terrane --view texture --colour-layer NAME`);
+  add `--view terrain|mask|splat|texture`, `--mask-name NAME`, `--material
+  NAME`, `--colour-layer NAME` to choose the state. `--bench-preview` measures
+  the preview path and mask/splat painting; `--smoke --frames 3` opens the real
+  window, renders frames and tests a brush dab and undo.
 
-The editor is not in the prebuilt archives in 0.3.0; the archives keep the
+The editor is not in the prebuilt archives in 0.4.0; the archives keep the
 layout `terrane`, `terrane-mcp`, `LICENSE`, `README.md`. Build `terrane-app`
 from source as above.
 
 ## Install
 
-Prebuilt archives are on the [Releases page](https://github.com/opencodepers/terrane/releases/tag/v0.3.0):
+Prebuilt archives are on the [Releases page](https://github.com/opencodepers/terrane/releases/tag/v0.4.0):
 
 | Platform | Asset |
 | --- | --- |
-| Linux x86_64 | `terrane-v0.3.0-linux-x86_64.tar.gz` |
-| macOS arm64 (Apple silicon) | `terrane-v0.3.0-macos-arm64.tar.gz` |
-| Windows x86_64 | `terrane-v0.3.0-windows-x86_64.zip` |
-| Source | `terrane-v0.3.0-source.tar.gz` |
+| Linux x86_64 | `terrane-v0.4.0-linux-x86_64.tar.gz` |
+| macOS arm64 (Apple silicon) | `terrane-v0.4.0-macos-arm64.tar.gz` |
+| Windows x86_64 | `terrane-v0.4.0-windows-x86_64.zip` |
+| Source | `terrane-v0.4.0-source.tar.gz` |
 
-Each archive has a `.sha256` file and `terrane-v0.3.0-SHA256SUMS.txt` lists all
+Each archive has a `.sha256` file and `terrane-v0.4.0-SHA256SUMS.txt` lists all
 four. Unpack, then check the binary:
 
 ```bash
-tar -xzf terrane-v0.3.0-linux-x86_64.tar.gz
-./terrane-v0.3.0-linux-x86_64/terrane --version   # terrane 0.3.0
+tar -xzf terrane-v0.4.0-linux-x86_64.tar.gz
+./terrane-v0.4.0-linux-x86_64/terrane --version   # terrane 0.4.0
 ```
 
 The archives contain `terrane` and `terrane-mcp` (plus `LICENSE` and this
@@ -146,23 +161,36 @@ terrane splat export --in alpine.terrane --out-dir splats --prefix splat --json
 terrane erode --in alpine.terrane --out alpine.terrane --droplets 150000 --mask painted --json
 terrane thermal --in alpine.terrane --out alpine.terrane --talus 35 --strata 9 --mask slope --json
 
+# Import PNG textures, build the albedo stack and bake material channels
+terrane texture import --in alpine.terrane --png ground.png --name ground --kind albedo --json
+terrane texture import --in alpine.terrane --png rough.png --name rough --kind roughness --json
+terrane albedo layer --in alpine.terrane --name base --kind colour --color 0.22,0.34,0.18 --opacity 0.9 --json
+terrane albedo layer --in alpine.terrane --name ground --kind texture --texture ground --tiling 2 --rotation 15 --opacity 0.55 --json
+terrane albedo layer --in alpine.terrane --name rock --kind slope --min-deg 22 --max-deg 55 --color 0.45,0.42,0.38 --mask slope --json
+terrane albedo layer --in alpine.terrane --name snow --kind height --low 0.68 --high 0.9 --color 0.93,0.95,0.98 --json
+terrane albedo layer --in alpine.terrane --name mottle --kind noise --frequency 9 --color-a 0.12,0.16,0.1 --color-b 0.55,0.58,0.45 --blend overlay --mask wetness --json
+terrane albedo roughness --in alpine.terrane --base 0.55 --texture rough --strength 0.6 --json
+terrane bake --in alpine.terrane --out colour.png --roughness rough.png --normal normal.png --json
+terrane render --in alpine.terrane --out albedo.png --mode colour --width 1440 --height 900 --json
+
 # Node graph, info, export and render
 terrane graph validate --file graph.json --json
 terrane graph run --file graph.json --out graph.terrane --size 512 --json
-terrane info --in graph.terrane --json          # format_version 3, masks, splat, graph summary
+terrane info --in graph.terrane --json          # format_version 4, textures, albedo, masks, splat, graph summary
 terrane brush --in graph.terrane --out brushed.terrane \
   --tool raise --x 0.5 --y 0.5 --radius 0.15 --strength 0.2 --json
 terrane maps --in alpine.terrane --out-dir maps
 terrane render --in alpine.terrane --out alpine.png --mode colour --width 1440 --height 900
 
-# MCP server over stdio (18 tools)
+# MCP server over stdio (26 tools)
 terrane mcp
 ```
 
 All commands accept `--json`. `terrane batch --file plan.json` runs a list of
-jobs in one process, including `graph`, `brush`, `mask` and `splat` jobs. See
+jobs in one process, including `graph`, `brush`, `mask`, `splat`, `texture`,
+`albedo` and `bake` jobs. See
 [docs/CLI.md](docs/CLI.md), [docs/MCP.md](docs/MCP.md) and
-[docs/SPEC.md](docs/SPEC.md) for the mask, splat and graph schemas.
+[docs/SPEC.md](docs/SPEC.md) for the texture, albedo, mask, splat and graph schemas.
 
 ## Showcase
 
@@ -170,6 +198,18 @@ All images come from the release binary through
 [`scripts/build-showcase.sh`](scripts/build-showcase.sh). The editor images are
 rendered by `terrane-app --snapshot` with the same layout and draw code as the
 window:
+
+| Textured and colour-splatted terrain | Textured close-up |
+| --- | --- |
+| ![Textured terrain](examples/renders/textured-terrain.png) | ![Textured close-up](examples/renders/textured-closeup.png) |
+
+| Baked colour map (grid resolution) | Baked roughness map |
+| --- | --- |
+| ![Baked colour map](examples/renders/bake-colour.png) | ![Baked roughness map](examples/renders/bake-roughness.png) |
+
+| Editor Texture view with colour/texture panel | Editor Terrain view with material channels |
+| --- | --- |
+| ![Editor texture view](examples/renders/editor-texture.png) | ![Editor textured terrain](examples/renders/editor-textured.png) |
 
 | Editor with mask/splat panel (splat view) | Editor in mask view |
 | --- | --- |
@@ -223,6 +263,17 @@ Renders, previews and editor snapshots ran on **llvmpipe (LLVM 20.1.2,
 shared VM adds run-to-run noise. Full tables and caveats are in
 [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
 
+Textures, albedo layers and bake (0.4.0, same VM, 1024x1024):
+
+| Task (Freebuff cloud VM: 2 vCPU Ryzen 7 3800X, 3.8 GiB RAM, llvmpipe) | Time |
+| --- | --- |
+| Texture import 1024x1024 albedo / roughness, 512x512 albedo (incl. save) | 162 / 175 / 166 ms |
+| Albedo layer colour / texture / splat-mask / slope / height / noise | 164 / 172 / 199 / 610 / 244 / 217 ms |
+| Albedo roughness with texture / normal channel setting | 222 / 197 ms |
+| Bake albedo + roughness + normal 1024x1024 PNG (six layers, three textures) | 781 ms |
+| Bake albedo only / `maps --maps albedo` | 753 / 730 ms |
+| Colour render 1280x800 with baked material channels (llvmpipe) | 1,390 ms |
+
 Masks, splats and masked erosion (0.3.0, same VM, 1024x1024):
 
 | Task (Freebuff cloud VM: 2 vCPU Ryzen 7 3800X, 3.8 GiB RAM, llvmpipe) | Time |
@@ -270,14 +321,18 @@ Hardware GPU timing (render or editor) has **not** been measured.
   been tried by hand on a desktop, on a physical GPU, or on macOS/Windows. On
   llvmpipe a reduced preview frame takes about 70 to 80 ms after warm-up, so
   interaction is usable but not smooth on software rendering.
-- **Not built yet.** Textures, colour splatting layers, road/river carving,
-  mesh objects, prompt tools and EXR/TIFF exports are later milestones in
-  `docs/ROADMAP.md`. The editor's `MASKS / SPLATS` panel is mouse-only for
-  cycling and actions; Open/Save use a path text prompt, not a native file
-  dialog; graph parameter rows have no scrolling, so long lists show the rows
-  that fit above the status line at the 960x640 minimum.
+- **Not built yet.** Road and river carving, mesh objects, prompt tools and
+  EXR/TIFF exports are later milestones in `docs/ROADMAP.md` (v0.5.0 is next).
+  There is no normal-map generator in 0.4.0: normal and roughness maps are
+  imported PNGs, and triplanar blending is a weighted blend, not a full
+  tangent-space normal reconstruction. Textures are stored uncompressed in
+  `.terrane` files, and the editor imports textures only through projects
+  prepared with the CLI or MCP (no PNG file picker). The editor panels are
+  mouse-only for cycling and actions; Open/Save use a path text prompt, not a
+  native file dialog; graph parameter rows have no scrolling, so long lists
+  show the rows that fit above the status line at the 960x640 minimum.
 - **Platforms.** The Linux archive was unpacked and run on this VM
-  (`terrane --version` prints `terrane 0.3.0`). The macOS arm64 and Windows
+  (`terrane --version` prints `terrane 0.4.0`). The macOS arm64 and Windows
   x86_64 archives are built by GitHub Actions runners and were not executed on
   this VM, so they are unverified at runtime. Binaries are not code-signed or
   notarised. The prebuilt archives contain `terrane` and `terrane-mcp`;
@@ -285,13 +340,17 @@ Hardware GPU timing (render or editor) has **not** been measured.
 - **Determinism.** Same seed, parameters, masks and graph give bit-identical
   results for any thread count on the same build and platform. The editor, CLI
   and MCP share one graph evaluator, one brush implementation and one mask/splat
-  core. Cross-platform bit-identity is not claimed because libm
-  `sin`/`cos`/`pow`/`atan` can differ in the last bit between platforms.
-- **Grid size and masks.** 16 to 8192 per side. Masks and splat planes are the
-  same grid size as the heightfield and add one float32 channel each to the
-  project file. 4096x4096 generation was measured; 8192x8192 is accepted by the
-  format and code but was not benchmarked. Mask and splat benchmarks measure
-  1024x1024; editor demo runs at 512x512.
+  core; albedo bakes, texture sampling and colour-map export are also
+  deterministic for any thread count. Cross-platform bit-identity is not
+  claimed because libm `sin`/`cos`/`pow`/`atan` can differ in the last bit
+  between platforms.
+- **Grid size, masks and textures.** 16 to 8192 per side. Masks and splat
+  planes are the same grid size as the heightfield and add one float32 channel
+  each to the project file. Textures are stored at their imported PNG size as
+  RGBA8 pixels (three 1024x1024 textures make a 1024 project roughly 55 MB).
+  Bakes run at grid resolution. 4096x4096 generation was measured; 8192x8192 is
+  accepted by the format and code but was not benchmarked. Mask, splat,
+  texture and bake benchmarks measure 1024x1024; editor demo runs at 512x512.
 - **Water plane.** Island presets (most of the border below sea level) draw an
   open sea to the horizon. Closed terrains draw water only inside the tile.
   Mask and splat views hide water.
@@ -302,12 +361,12 @@ Hardware GPU timing (render or editor) has **not** been measured.
 
 ## Documentation
 
-- [docs/SPEC.md](docs/SPEC.md) - formats (v1/v2/v3), mask and splat schema, graph schema, brush formulas, algorithms and guarantees
+- [docs/SPEC.md](docs/SPEC.md) - formats (v1/v2/v3/v4), texture, albedo, mask and splat schema, graph schema, brush formulas, algorithms and guarantees
 - [docs/ROADMAP.md](docs/ROADMAP.md) - what shipped and what ships next, up to v1.0.0
-- [docs/CHANGELOG.md](docs/CHANGELOG.md) - release notes for 0.3.0, 0.2.0 and 0.1.0
+- [docs/CHANGELOG.md](docs/CHANGELOG.md) - release notes for 0.4.0, 0.3.0, 0.2.0 and 0.1.0
 - [docs/DECISIONS.md](docs/DECISIONS.md) - design choices and why
 - [docs/CLI.md](docs/CLI.md) - every command and flag
-- [docs/MCP.md](docs/MCP.md) - MCP protocol and all 18 tools
+- [docs/MCP.md](docs/MCP.md) - MCP protocol and all 26 tools
 - [docs/PERFORMANCE.md](docs/PERFORMANCE.md) - benchmark method and full results
 - [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) - build, test and style rules
 - [docs/BRAND.md](docs/BRAND.md) - Meridian palette, editor look and brand rules

@@ -16,7 +16,7 @@ from another machine. No speed is claimed for hardware that was not measured.
 | GPU | none; Mesa lavapipe software Vulkan |
 | Renderer reported by wgpu | `llvmpipe (LLVM 20.1.2, 256 bits)`, backend Vulkan |
 | Toolchain | Rust 1.88.0, release profile (thin LTO, codegen-units 1, panic abort) |
-| Binary | `terrane 0.3.0` and `terrane-app 0.3.0` built on this VM (0.1.0 and 0.2.0 tables below were measured on the same VM in their own sessions) |
+| Binary | `terrane 0.4.0` and `terrane-app 0.4.0` built on this VM (0.1.0, 0.2.0 and 0.3.0 tables below were measured on the same VM in their own sessions) |
 
 This is a shared cloud VM. Results are single runs from one session on
 2026-12-18, not averages, and they vary with host load: an earlier full run in
@@ -253,6 +253,66 @@ Showcase snapshots (1440x900) took about 3.2 s process wall time each on this
 session (for example `splat-terrain.png` reported `elapsed_ms` 3,213.9 ms apart
 from process start-up).
 
+## Textures, albedo layers and bake (v0.4.0)
+
+VM: **Freebuff cloud VM `tl9amwnysw` - 2 vCPU AMD Ryzen 7 3800X, 3.8 GiB RAM,
+Linux x86_64, no GPU**. Command: `scripts/bench-textures.sh`, release build of
+`terrane 0.4.0` and `terrane-app 0.4.0`, single runs on 2026-12-18. Base: fBm
+1024x1024 (seed 7, frequency 3, 8 octaves, world 4096 m, height scale 1150 m)
+eroded with 150,000 droplets (seed 3), masks `slope`, `wet` and `snowline`, a
+three-material splat map and three imported PNG textures (three 1024x1024
+textures plus the merged project file is 55,576,268 bytes). Each CLI row
+includes loading the project and saving it again unless noted.
+
+### Texture import (load PNG, store RGBA8 in project, save)
+
+| Task | Time |
+| --- | --- |
+| Import albedo texture 1024x1024 | 162 ms |
+| Import roughness texture 1024x1024 | 175 ms |
+| Import albedo texture 512x512 | 166 ms |
+
+### Albedo stack and channel edits (1024x1024, each saves the project)
+
+| Task | Time |
+| --- | --- |
+| Layer `colour` | 164 ms |
+| Layer `texture` (triplanar, tiling 2, rotation 15 degrees) | 172 ms |
+| Layer `splat_mask` (grass) | 199 ms |
+| Layer `slope` (masked by `slope`) | 610 ms |
+| Layer `height` | 244 ms |
+| Layer `noise` (overlay blend, masked by `wet`) | 217 ms |
+| Roughness channel with roughness texture | 222 ms |
+| Normal channel setting | 197 ms |
+
+The masked slope layer is slower because the CLI validates the complete stack
+and serializes the 55 MB project with its three textures.
+
+### Colour-map bake (1024x1024, six-layer stack, three textures)
+
+| Task | Time | Output |
+| --- | --- | --- |
+| `bake` albedo + roughness + normal PNG | 781 ms | albedo 1,144,304 B, roughness 686,549 B, normal 5,202 B (JSON `elapsed_ms` 774.83) |
+| `bake` albedo only | 753 ms | albedo PNG |
+| `maps --maps albedo` | 730 ms | `albedo.png` |
+| Deterministic repeat | same bytes | two bakes produced identical albedo PNG bytes (`cmp`) |
+| `info` load project with 3 textures and stack | 113 ms | 55,576,268 B project file |
+
+### Material render and editor preview (llvmpipe)
+
+| Task | Time | Notes |
+| --- | --- | --- |
+| `render --mode colour` 1280x800 with baked albedo, roughness and normal | 1,390 ms wall | JSON `elapsed_ms` 947.42, `material: true`, adapter `llvmpipe (LLVM 20.1.2, 256 bits)`, backend Vulkan |
+| Editor `--bench-preview` 1440x900, 5 frames, default 512x512 project | 82.7 ms interactive frame average | frames 153.4, 62.0, 65.1, 61.5, 71.6 ms; graph evaluation 1,704.0 ms; refine 0.65 scale 147.1 ms; full scale 282.0 ms |
+| Editor mask paint average per dab / 10 dabs | 0.29 ms / 2.86 ms | CPU brush update, no GPU upload |
+| Editor splat paint average per dab / 10 dabs | 3.00 ms / 30.00 ms | CPU brush update, no GPU upload |
+
+The editor preview benchmark runs the built-in default project (no stored
+textures); the Texture view and material-channel path were exercised by the
+showcase snapshots (`editor-texture.png`, `editor-textured.png`), not timed as
+a separate editor table. The material render includes baking (947 ms) and PNG
+write inside its 1,390 ms wall time.
+
 ## What is not measured
 
 - Any hardware GPU (NVIDIA, AMD, Intel, Apple) render or editor time.
@@ -263,9 +323,14 @@ from process start-up).
   was measured at 1024 and 2048 only).
 - Mask generators, mask ops, masked erosion and splat export at 2048x2048 or
   larger; those tables measure 1024x1024 only.
+- Texture import, albedo layers, material-channel bake and textured renders at
+  2048x2048 or larger; those tables measure 1024x1024 output (1280x800 render)
+  only.
+- Triplanar versus planar sampling speed separately, and normal-map shading
+  with an imported normal texture (no normal-map generator exists in 0.4.0).
 - Interactive editor frame rate on hardware GPUs, and windowed editor timing on
   the VM (the windowed smoke test runs only in CI under Xvfb).
 - Windows and macOS windowed editor runs; the editor is source-only in the
   archives and its windowed path was verified by the Xvfb smoke test only.
-- Not built in 0.3.0 and therefore not measured: textures, colour splatting
-  layers, road/river carving, prompt tools and EXR/TIFF exports.
+- Not built in 0.4.0 and therefore not measured: road/river carving, mesh
+  objects, prompt tools and EXR/TIFF exports.

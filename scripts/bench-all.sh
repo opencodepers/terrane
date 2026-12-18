@@ -10,3 +10,5 @@ echo
 bash "$ROOT/scripts/bench-editor.sh"
 echo
 bash "$ROOT/scripts/bench-masks.sh"
+echo
+bash "$ROOT/scripts/bench-textures.sh"

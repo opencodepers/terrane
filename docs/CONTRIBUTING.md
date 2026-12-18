@@ -89,15 +89,17 @@ editor smoke test under Xvfb on `ubuntu-24.04`.
   render only; do not put UI logic in them. Graph evaluation must go through
   `terrane-core::graph` so the editor, CLI and MCP stay bit-for-bit identical.
 
-## Tests (213 tests in 0.3.0)
+## Tests (236 tests in 0.4.0)
 
 - Core tests live in `crates/terrane-core/tests/` and cover heightfields,
-  file format v1/v2/v3 corruption and project round trips, generator and
+  file format v1/v2/v3/v4 corruption and project round trips, texture import
+  and sampling, albedo layers and blend modes, material channels and
+  deterministic bake, generator and
   operation rules, erosion determinism across thread counts, thermal erosion
   and hardness, map sanity, mesh geometry, node graph validation/evaluation,
   brush tools, every mask generator and operation, mask inputs on generator,
   operation, hydraulic and thermal erosion, splat normalization and 8-bit PNG
-  export, and v2 to v3 round trips.
+  export, v2 to v3 and v3 to v4 round trips.
 - CLI tests in `crates/terrane-cli/tests/cli.rs` run the built binary end to end.
 - MCP tests in `crates/terrane-mcp/tests/protocol.rs` start the server and send
   JSON-RPC lines.
@@ -105,7 +107,8 @@ editor smoke test under Xvfb on `ubuntu-24.04`.
   backend selection and PNG output when a Vulkan adapter is present.
 - Editor tests live in `crates/terrane-app/src/editor.rs` and `main.rs`
   (headless state: graph edits, undo/redo, brush, mask and splat editing,
-  view modes, masked erosion, save/reopen, layout and font) and run with plain
+  colour and texture layers with undo, Texture view, view modes, masked
+  erosion, save/reopen, layout and font) and run with plain
   `cargo test --workspace`.
 - Add a test for every new behavior and every fixed bug. Keep tests fast; use
   small grids (64, 96, 128) except where resolution is the point.

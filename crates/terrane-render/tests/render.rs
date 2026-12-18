@@ -2,8 +2,8 @@ use tempfile::tempdir;
 use terrane_core::generator::{FbmParams, Generator};
 use terrane_core::{erode_hydraulic, generate, ErosionParams, Heightfield, Meta};
 use terrane_render::{
-    probe_adapter, render_heightfield, render_to_png, RenderBackend, RenderError, RenderMode,
-    RenderOptions,
+    probe_adapter, render_heightfield, render_to_png, MaterialMaps, RenderBackend, RenderError,
+    RenderMode, RenderOptions,
 };
 
 fn meta() -> Meta {
@@ -230,4 +230,147 @@ fn camera_and_sun_settings_change_the_image() {
     o.sun_azimuth = 30.0;
     let c = render_heightfield(&hf, &o).unwrap();
     assert_ne!(a.rgba, c.rgba);
+}
+
+fn material_maps(hf: &Heightfield, albedo: bool, roughness: bool, normal: bool) -> MaterialMaps {
+    let cells = hf.cells();
+    MaterialMaps {
+        width: hf.width,
+        height: hf.height,
+        albedo: [200u8, 70, 40].repeat(cells),
+        roughness: vec![0.1f32; cells],
+        normal: [190u8, 150, 255].repeat(cells),
+        has_albedo: albedo,
+        has_roughness: roughness,
+        has_normal: normal,
+    }
+}
+
+#[test]
+fn material_maps_validate_and_build_from_baked() {
+    let hf = terrain();
+    let maps = material_maps(&hf, true, true, true);
+    maps.validate().unwrap();
+    let baked = terrane_core::BakedColor {
+        width: hf.width,
+        height: hf.height,
+        albedo: maps.albedo.clone(),
+        roughness: maps.roughness.clone(),
+        normal: maps.normal.clone(),
+    };
+    let built = MaterialMaps::from_baked(&baked, true, true, true).unwrap();
+    assert_eq!(built, maps);
+    assert_eq!(built.flags(), 7);
+    let only_albedo = material_maps(&hf, true, false, false);
+    assert_eq!(only_albedo.flags(), 1);
+
+    let mut bad = maps.clone();
+    bad.albedo.pop();
+    assert!(bad.validate().is_err());
+    let mut bad = maps.clone();
+    bad.roughness[0] = f32::NAN;
+    assert!(bad.validate().is_err());
+    let mut bad = maps.clone();
+    bad.roughness[0] = 1.5;
+    assert!(bad.validate().is_err());
+    let mut bad = maps.clone();
+    bad.normal.pop();
+    assert!(bad.validate().is_err());
+    let mut bad = maps.clone();
+    bad.width = 0;
+    assert!(bad.validate().is_err());
+    let mut bad = maps.clone();
+    bad.has_roughness = false;
+    bad.roughness.pop();
+    assert!(bad.validate().is_err());
+    // Absent channels may be left empty.
+    let sparse = MaterialMaps {
+        width: hf.width,
+        height: hf.height,
+        albedo: Vec::new(),
+        roughness: Vec::new(),
+        normal: Vec::new(),
+        has_albedo: false,
+        has_roughness: false,
+        has_normal: false,
+    };
+    sparse.validate().unwrap();
+}
+
+#[test]
+fn render_rejects_mismatched_material_maps_before_gpu() {
+    let hf = terrain();
+    let mut opts = small_opts(RenderMode::Colour);
+    let mut maps = material_maps(&hf, true, true, true);
+    maps.width = hf.width + 1;
+    // Keep lengths consistent with the claimed dims so the grid check fires.
+    let cells = maps.width * maps.height;
+    maps.albedo = vec![128u8; cells * 3];
+    maps.normal = vec![128u8; cells * 3];
+    maps.roughness = vec![0.5; cells];
+    opts.material = Some(maps);
+    let err = render_heightfield(&hf, &opts).unwrap_err();
+    assert!(matches!(err, RenderError::Invalid(_)), "{err}");
+    assert!(err.to_string().contains("material maps are"), "{err}");
+
+    let mut opts = small_opts(RenderMode::Colour);
+    let mut maps = material_maps(&hf, true, false, false);
+    maps.albedo.pop();
+    opts.material = Some(maps);
+    let err = render_heightfield(&hf, &opts).unwrap_err();
+    assert!(matches!(err, RenderError::Invalid(_)), "{err}");
+}
+
+#[test]
+fn material_channels_render_and_change_the_image() {
+    if !gpu_available() {
+        return;
+    }
+    let hf = terrain();
+    let dir = tempdir().unwrap();
+    let plain = render_heightfield(&hf, &small_opts(RenderMode::Colour)).unwrap();
+    assert!(plain
+        .rgba
+        .chunks_exact(4)
+        .any(|p| p[..3] != plain.rgba[..3]));
+
+    // Full material: albedo, roughness and normal.
+    let mut opts = small_opts(RenderMode::Colour);
+    opts.material = Some(material_maps(&hf, true, true, true));
+    let full = render_heightfield(&hf, &opts).unwrap();
+    assert_ne!(full.rgba, plain.rgba, "material render should differ");
+    let png = dir.path().join("material.png");
+    render_to_png(&hf, &opts, &png).unwrap();
+    let bytes = std::fs::read(&png).unwrap();
+    assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+
+    // Albedo alone changes colour.
+    let mut opts = small_opts(RenderMode::Colour);
+    opts.material = Some(material_maps(&hf, true, false, false));
+    let albedo = render_heightfield(&hf, &opts).unwrap();
+    assert_ne!(albedo.rgba, plain.rgba, "albedo should change render");
+
+    // Roughness alone changes specular response.
+    let mut opts = small_opts(RenderMode::Colour);
+    opts.material = Some(material_maps(&hf, false, true, false));
+    let rough = render_heightfield(&hf, &opts).unwrap();
+    assert_ne!(rough.rgba, plain.rgba, "roughness should change render");
+
+    // Normal alone changes lighting.
+    let mut opts = small_opts(RenderMode::Colour);
+    opts.material = Some(material_maps(&hf, false, false, true));
+    let normal = render_heightfield(&hf, &opts).unwrap();
+    assert_ne!(normal.rgba, plain.rgba, "normal map should change render");
+
+    // Shaded mode accepts material maps too.
+    let mut opts = small_opts(RenderMode::Shaded);
+    opts.material = Some(material_maps(&hf, true, true, true));
+    let shaded = render_heightfield(&hf, &opts).unwrap();
+    assert_eq!(shaded.rgba.len(), plain.rgba.len());
+
+    // Neutral material flags with no channels leaves the image unchanged.
+    let mut opts = small_opts(RenderMode::Colour);
+    opts.material = Some(material_maps(&hf, false, false, false));
+    let neutral = render_heightfield(&hf, &opts).unwrap();
+    assert_eq!(neutral.rgba, plain.rgba);
 }

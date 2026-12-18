@@ -521,7 +521,7 @@ fn v2_files_open_without_masks_and_rewrite_as_v3_with_masks_and_splat() {
     let plain_out = dir.path().join("plain-v3.terrane");
     format::save_project(&plain_out, &project).unwrap();
     let (version, header) = format::read_header(&plain_out).unwrap();
-    assert_eq!(version, 3);
+    assert_eq!(version, 4);
     assert!(header.get("masks").is_none());
     assert!(header.get("splat").is_none());
     assert_eq!(format::load_project(&plain_out).unwrap(), project);
@@ -540,7 +540,7 @@ fn v2_files_open_without_masks_and_rewrite_as_v3_with_masks_and_splat() {
     let out = dir.path().join("new-v3.terrane");
     format::save_project(&out, &project).unwrap();
     let (version, header) = format::read_header(&out).unwrap();
-    assert_eq!(version, 3);
+    assert_eq!(version, 4);
     assert_eq!(header["masks"], serde_json::json!(["ridge", "valley"]));
     assert_eq!(
         header["splat"]["materials"],

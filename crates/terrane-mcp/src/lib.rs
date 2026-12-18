@@ -8,6 +8,10 @@
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
+use terrane_core::color::{
+    bake_color, AlbedoConfig, AlbedoKind, AlbedoLayer, BlendMode, LayerMask, NormalConfig,
+    RoughnessConfig, Texture, TextureKind, TextureRef,
+};
 use terrane_core::generator::{
     BillowParams, DomainWarpParams, FbmParams, Generator, GradientParams, IslandMask, IslandParams,
     Op, RidgedParams, TerracesParams,
@@ -457,6 +461,13 @@ fn tool_info(args: &Value) -> Result<ToolOutput, String> {
             "planes": s.weights.len(),
         })
     });
+    let textures: Vec<Value> = project.textures.iter().map(texture_summary).collect();
+    let albedo = json!({
+        "layers": project.albedo.layers,
+        "layer_count": project.albedo.layers.len(),
+        "roughness": project.albedo.roughness,
+        "normal": project.albedo.normal,
+    });
     let value = json!({
         "input": input,
         "format_version": format_version,
@@ -475,6 +486,8 @@ fn tool_info(args: &Value) -> Result<ToolOutput, String> {
         },
         "masks": masks,
         "splat": splat,
+        "textures": textures,
+        "albedo": albedo,
         "graph": graph,
     });
     Ok(ToolOutput { value, image: None })
@@ -759,6 +772,14 @@ fn tool_graph_run(args: &Value) -> Result<ToolOutput, String> {
         .map(|p| p.masks.clone())
         .unwrap_or_default();
     let splat = project.as_ref().and_then(|p| p.splat.clone());
+    let textures = project
+        .as_ref()
+        .map(|p| p.textures.clone())
+        .unwrap_or_default();
+    let albedo = project
+        .as_ref()
+        .map(|p| p.albedo.clone())
+        .unwrap_or_default();
     let result = graph
         .run_with_masks(w, h, meta, &masks)
         .map_err(|e| e.to_string())?;
@@ -767,6 +788,8 @@ fn tool_graph_run(args: &Value) -> Result<ToolOutput, String> {
         graph: Some(graph.clone()),
         masks,
         splat,
+        textures,
+        albedo,
     };
     let value = save_full_project_report(
         &out_project,
@@ -1204,6 +1227,411 @@ fn tool_splat_export(args: &Value) -> Result<ToolOutput, String> {
     Ok(ToolOutput { value, image: None })
 }
 
+fn texture_summary(tex: &Texture) -> Value {
+    json!({
+        "name": tex.name,
+        "kind": tex.kind.as_str(),
+        "width": tex.width,
+        "height": tex.height,
+    })
+}
+
+fn project_arg(args: &Value) -> Result<String, String> {
+    opt_str(args, "project")?
+        .or(opt_str(args, "in")?)
+        .or(opt_str(args, "input")?)
+        .ok_or_else(|| "missing required argument 'project'".to_string())
+}
+
+fn edit_out_arg(args: &Value, project: &str) -> Result<String, String> {
+    Ok(opt_str(args, "out")?
+        .or(opt_str(args, "output")?)
+        .unwrap_or_else(|| project.to_string()))
+}
+
+fn load_new_project(args: &Value) -> Result<(format::Project, String), String> {
+    let project_path = project_arg(args)?;
+    let out = edit_out_arg(args, &project_path)?;
+    let project = format::load_project(Path::new(&project_path)).map_err(|e| e.to_string())?;
+    Ok((project, out))
+}
+
+fn project_save_and_report(
+    project: &format::Project,
+    out: &str,
+    extra: Value,
+) -> Result<Value, String> {
+    format::save_project(Path::new(out), project).map_err(|e| e.to_string())?;
+    let mut obj = serde_json::Map::new();
+    obj.insert("project".into(), json!(out));
+    obj.insert("width".into(), json!(project.heightfield.width));
+    obj.insert("height".into(), json!(project.heightfield.height));
+    if let Value::Object(extra_map) = extra {
+        for (k, v) in extra_map {
+            obj.insert(k, v);
+        }
+    }
+    Ok(Value::Object(obj))
+}
+
+fn parse_texture_kind(s: &str) -> Result<TextureKind, String> {
+    match s.to_ascii_lowercase().as_str() {
+        "albedo" | "colour" | "color" => Ok(TextureKind::Albedo),
+        "roughness" => Ok(TextureKind::Roughness),
+        "normal" => Ok(TextureKind::Normal),
+        other => Err(format!(
+            "unknown texture kind '{other}' (choose albedo, roughness, normal)"
+        )),
+    }
+}
+
+fn parse_blend_mode(s: &str) -> Result<BlendMode, String> {
+    match s.to_ascii_lowercase().as_str() {
+        "normal" => Ok(BlendMode::Normal),
+        "multiply" => Ok(BlendMode::Multiply),
+        "add" => Ok(BlendMode::Add),
+        "screen" => Ok(BlendMode::Screen),
+        "overlay" => Ok(BlendMode::Overlay),
+        other => Err(format!(
+            "unknown blend mode '{other}' (choose normal, multiply, add, screen, overlay)"
+        )),
+    }
+}
+
+fn opt_rgb(args: &Value, key: &str, default: [f32; 3]) -> Result<[f32; 3], String> {
+    match arg(args, key) {
+        None => Ok(default),
+        Some(Value::Array(items)) => {
+            if items.len() != 3 {
+                return Err(format!(
+                    "argument '{key}' must be an array of three numbers [r, g, b]"
+                ));
+            }
+            let mut out = [0.0f32; 3];
+            for (i, item) in items.iter().enumerate() {
+                let v = item
+                    .as_f64()
+                    .ok_or_else(|| format!("argument '{key}' must contain numbers"))?;
+                out[i] = v as f32;
+            }
+            Ok(out)
+        }
+        Some(_) => Err(format!(
+            "argument '{key}' must be an array of three numbers [r, g, b]"
+        )),
+    }
+}
+
+fn opt_texture_ref(
+    args: &Value,
+    key: &str,
+    kind: TextureKind,
+    textures: &[Texture],
+) -> Result<Option<TextureRef>, String> {
+    let Some(name) = opt_str(args, key)? else {
+        return Ok(None);
+    };
+    let tref = TextureRef {
+        texture: name,
+        tiling: opt_f32(args, "tiling")?.unwrap_or(1.0),
+        scale: opt_f32(args, "scale")?.unwrap_or(1.0),
+        rotation_deg: opt_f32(args, "rotation_deg")?
+            .or(opt_f32(args, "rotation")?)
+            .unwrap_or(0.0),
+        triplanar: opt_bool(args, "triplanar")?.unwrap_or(true),
+    };
+    tref.validate(textures, kind).map_err(|e| e.to_string())?;
+    Ok(Some(tref))
+}
+
+fn tool_texture_import(args: &Value) -> Result<ToolOutput, String> {
+    let (mut project, out) = load_new_project(args)?;
+    let png = req_str(args, "png")?;
+    let name = req_str(args, "name")?;
+    let kind = parse_texture_kind(&req_str(args, "kind")?)?;
+    let replace = opt_bool(args, "replace")?.unwrap_or(false);
+    let tex = Texture::from_png(Path::new(&png), &name, kind).map_err(|e| e.to_string())?;
+    let existing = project.textures.iter().position(|t| t.name == name);
+    if existing.is_some() && !replace {
+        return Err(format!(
+            "texture '{name}' already exists (set replace=true to overwrite it)"
+        ));
+    }
+    let summary = texture_summary(&tex);
+    match existing {
+        Some(i) => project.textures[i] = tex,
+        None => project.textures.push(tex),
+    }
+    project
+        .albedo
+        .validate(&project.textures, &project.masks, project.splat.as_ref())
+        .map_err(|e| e.to_string())?;
+    let textures: Vec<Value> = project.textures.iter().map(texture_summary).collect();
+    let value = project_save_and_report(
+        &project,
+        &out,
+        json!({ "texture": summary, "textures": textures }),
+    )?;
+    Ok(ToolOutput { value, image: None })
+}
+
+fn tool_texture_list(args: &Value) -> Result<ToolOutput, String> {
+    let project_path = project_arg(args)?;
+    let project = format::load_project(Path::new(&project_path)).map_err(|e| e.to_string())?;
+    let textures: Vec<Value> = project.textures.iter().map(texture_summary).collect();
+    let value = json!({ "project": project_path, "textures": textures });
+    Ok(ToolOutput { value, image: None })
+}
+
+fn albedo_layer_from_args(args: &Value, project: &format::Project) -> Result<AlbedoLayer, String> {
+    let name = req_str(args, "name")?;
+    let kind_name = req_str(args, "kind")?;
+    let kind = match kind_name.to_ascii_lowercase().replace('-', "_").as_str() {
+        "colour" | "color" => AlbedoKind::Colour {
+            color: opt_rgb(args, "color", [0.8, 0.8, 0.8])?,
+        },
+        "slope" => AlbedoKind::Slope {
+            min_deg: opt_f32(args, "min_deg")?.unwrap_or(0.0),
+            max_deg: opt_f32(args, "max_deg")?.unwrap_or(60.0),
+            color: opt_rgb(args, "color", [0.5, 0.5, 0.5])?,
+        },
+        "height" => AlbedoKind::Height {
+            low: opt_f32(args, "low")?.unwrap_or(0.0),
+            high: opt_f32(args, "high")?.unwrap_or(1.0),
+            color: opt_rgb(args, "color", [0.5, 0.5, 0.5])?,
+        },
+        "noise" => AlbedoKind::Noise {
+            seed: opt_u64(args, "seed")?.unwrap_or(1),
+            frequency: opt_f32(args, "frequency")?.unwrap_or(4.0),
+            octaves: opt_u32(args, "octaves")?.unwrap_or(5),
+            lacunarity: opt_f32(args, "lacunarity")?.unwrap_or(2.0),
+            gain: opt_f32(args, "gain")?.unwrap_or(0.5),
+            color_a: opt_rgb(args, "color_a", [0.2, 0.2, 0.2])?,
+            color_b: opt_rgb(args, "color_b", [0.8, 0.8, 0.8])?,
+        },
+        "splat_mask" | "splatm" => AlbedoKind::SplatMask {
+            material: req_str(args, "material")?,
+            color: opt_rgb(args, "color", [0.7, 0.7, 0.7])?,
+        },
+        "texture" => AlbedoKind::Texture {
+            texture: req_str(args, "texture")?,
+            tiling: opt_f32(args, "tiling")?.unwrap_or(1.0),
+            scale: opt_f32(args, "scale")?.unwrap_or(1.0),
+            rotation_deg: opt_f32(args, "rotation_deg")?
+                .or(opt_f32(args, "rotation")?)
+                .unwrap_or(0.0),
+            triplanar: opt_bool(args, "triplanar")?.unwrap_or(true),
+        },
+        other => {
+            return Err(format!(
+                "unknown albedo layer kind '{other}' (choose colour, slope, height, noise, splat_mask, texture)"
+            ))
+        }
+    };
+    let mut mask = None;
+    if let Some(m) = opt_str(args, "mask")? {
+        if m.is_empty() {
+            return Err("argument 'mask' must not be empty".to_string());
+        }
+        mask = Some(LayerMask::Mask { name: m });
+    }
+    if let Some(s) = opt_str(args, "splat_mask")? {
+        if mask.is_some() {
+            return Err("use only one of 'mask' and 'splat_mask'".to_string());
+        }
+        if s.is_empty() {
+            return Err("argument 'splat_mask' must not be empty".to_string());
+        }
+        mask = Some(LayerMask::Splat { material: s });
+    }
+    let blend = match opt_str(args, "blend")? {
+        Some(b) => parse_blend_mode(&b)?,
+        None => BlendMode::Normal,
+    };
+    let layer = AlbedoLayer {
+        name,
+        kind,
+        opacity: opt_f32(args, "opacity")?.unwrap_or(1.0),
+        blend,
+        mask,
+        enabled: opt_bool(args, "enabled")?.unwrap_or(true),
+    };
+    layer
+        .validate(&project.textures, &project.masks, project.splat.as_ref())
+        .map_err(|e| e.to_string())?;
+    Ok(layer)
+}
+
+fn tool_albedo_layer(args: &Value) -> Result<ToolOutput, String> {
+    let (mut project, out) = load_new_project(args)?;
+    let name = req_str(args, "name")?;
+    if opt_bool(args, "remove")?.unwrap_or(false) {
+        let before = project.albedo.layers.len();
+        project.albedo.layers.retain(|l| l.name != name);
+        if project.albedo.layers.len() == before {
+            return Err(format!("albedo layer '{name}' does not exist"));
+        }
+        let layers = json!(project.albedo.layers);
+        let value = project_save_and_report(
+            &project,
+            &out,
+            json!({ "removed": name, "layer": Value::Null, "layers": layers }),
+        )?;
+        return Ok(ToolOutput { value, image: None });
+    }
+    let layer = albedo_layer_from_args(args, &project)?;
+    if let Some(existing) = project.albedo.layers.iter_mut().find(|l| l.name == name) {
+        *existing = layer.clone();
+    } else {
+        project.albedo.layers.push(layer.clone());
+    }
+    project
+        .albedo
+        .validate(&project.textures, &project.masks, project.splat.as_ref())
+        .map_err(|e| e.to_string())?;
+    let layers = json!(project.albedo.layers);
+    let value =
+        project_save_and_report(&project, &out, json!({ "layer": layer, "layers": layers }))?;
+    Ok(ToolOutput { value, image: None })
+}
+
+fn tool_albedo_list(args: &Value) -> Result<ToolOutput, String> {
+    let project_path = project_arg(args)?;
+    let project = format::load_project(Path::new(&project_path)).map_err(|e| e.to_string())?;
+    let value = json!({
+        "project": project_path,
+        "layers": project.albedo.layers,
+        "layer_count": project.albedo.layers.len(),
+        "roughness": project.albedo.roughness,
+        "normal": project.albedo.normal,
+        "textures": project.textures.iter().map(texture_summary).collect::<Vec<_>>(),
+    });
+    Ok(ToolOutput { value, image: None })
+}
+
+fn tool_albedo_roughness(args: &Value) -> Result<ToolOutput, String> {
+    let (mut project, out) = load_new_project(args)?;
+    let clear = opt_bool(args, "clear_texture")?.unwrap_or(false);
+    let mut cfg = project.albedo.roughness.clone();
+    if let Some(base) = opt_f32(args, "base")? {
+        cfg.base = base;
+    }
+    if let Some(strength) = opt_f32(args, "strength")? {
+        cfg.strength = strength;
+    }
+    if clear {
+        cfg.texture = None;
+    } else if let Some(t) =
+        opt_texture_ref(args, "texture", TextureKind::Roughness, &project.textures)?
+    {
+        cfg.texture = Some(t);
+    }
+    project.albedo.roughness = cfg;
+    project
+        .albedo
+        .validate(&project.textures, &project.masks, project.splat.as_ref())
+        .map_err(|e| e.to_string())?;
+    let value = project_save_and_report(
+        &project,
+        &out,
+        json!({ "roughness": project.albedo.roughness }),
+    )?;
+    Ok(ToolOutput { value, image: None })
+}
+
+fn tool_albedo_normal(args: &Value) -> Result<ToolOutput, String> {
+    let (mut project, out) = load_new_project(args)?;
+    let clear = opt_bool(args, "clear_texture")?.unwrap_or(false);
+    let mut cfg = project.albedo.normal.clone();
+    if let Some(strength) = opt_f32(args, "strength")? {
+        cfg.strength = strength;
+    }
+    if clear {
+        cfg.texture = None;
+    } else if let Some(t) =
+        opt_texture_ref(args, "texture", TextureKind::Normal, &project.textures)?
+    {
+        cfg.texture = Some(t);
+    }
+    project.albedo.normal = cfg;
+    project
+        .albedo
+        .validate(&project.textures, &project.masks, project.splat.as_ref())
+        .map_err(|e| e.to_string())?;
+    let value =
+        project_save_and_report(&project, &out, json!({ "normal": project.albedo.normal }))?;
+    Ok(ToolOutput { value, image: None })
+}
+
+fn tool_albedo_clear(args: &Value) -> Result<ToolOutput, String> {
+    let (mut project, out) = load_new_project(args)?;
+    let all = opt_bool(args, "all")?.unwrap_or(false);
+    let cleared = project.albedo.layers.len();
+    project.albedo.layers.clear();
+    if all {
+        project.albedo.roughness = RoughnessConfig::default();
+        project.albedo.normal = NormalConfig::default();
+    }
+    let value = project_save_and_report(
+        &project,
+        &out,
+        json!({
+            "cleared_layers": cleared,
+            "all": all,
+            "layers": project.albedo.layers,
+            "roughness": project.albedo.roughness,
+            "normal": project.albedo.normal,
+        }),
+    )?;
+    Ok(ToolOutput { value, image: None })
+}
+
+fn tool_bake(args: &Value) -> Result<ToolOutput, String> {
+    let project_path = project_arg(args)?;
+    let out = req_str(args, "out")?;
+    let project = format::load_project(Path::new(&project_path)).map_err(|e| e.to_string())?;
+    let cfg: AlbedoConfig = project.albedo.clone();
+    let baked = bake_color(
+        &project.heightfield,
+        &project.masks,
+        project.splat.as_ref(),
+        &project.textures,
+        &cfg,
+    )
+    .map_err(|e| e.to_string())?;
+    baked
+        .save_albedo_png(Path::new(&out))
+        .map_err(|e| e.to_string())?;
+    let roughness = match opt_str(args, "roughness")? {
+        Some(path) => {
+            baked
+                .save_roughness_png(Path::new(&path))
+                .map_err(|e| e.to_string())?;
+            Some(path)
+        }
+        None => None,
+    };
+    let normal = match opt_str(args, "normal")? {
+        Some(path) => {
+            baked
+                .save_normal_png(Path::new(&path))
+                .map_err(|e| e.to_string())?;
+            Some(path)
+        }
+        None => None,
+    };
+    let value = json!({
+        "project": project_path,
+        "width": baked.width,
+        "height": baked.height,
+        "albedo": out,
+        "roughness": roughness,
+        "normal": normal,
+        "layers": project.albedo.layers.len(),
+    });
+    Ok(ToolOutput { value, image: None })
+}
+
 fn tool_list_presets() -> Result<ToolOutput, String> {
     let list: Vec<Value> = presets::list()
         .into_iter()
@@ -1287,7 +1715,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "terrane_info",
-            "description": "Read a .terrane file and report size, range, metadata and available maps.",
+            "description": "Read a .terrane file and report format version, size, range, metadata, masks, splat map, textures and albedo layers.",
             "inputSchema": obj_schema(json!({"input": string}), &["input"]),
         }),
         json!({
@@ -1392,7 +1820,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "terrane_mask_paint",
-            "description": "Paint a soft round dab into a stored mask layer (creates the mask if missing) and save the .terrane v3 project.",
+            "description": "Paint a soft round dab into a stored mask layer (creates the mask if missing) and save the .terrane v4 project.",
             "inputSchema": obj_schema(json!({
                 "in": string, "out": string,
                 "name": {"type": "string", "description": "Mask layer name"},
@@ -1402,7 +1830,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "terrane_splat_assign",
-            "description": "Assign a material weight plane in the project splat map from a stored mask (or a constant), normalize weights and save the .terrane v3 project.",
+            "description": "Assign a material weight plane in the project splat map from a stored mask (or a constant), normalize weights and save the .terrane v4 project.",
             "inputSchema": obj_schema(json!({
                 "in": string, "out": string,
                 "material": {"type": "string"},
@@ -1412,7 +1840,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "terrane_splat_paint",
-            "description": "Paint a soft splat dab for a material into the project splat map, normalize weights and save the .terrane v3 project.",
+            "description": "Paint a soft splat dab for a material into the project splat map, normalize weights and save the .terrane v4 project.",
             "inputSchema": obj_schema(json!({
                 "in": string, "out": string,
                 "material": {"type": "string"},
@@ -1427,6 +1855,78 @@ pub fn tool_definitions() -> Vec<Value> {
                 "out_dir": {"type": "string"},
                 "prefix": {"type": "string", "description": "File prefix (default: splat)"},
             }), &["in", "out_dir"]),
+        }),
+        json!({
+            "name": "terrane_texture_import",
+            "description": "Import a PNG texture (albedo, roughness or normal) into a .terrane v4 project.",
+            "inputSchema": obj_schema(json!({
+                "project": string, "png": string,
+                "name": {"type": "string", "description": "Unique texture name (no ':')"},
+                "kind": {"type": "string", "enum": ["albedo", "roughness", "normal"]},
+                "out": string, "replace": boolean,
+            }), &["project", "png", "name", "kind"]),
+        }),
+        json!({
+            "name": "terrane_texture_list",
+            "description": "List the PNG textures stored in a .terrane project.",
+            "inputSchema": obj_schema(json!({ "project": string }), &["project"]),
+        }),
+        json!({
+            "name": "terrane_albedo_layer",
+            "description": "Add, replace or remove a layer in the albedo stack (colour, slope, height, noise, splat_mask or texture) with opacity, blend mode and optional mask or splat mask. Saves the .terrane v4 project.",
+            "inputSchema": obj_schema(json!({
+                "project": string, "out": string, "name": string,
+                "kind": {"type": "string", "enum": ["colour", "slope", "height", "noise", "splat_mask", "texture"]},
+                "remove": boolean,
+                "color": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+                "color_a": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+                "color_b": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+                "min_deg": num, "max_deg": num, "low": num, "high": num,
+                "material": string,
+                "texture": string, "tiling": num, "scale": num, "rotation_deg": num, "triplanar": boolean,
+                "frequency": num, "octaves": int, "lacunarity": num, "gain": num, "seed": int,
+                "opacity": num,
+                "blend": {"type": "string", "enum": ["normal", "multiply", "add", "screen", "overlay"]},
+                "mask": string, "splat_mask": string, "enabled": boolean,
+            }), &["project", "name"]),
+        }),
+        json!({
+            "name": "terrane_albedo_list",
+            "description": "List the albedo layer stack, roughness/normal settings and stored textures of a .terrane project.",
+            "inputSchema": obj_schema(json!({ "project": string }), &["project"]),
+        }),
+        json!({
+            "name": "terrane_albedo_roughness",
+            "description": "Set the roughness channel (base value, optional roughness texture, strength) of a .terrane v4 project.",
+            "inputSchema": obj_schema(json!({
+                "project": string, "out": string,
+                "base": num, "texture": string, "tiling": num, "scale": num, "rotation_deg": num, "triplanar": boolean,
+                "strength": num, "clear_texture": boolean,
+            }), &["project"]),
+        }),
+        json!({
+            "name": "terrane_albedo_normal",
+            "description": "Set the normal map channel (optional normal texture, strength) of a .terrane v4 project.",
+            "inputSchema": obj_schema(json!({
+                "project": string, "out": string,
+                "texture": string, "tiling": num, "scale": num, "rotation_deg": num, "triplanar": boolean,
+                "strength": num, "clear_texture": boolean,
+            }), &["project"]),
+        }),
+        json!({
+            "name": "terrane_albedo_clear",
+            "description": "Clear the albedo layer stack; with all=true also reset roughness and normal settings. Saves the .terrane v4 project.",
+            "inputSchema": obj_schema(json!({ "project": string, "out": string, "all": boolean }), &["project"]),
+        }),
+        json!({
+            "name": "terrane_bake",
+            "description": "Deterministically bake the albedo layer stack and material channels at grid resolution. Writes the colour map PNG to 'out' and optional roughness/normal PNGs.",
+            "inputSchema": obj_schema(json!({
+                "project": string,
+                "out": {"type": "string", "description": "Albedo PNG output path"},
+                "roughness": {"type": "string", "description": "Optional roughness PNG output path"},
+                "normal": {"type": "string", "description": "Optional normal map output path"},
+            }), &["project", "out"]),
         }),
     ]
 }
@@ -1461,6 +1961,14 @@ pub fn call_tool(name: &str, args: &Value) -> Result<ToolOutput, RpcError> {
         "terrane_splat_assign" => tool_splat_assign(&args).map_err(map_err),
         "terrane_splat_paint" => tool_splat_paint(&args).map_err(map_err),
         "terrane_splat_export" => tool_splat_export(&args).map_err(map_err),
+        "terrane_texture_import" => tool_texture_import(&args).map_err(map_err),
+        "terrane_texture_list" => tool_texture_list(&args).map_err(map_err),
+        "terrane_albedo_layer" => tool_albedo_layer(&args).map_err(map_err),
+        "terrane_albedo_list" => tool_albedo_list(&args).map_err(map_err),
+        "terrane_albedo_roughness" => tool_albedo_roughness(&args).map_err(map_err),
+        "terrane_albedo_normal" => tool_albedo_normal(&args).map_err(map_err),
+        "terrane_albedo_clear" => tool_albedo_clear(&args).map_err(map_err),
+        "terrane_bake" => tool_bake(&args).map_err(map_err),
         other => Err(RpcError::new(-32602, format!("unknown tool '{other}'"))),
     }
 }
@@ -1527,7 +2035,7 @@ pub fn handle_request(req: &Value) -> Option<Value> {
                 "protocolVersion": PROTOCOL_VERSION,
                 "capabilities": { "tools": { "listChanged": false } },
                 "serverInfo": { "name": "terrane", "version": VERSION },
-                "instructions": "Terrane terrain studio. Use terrane_generate, terrane_erode, terrane_thermal, terrane_info, terrane_set_meta, terrane_maps, terrane_export, terrane_render, terrane_graph_validate, terrane_graph_run, terrane_brush, terrane_mask_generate, terrane_mask_op, terrane_mask_paint, terrane_splat_assign, terrane_splat_paint and terrane_splat_export. All paths are on the local machine. Renders are offscreen and work on llvmpipe."
+                "instructions": "Terrane terrain studio. Use terrane_generate, terrane_erode, terrane_thermal, terrane_info, terrane_set_meta, terrane_maps, terrane_export, terrane_render, terrane_graph_validate, terrane_graph_run, terrane_brush, terrane_mask_generate, terrane_mask_op, terrane_mask_paint, terrane_splat_assign, terrane_splat_paint, terrane_splat_export, terrane_texture_import, terrane_texture_list, terrane_albedo_layer, terrane_albedo_list, terrane_albedo_roughness, terrane_albedo_normal, terrane_albedo_clear and terrane_bake. All paths are on the local machine. Renders are offscreen and work on llvmpipe."
             }),
         )),
         "ping" => Some(rpc_result(id, json!({}))),

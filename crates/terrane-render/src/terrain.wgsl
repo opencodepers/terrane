@@ -12,12 +12,15 @@ struct Uniforms {
   bg_top: vec4<f32>,
   bg_bottom: vec4<f32>,
   grid: vec4<f32>,      // width, height, has maps, open sea
-  flags: vec4<f32>,     // x: overlay colour mode (editor mask/splat view)
+  flags: vec4<f32>,     // x: overlay colour mode, y: material channel bits (1 albedo, 2 roughness, 4 normal)
 };
 
 @group(0) @binding(0) var<uniform> U: Uniforms;
 @group(0) @binding(1) var height_tex: texture_2d<f32>;
 @group(0) @binding(2) var data_tex: texture_2d<f32>;
+@group(0) @binding(3) var albedo_tex: texture_2d<f32>;
+@group(0) @binding(4) var rough_tex: texture_2d<f32>;
+@group(0) @binding(5) var normal_tex: texture_2d<f32>;
 
 struct VsOut {
   @builtin(position) pos: vec4<f32>,
@@ -75,6 +78,54 @@ fn bilinear_data(uv: vec2<f32>) -> vec4<f32> {
   let d01 = textureLoad(data_tex, vec2<i32>(i0.x, iy1), 0);
   let d11 = textureLoad(data_tex, vec2<i32>(ix1, iy1), 0);
   return mix(mix(d00, d10, f.x), mix(d01, d11, f.x), f.y);
+}
+
+fn mat_coords(uv: vec2<f32>) -> vec2<f32> {
+  let d = dims();
+  return clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)) *
+    vec2<f32>(f32(d.x - 1), f32(d.y - 1));
+}
+
+fn sample_mat_albedo(uv: vec2<f32>) -> vec3<f32> {
+  let d = dims();
+  let p = mat_coords(uv);
+  let i0 = vec2<i32>(i32(floor(p.x)), i32(floor(p.y)));
+  let f = fract(p);
+  let ix1 = min(i0.x + 1, d.x - 1);
+  let iy1 = min(i0.y + 1, d.y - 1);
+  let a = textureLoad(albedo_tex, i0, 0);
+  let b = textureLoad(albedo_tex, vec2<i32>(ix1, i0.y), 0);
+  let c = textureLoad(albedo_tex, vec2<i32>(i0.x, iy1), 0);
+  let e = textureLoad(albedo_tex, vec2<i32>(ix1, iy1), 0);
+  return mix(mix(a, b, f.x), mix(c, e, f.x), f.y).rgb;
+}
+
+fn sample_mat_rough(uv: vec2<f32>) -> f32 {
+  let d = dims();
+  let p = mat_coords(uv);
+  let i0 = vec2<i32>(i32(floor(p.x)), i32(floor(p.y)));
+  let f = fract(p);
+  let ix1 = min(i0.x + 1, d.x - 1);
+  let iy1 = min(i0.y + 1, d.y - 1);
+  let r00 = textureLoad(rough_tex, i0, 0).x;
+  let r10 = textureLoad(rough_tex, vec2<i32>(ix1, i0.y), 0).x;
+  let r01 = textureLoad(rough_tex, vec2<i32>(i0.x, iy1), 0).x;
+  let r11 = textureLoad(rough_tex, vec2<i32>(ix1, iy1), 0).x;
+  return mix(mix(r00, r10, f.x), mix(r01, r11, f.x), f.y);
+}
+
+fn sample_mat_normal(uv: vec2<f32>) -> vec3<f32> {
+  let d = dims();
+  let p = mat_coords(uv);
+  let i0 = vec2<i32>(i32(floor(p.x)), i32(floor(p.y)));
+  let f = fract(p);
+  let ix1 = min(i0.x + 1, d.x - 1);
+  let iy1 = min(i0.y + 1, d.y - 1);
+  let n00 = textureLoad(normal_tex, i0, 0);
+  let n10 = textureLoad(normal_tex, vec2<i32>(ix1, i0.y), 0);
+  let n01 = textureLoad(normal_tex, vec2<i32>(i0.x, iy1), 0);
+  let n11 = textureLoad(normal_tex, vec2<i32>(ix1, iy1), 0);
+  return mix(mix(n00, n10, f.x), mix(n01, n11, f.x), f.y).rgb;
 }
 
 fn surface_normal(uv: vec2<f32>) -> vec3<f32> {
@@ -458,17 +509,37 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let sh = sun_shadow(p + n * eps, L);
     let ao = horizon_ao(p, n);
     let shaded = U.params2.y > 0.5;
+    let mat = i32(U.flags.y + 0.5);
+    let has_albedo = (mat & 1) != 0;
+    let has_rough = (mat & 2) != 0;
+    let has_normal = (mat & 4) != 0;
+    // Normal map perturbs the shading normal; a neutral (0.5, 0.5, 1) map
+    // leaves the geometric normal unchanged.
+    var n_shade = n;
+    if (has_normal) {
+      let t = sample_mat_normal(uv) * 2.0 - vec3<f32>(1.0);
+      n_shade = normalize(n + vec3<f32>(t.x, 0.0, -t.y) * 0.85 * clamp(t.z, 0.0, 1.0));
+    }
+    let rough = select(0.55, clamp(sample_mat_rough(uv), 0.0, 1.0), has_rough);
+    let mat_spec = select(1.0, 1.0 - 0.85 * rough, has_rough);
     if (U.flags.x > 0.5) {
       // Editor overlay view: data texture holds linear RGB mask or splat colours.
       let alb = clamp(data.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
       color = shade_surface(alb, n, p, -rd, L, ao, sh, 0.03, 24.0);
     } else if (shaded) {
       let alb = clay_material(h, n, curv);
-      color = shade_surface(alb, n, p, -rd, L, ao, sh, 0.06, 24.0);
+      let power = select(24.0, mix(96.0, 8.0, rough), has_rough);
+      color = shade_surface(alb, n_shade, p, -rd, L, ao, sh, 0.06 * mat_spec, power);
     } else {
-      let alb = land_material(h, n, p, data, curv);
+      var alb = land_material(h, n, p, data, curv);
+      if (has_albedo) {
+        // Baked albedo is stored as sRGB RGB8; linearise before lighting.
+        let tex = lin(sample_mat_albedo(uv));
+        alb = tex * (1.0 + clamp(curv, -0.45, 0.35) * 0.22);
+      }
       let snow_spec = 0.12 * smoothstep(0.35, 0.75, n.y);
-      color = shade_surface(alb, n, p, -rd, L, ao, sh, snow_spec, 42.0);
+      let power = select(42.0, mix(96.0, 8.0, rough), has_rough);
+      color = shade_surface(alb, n_shade, p, -rd, L, ao, sh, snow_spec * mat_spec, power);
     }
   } else {
     color = sky_color(rd);

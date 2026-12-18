@@ -5,6 +5,9 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 use terrane_core::brush::{apply_brush, BrushReport, BrushStroke, BrushTool};
+use terrane_core::color::{
+    bake_color, AlbedoConfig, AlbedoKind, AlbedoLayer, BakedColor, BlendMode, Texture, TextureKind,
+};
 use terrane_core::format::{self, Project};
 use terrane_core::generator::{
     BillowParams, DomainWarpParams, FbmParams, Generator, GradientParams, IslandParams, Op,
@@ -16,6 +19,7 @@ use terrane_core::mask::{
     MaskPaintReport, SplatMap,
 };
 use terrane_core::{ErosionParams, Heightfield, Meta, ThermalParams};
+use terrane_render::MaterialMaps;
 
 /// Active viewport tool.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,6 +113,8 @@ pub enum ViewMode {
     Mask,
     /// Splat material weights as a colour overlay.
     Splat,
+    /// Baked albedo colour map.
+    Texture,
 }
 
 impl ViewMode {
@@ -118,15 +124,17 @@ impl ViewMode {
             ViewMode::Terrain => "Terrain",
             ViewMode::Mask => "Mask",
             ViewMode::Splat => "Splat",
+            ViewMode::Texture => "Texture",
         }
     }
 
     /// Parse a view mode name.
     pub fn parse(name: &str) -> Option<ViewMode> {
         match name.to_ascii_lowercase().as_str() {
-            "terrain" | "colour" | "color" => Some(ViewMode::Terrain),
+            "terrain" => Some(ViewMode::Terrain),
             "mask" | "masks" => Some(ViewMode::Mask),
             "splat" | "splats" => Some(ViewMode::Splat),
+            "texture" | "textures" | "colour" | "color" | "albedo" => Some(ViewMode::Texture),
             _ => None,
         }
     }
@@ -136,7 +144,8 @@ impl ViewMode {
         match self {
             ViewMode::Terrain => ViewMode::Mask,
             ViewMode::Mask => ViewMode::Splat,
-            ViewMode::Splat => ViewMode::Terrain,
+            ViewMode::Splat => ViewMode::Texture,
+            ViewMode::Texture => ViewMode::Terrain,
         }
     }
 }
@@ -202,6 +211,8 @@ struct Snapshot {
     heightfield: Heightfield,
     masks: Vec<MaskLayer>,
     splat: Option<SplatMap>,
+    textures: Vec<Texture>,
+    albedo: AlbedoConfig,
 }
 
 /// The editor document and interaction state.
@@ -235,12 +246,18 @@ pub struct Editor {
     pub masks: Vec<MaskLayer>,
     /// Splat map stored in the project.
     pub splat: Option<SplatMap>,
+    /// Imported PNG textures stored in the project.
+    pub textures: Vec<Texture>,
+    /// Albedo layer stack and material channel settings.
+    pub albedo: AlbedoConfig,
     /// Current viewport display mode.
     pub view_mode: ViewMode,
     /// Active mask layer name used for painting and mask view.
     pub active_mask: String,
     /// Active splat material name used for painting and assignment.
     pub active_material: String,
+    /// Active albedo layer name used by the Colour panel.
+    pub active_colour_layer: String,
     undo_stack: Vec<Snapshot>,
     redo_stack: Vec<Snapshot>,
     pending: Option<Snapshot>,
@@ -278,9 +295,12 @@ impl Editor {
             heightfield_rev: 0,
             masks: Vec::new(),
             splat: None,
+            textures: Vec::new(),
+            albedo: AlbedoConfig::default(),
             view_mode: ViewMode::Terrain,
             active_mask: String::new(),
             active_material: String::new(),
+            active_colour_layer: String::new(),
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             pending: None,
@@ -353,9 +373,12 @@ impl Editor {
             heightfield_rev: 0,
             masks: project.masks,
             splat: project.splat,
+            textures: project.textures,
+            albedo: project.albedo,
             view_mode: ViewMode::Terrain,
             active_mask: String::new(),
             active_material: String::new(),
+            active_colour_layer: String::new(),
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             pending: None,
@@ -388,6 +411,19 @@ impl Editor {
                 .and_then(|s| s.materials.first().cloned())
                 .unwrap_or_default();
         }
+        if !self
+            .albedo
+            .layers
+            .iter()
+            .any(|l| l.name == self.active_colour_layer)
+        {
+            self.active_colour_layer = self
+                .albedo
+                .layers
+                .first()
+                .map(|l| l.name.clone())
+                .unwrap_or_default();
+        }
     }
 
     /// Open a `.terrane` file. Version 1 files load and get a starter graph.
@@ -408,13 +444,16 @@ impl Editor {
         Ok(())
     }
 
-    /// Save the project (heightfield, graph, masks and splat map) as `.terrane` v3.
+    /// Save the project (heightfield, graph, masks, splat, textures and albedo)
+    /// as `.terrane` v4.
     pub fn save(&mut self, path: &Path) -> Result<(), String> {
         let project = Project {
             heightfield: self.heightfield.clone(),
             graph: Some(self.graph.clone()),
             masks: self.masks.clone(),
             splat: self.splat.clone(),
+            textures: self.textures.clone(),
+            albedo: self.albedo.clone(),
         };
         format::save_project(path, &project).map_err(|e| e.to_string())?;
         self.file_path = Some(path.to_path_buf());
@@ -462,6 +501,8 @@ impl Editor {
             heightfield: self.heightfield.clone(),
             masks: self.masks.clone(),
             splat: self.splat.clone(),
+            textures: self.textures.clone(),
+            albedo: self.albedo.clone(),
         }
     }
 
@@ -470,6 +511,8 @@ impl Editor {
         self.heightfield = snap.heightfield;
         self.masks = snap.masks;
         self.splat = snap.splat;
+        self.textures = snap.textures;
+        self.albedo = snap.albedo;
         self.sync_selection();
         self.heightfield_rev += 1;
         if let Some(id) = &self.selected_node {
@@ -503,6 +546,8 @@ impl Editor {
                 || before.heightfield != self.heightfield
                 || before.masks != self.masks
                 || before.splat != self.splat
+                || before.textures != self.textures
+                || before.albedo != self.albedo
             {
                 let masks_changed = before.masks != self.masks;
                 self.undo_stack.push(before);
@@ -1010,6 +1055,263 @@ impl Editor {
         self.status = format!("Material: {}", self.active_material);
     }
 
+    /// True when the project has albedo layers, textures or non-default
+    /// material channel settings worth rendering with baked material maps.
+    pub fn has_material(&self) -> bool {
+        !self.albedo.layers.is_empty()
+            || !self.textures.is_empty()
+            || self.albedo.roughness.texture.is_some()
+            || self.albedo.normal.texture.is_some()
+            || (self.albedo.roughness.base - 0.55).abs() > 1e-6
+            || (self.albedo.normal.strength - 1.0).abs() > 1e-6
+    }
+
+    /// Bake the project's albedo, roughness and normal maps at grid resolution.
+    pub fn baked(&self) -> Result<BakedColor, String> {
+        bake_color(
+            &self.heightfield,
+            &self.masks,
+            self.splat.as_ref(),
+            &self.textures,
+            &self.albedo,
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    /// Baked material maps for the renderer, or `None` when the project has
+    /// no material configuration.
+    pub fn material_maps(&self) -> Option<MaterialMaps> {
+        if !self.has_material() {
+            return None;
+        }
+        let baked = self.baked().ok()?;
+        let has_albedo = !self.albedo.layers.is_empty() || !self.textures.is_empty();
+        let has_roughness = self.albedo.roughness.texture.is_some()
+            || (self.albedo.roughness.base - 0.55).abs() > 1e-6;
+        let has_normal = self.albedo.normal.texture.is_some();
+        MaterialMaps::from_baked(&baked, has_albedo, has_roughness, has_normal).ok()
+    }
+
+    /// Select an albedo layer by name.
+    pub fn select_colour_layer(&mut self, name: &str) -> Result<(), String> {
+        if !self.albedo.layers.iter().any(|l| l.name == name) {
+            return Err(format!("no albedo layer '{name}' in the project"));
+        }
+        self.active_colour_layer = name.to_string();
+        self.status = format!("Colour layer: {name}");
+        Ok(())
+    }
+
+    /// Select the next albedo layer, wrapping around.
+    pub fn cycle_colour_layer(&mut self) {
+        if self.albedo.layers.is_empty() {
+            self.status = "No colour layers (press Add colour)".to_string();
+            return;
+        }
+        let next = self
+            .albedo
+            .layers
+            .iter()
+            .position(|l| l.name == self.active_colour_layer)
+            .map(|i| (i + 1) % self.albedo.layers.len())
+            .unwrap_or(0);
+        self.active_colour_layer = self.albedo.layers[next].name.clone();
+        self.heightfield_rev += 1;
+        self.status = format!("Colour layer: {}", self.active_colour_layer);
+    }
+
+    fn active_colour_index(&self) -> Option<usize> {
+        self.albedo
+            .layers
+            .iter()
+            .position(|l| l.name == self.active_colour_layer)
+    }
+
+    /// Append a new flat-colour layer with the next palette colour.
+    pub fn add_colour_layer(&mut self) -> String {
+        const PALETTE: [[f32; 3]; 6] = [
+            [0.42, 0.56, 0.30],
+            [0.55, 0.49, 0.42],
+            [0.78, 0.72, 0.60],
+            [0.35, 0.44, 0.52],
+            [0.72, 0.38, 0.24],
+            [0.88, 0.88, 0.86],
+        ];
+        self.record();
+        let mut n = self.albedo.layers.len() + 1;
+        let name = loop {
+            let candidate = format!("colour-{n}");
+            if !self.albedo.layers.iter().any(|l| l.name == candidate) {
+                break candidate;
+            }
+            n += 1;
+        };
+        let colour = PALETTE[(n - 1) % PALETTE.len()];
+        self.albedo.layers.push(AlbedoLayer::new(
+            name.clone(),
+            AlbedoKind::Colour { color: colour },
+        ));
+        self.active_colour_layer = name.clone();
+        self.heightfield_rev += 1;
+        self.dirty = true;
+        self.status = format!("Added colour layer '{name}'");
+        name
+    }
+
+    /// Append a texture layer using the first stored albedo texture.
+    pub fn add_texture_layer(&mut self) -> Result<String, String> {
+        let Some(tex) = self.textures.iter().find(|t| t.kind == TextureKind::Albedo) else {
+            let msg = "No albedo texture in the project (import one with terrane texture import)"
+                .to_string();
+            self.status = msg.clone();
+            return Err(msg);
+        };
+        let texture_name = tex.name.clone();
+        self.record();
+        let mut n = 1;
+        let name = loop {
+            let candidate = format!("texture-{n}");
+            if !self.albedo.layers.iter().any(|l| l.name == candidate) {
+                break candidate;
+            }
+            n += 1;
+        };
+        self.albedo.layers.push(AlbedoLayer::new(
+            name.clone(),
+            AlbedoKind::Texture {
+                texture: texture_name.clone(),
+                tiling: 3.0,
+                scale: 1.0,
+                rotation_deg: 0.0,
+                triplanar: true,
+            },
+        ));
+        self.active_colour_layer = name.clone();
+        self.heightfield_rev += 1;
+        self.dirty = true;
+        self.status = format!("Added texture layer '{name}' ({texture_name})");
+        Ok(name)
+    }
+
+    /// Point the active texture layer at the next stored albedo texture.
+    pub fn cycle_layer_texture(&mut self) -> Result<(), String> {
+        let Some(idx) = self.active_colour_index() else {
+            return Err("no active colour layer".to_string());
+        };
+        let AlbedoKind::Texture { texture, .. } = &self.albedo.layers[idx].kind else {
+            return Err("active layer is not a texture layer".to_string());
+        };
+        let current = texture.clone();
+        let names: Vec<String> = self
+            .textures
+            .iter()
+            .filter(|t| t.kind == TextureKind::Albedo)
+            .map(|t| t.name.clone())
+            .collect();
+        if names.is_empty() {
+            return Err("no albedo textures in the project".to_string());
+        }
+        let next = names
+            .iter()
+            .position(|n| n == &current)
+            .map(|i| (i + 1) % names.len())
+            .unwrap_or(0);
+        let new_name = names[next].clone();
+        self.record();
+        if let AlbedoKind::Texture { texture, .. } = &mut self.albedo.layers[idx].kind {
+            *texture = new_name.clone();
+        }
+        self.heightfield_rev += 1;
+        self.dirty = true;
+        self.status = format!("Layer texture: {new_name}");
+        Ok(())
+    }
+
+    /// Remove the active albedo layer.
+    pub fn remove_colour_layer(&mut self) -> Result<String, String> {
+        let Some(idx) = self.active_colour_index() else {
+            return Err("no active colour layer".to_string());
+        };
+        self.record();
+        let removed = self.albedo.layers.remove(idx);
+        self.sync_selection();
+        self.heightfield_rev += 1;
+        self.dirty = true;
+        self.status = format!("Removed colour layer '{}'", removed.name);
+        Ok(removed.name)
+    }
+
+    /// Change the active layer opacity by `delta`, clamped to `0..=1`.
+    pub fn adjust_layer_opacity(&mut self, delta: f32) -> Result<(), String> {
+        let Some(idx) = self.active_colour_index() else {
+            return Err("no active colour layer".to_string());
+        };
+        let before = self.albedo.layers[idx].clone();
+        let next = AlbedoLayer {
+            opacity: (before.opacity + delta).clamp(0.0, 1.0),
+            ..before.clone()
+        };
+        if next == before {
+            return Ok(());
+        }
+        self.record();
+        self.albedo.layers[idx] = next.clone();
+        self.heightfield_rev += 1;
+        self.dirty = true;
+        self.status = format!("Layer '{}' opacity {:.2}", next.name, next.opacity);
+        Ok(())
+    }
+
+    /// Cycle the active layer blend mode.
+    pub fn cycle_layer_blend(&mut self) -> Result<(), String> {
+        let Some(idx) = self.active_colour_index() else {
+            return Err("no active colour layer".to_string());
+        };
+        let next = match self.albedo.layers[idx].blend {
+            BlendMode::Normal => BlendMode::Multiply,
+            BlendMode::Multiply => BlendMode::Add,
+            BlendMode::Add => BlendMode::Screen,
+            BlendMode::Screen => BlendMode::Overlay,
+            BlendMode::Overlay => BlendMode::Normal,
+        };
+        self.record();
+        self.albedo.layers[idx].blend = next;
+        self.heightfield_rev += 1;
+        self.dirty = true;
+        let name = self.albedo.layers[idx].name.clone();
+        self.status = format!("Layer '{name}' blend {}", next.as_str());
+        Ok(())
+    }
+
+    /// Toggle the active layer between enabled and disabled.
+    pub fn toggle_colour_layer(&mut self) -> Result<(), String> {
+        let Some(idx) = self.active_colour_index() else {
+            return Err("no active colour layer".to_string());
+        };
+        self.record();
+        self.albedo.layers[idx].enabled = !self.albedo.layers[idx].enabled;
+        self.heightfield_rev += 1;
+        self.dirty = true;
+        let name = self.albedo.layers[idx].name.clone();
+        let on = self.albedo.layers[idx].enabled;
+        self.status = format!("Layer '{name}' {}", if on { "enabled" } else { "disabled" });
+        Ok(())
+    }
+
+    /// Change the roughness base by `delta`, clamped to `0..=1`.
+    pub fn adjust_roughness(&mut self, delta: f32) {
+        let before = self.albedo.roughness.base;
+        let next = (before + delta).clamp(0.0, 1.0);
+        if (next - before).abs() < 1e-6 {
+            return;
+        }
+        self.record();
+        self.albedo.roughness.base = next;
+        self.heightfield_rev += 1;
+        self.dirty = true;
+        self.status = format!("Roughness base {next:.2}");
+    }
+
     /// RGB overlay for the current view mode, one colour per grid cell.
     pub fn overlay_rgb(&self) -> Option<Vec<[u8; 3]>> {
         match self.view_mode {
@@ -1030,6 +1332,16 @@ impl Editor {
                 let splat = self.splat.as_ref()?;
                 let rgb = splat.preview_rgb(self.heightfield.cells()).ok()?;
                 Some(rgb.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect())
+            }
+            ViewMode::Texture => {
+                let baked = self.baked().ok()?;
+                Some(
+                    baked
+                        .albedo
+                        .chunks_exact(3)
+                        .map(|c| [c[0], c[1], c[2]])
+                        .collect(),
+                )
             }
         }
     }
@@ -1469,6 +1781,10 @@ mod tests {
                 graph: Some(graph),
                 masks: Vec::new(),
                 splat: None,
+
+                textures: Vec::new(),
+
+                albedo: Default::default(),
             },
             None,
         );
@@ -1701,6 +2017,10 @@ mod tests {
                 graph: Some(simple_graph(5)),
                 masks: Vec::new(),
                 splat: None,
+
+                textures: Vec::new(),
+
+                albedo: Default::default(),
             },
             None,
         );
@@ -1800,7 +2120,7 @@ mod tests {
         let v2 = dir.path().join("upgraded.terrane");
         opened.save(&v2).unwrap();
         let (version, header) = format::read_header(&v2).unwrap();
-        assert_eq!(version, 3);
+        assert_eq!(version, 4);
         assert!(header.get("graph").is_some());
         let reloaded = format::load_project(&v2).unwrap();
         assert_eq!(reloaded.heightfield.data, hf.data);
@@ -1845,6 +2165,13 @@ mod tests {
         assert_eq!(splat_ov.len(), ed.heightfield.cells());
         assert!(splat_ov.iter().any(|c| c[0] != c[1] || c[1] != c[2]));
         ed.cycle_view_mode();
+        assert_eq!(ed.view_mode, ViewMode::Texture);
+        let tex_ov = ed.overlay_rgb().unwrap();
+        assert_eq!(tex_ov.len(), ed.heightfield.cells());
+        assert!(tex_ov.iter().any(|c| c[0] != c[1] || c[1] != c[2]));
+        assert!(!ed.has_material());
+        assert!(ed.material_maps().is_none());
+        ed.cycle_view_mode();
         assert_eq!(ed.view_mode, ViewMode::Terrain);
         let first_mask = ed.active_mask.clone();
         ed.cycle_active_mask();
@@ -1853,6 +2180,8 @@ mod tests {
         ed.cycle_active_material();
         assert_ne!(ed.active_material, first_mat);
         assert_eq!(ViewMode::parse("mask"), Some(ViewMode::Mask));
+        assert_eq!(ViewMode::parse("texture"), Some(ViewMode::Texture));
+        assert_eq!(ViewMode::parse("colour"), Some(ViewMode::Texture));
         assert_eq!(Tool::ALL.len(), 7);
     }
 
@@ -1996,6 +2325,10 @@ mod tests {
                 graph: Some(simple_graph(5)),
                 masks: vec![MaskLayer::filled("half", 40, 40, 0.5)],
                 splat: Some(splat.clone()),
+
+                textures: Vec::new(),
+
+                albedo: Default::default(),
             },
             None,
         );
@@ -2145,6 +2478,10 @@ mod tests {
                 graph: Some(graph),
                 masks: vec![MaskLayer::filled("valley", 32, 32, 0.0)],
                 splat: None,
+
+                textures: Vec::new(),
+
+                albedo: Default::default(),
             },
             None,
         );
@@ -2173,7 +2510,7 @@ mod tests {
         let path = dir.path().join("v3.terrane");
         ed.save(&path).unwrap();
         let (version, header) = format::read_header(&path).unwrap();
-        assert_eq!(version, 3);
+        assert_eq!(version, 4);
         assert!(header["masks"].is_array());
         assert!(header["splat"]["materials"].is_array());
         let opened = format::load_project(&path).unwrap();
@@ -2213,8 +2550,199 @@ mod tests {
         let out = dir.path().join("v2-upgraded.terrane");
         up.save(&out).unwrap();
         let (version, _) = format::read_header(&out).unwrap();
-        assert_eq!(version, 3);
+        assert_eq!(version, 4);
         assert_eq!(format::load(&out).unwrap().data, hf.data);
+    }
+
+    fn png_texture(name: &str, rgba: [u8; 4]) -> Texture {
+        Texture {
+            name: name.to_string(),
+            kind: TextureKind::Albedo,
+            width: 2,
+            height: 2,
+            pixels: rgba.iter().copied().cycle().take(16).collect(),
+        }
+    }
+
+    #[test]
+    fn colour_layers_bake_render_maps_and_are_undoable() {
+        let mut ed = Editor::new_default();
+        assert!(ed.albedo.layers.is_empty());
+        assert!(!ed.has_material());
+        let name = ed.add_colour_layer();
+        assert_eq!(name, "colour-1");
+        assert_eq!(ed.active_colour_layer, "colour-1");
+        assert_eq!(ed.albedo.layers.len(), 1);
+        assert!(ed.has_material());
+        let maps = ed.material_maps().unwrap();
+        assert_eq!(maps.width, 512);
+        assert_eq!(maps.height, 512);
+        assert!(maps.has_albedo);
+        assert_eq!(maps.albedo.len(), 512 * 512 * 3);
+        assert!(ed.dirty);
+
+        // Adding a second layer and cycling selection.
+        let second = ed.add_colour_layer();
+        assert_ne!(second, name);
+        assert_eq!(ed.albedo.layers.len(), 2);
+        ed.cycle_colour_layer();
+        assert_eq!(ed.active_colour_layer, "colour-1");
+        // Undo restores both layers and selection follows the stack.
+        assert!(ed.undo());
+        assert_eq!(ed.albedo.layers.len(), 1);
+        assert_eq!(ed.active_colour_layer, "colour-1");
+        assert!(ed.redo());
+        assert_eq!(ed.albedo.layers.len(), 2);
+
+        // Opacity, blend, toggle and roughness are individual undo steps.
+        ed.select_colour_layer("colour-2").unwrap();
+        ed.adjust_layer_opacity(-0.25).unwrap();
+        let l = ed
+            .albedo
+            .layers
+            .iter()
+            .find(|l| l.name == "colour-2")
+            .unwrap();
+        assert!((l.opacity - 0.75).abs() < 1e-6);
+        ed.cycle_layer_blend().unwrap();
+        assert_eq!(
+            ed.albedo
+                .layers
+                .iter()
+                .find(|l| l.name == "colour-2")
+                .unwrap()
+                .blend,
+            BlendMode::Multiply
+        );
+        ed.toggle_colour_layer().unwrap();
+        assert!(
+            !ed.albedo
+                .layers
+                .iter()
+                .find(|l| l.name == "colour-2")
+                .unwrap()
+                .enabled
+        );
+        ed.adjust_roughness(0.15);
+        assert!((ed.albedo.roughness.base - 0.70).abs() < 1e-6);
+        assert!(ed.material_maps().unwrap().has_roughness);
+        assert!(ed.undo());
+        assert!((ed.albedo.roughness.base - 0.55).abs() < 1e-6);
+        assert!(ed.undo());
+        assert!(
+            ed.albedo
+                .layers
+                .iter()
+                .find(|l| l.name == "colour-2")
+                .unwrap()
+                .enabled
+        );
+        assert!(ed.undo());
+        assert_eq!(
+            ed.albedo
+                .layers
+                .iter()
+                .find(|l| l.name == "colour-2")
+                .unwrap()
+                .blend,
+            BlendMode::Normal
+        );
+        assert!(ed.undo());
+        assert!(
+            (ed.albedo
+                .layers
+                .iter()
+                .find(|l| l.name == "colour-2")
+                .unwrap()
+                .opacity
+                - 1.0)
+                .abs()
+                < 1e-6
+        );
+
+        // Texture view shows the baked albedo.
+        ed.set_view_mode(ViewMode::Texture);
+        let ov = ed.overlay_rgb().unwrap();
+        assert_eq!(ov.len(), ed.heightfield.cells());
+        let p = ov[0];
+        assert!(p != [0, 0, 0] && p != [255, 255, 255], "{p:?}");
+
+        // Removing a layer is undoable.
+        ed.remove_colour_layer().unwrap();
+        assert_eq!(ed.albedo.layers.len(), 1);
+        assert!(ed.undo());
+        assert_eq!(ed.albedo.layers.len(), 2);
+        assert!(ed.select_colour_layer("missing").is_err());
+        assert!(ed.remove_colour_layer().is_ok() || ed.albedo.layers.len() == 1);
+    }
+
+    #[test]
+    fn texture_layers_use_stored_textures_and_are_undoable() {
+        let hf = flat(24);
+        let mut ed = Editor::from_project(
+            Project {
+                heightfield: hf,
+                graph: Some(simple_graph(5)),
+                masks: Vec::new(),
+                splat: None,
+                textures: vec![
+                    png_texture("tile-a", [200, 120, 60, 255]),
+                    png_texture("tile-b", [40, 80, 200, 255]),
+                ],
+                albedo: Default::default(),
+            },
+            None,
+        );
+        assert!(ed.has_material());
+        let name = ed.add_texture_layer().unwrap();
+        assert_eq!(name, "texture-1");
+        assert_eq!(ed.active_colour_layer, "texture-1");
+        match &ed.albedo.layers[0].kind {
+            AlbedoKind::Texture {
+                texture,
+                tiling,
+                triplanar,
+                ..
+            } => {
+                assert_eq!(texture, "tile-a");
+                assert_eq!(*tiling, 3.0);
+                assert!(*triplanar);
+            }
+            other => panic!("unexpected kind {other:?}"),
+        }
+        ed.cycle_layer_texture().unwrap();
+        match &ed.albedo.layers[0].kind {
+            AlbedoKind::Texture { texture, .. } => assert_eq!(texture, "tile-b"),
+            other => panic!("unexpected kind {other:?}"),
+        }
+        assert!(ed.undo());
+        match &ed.albedo.layers[0].kind {
+            AlbedoKind::Texture { texture, .. } => assert_eq!(texture, "tile-a"),
+            other => panic!("unexpected kind {other:?}"),
+        }
+        assert!(ed.undo());
+        assert!(ed.albedo.layers.is_empty());
+        assert!(ed.cycle_layer_texture().is_err());
+
+        // Projects without textures reject adding a texture layer cleanly.
+        let mut plain = editor_with(simple_graph(5));
+        assert!(plain.add_texture_layer().is_err());
+        assert!(plain.albedo.layers.is_empty());
+
+        // Saving and reopening keeps textures and albedo layers (v4).
+        let dir = tempfile::tempdir().unwrap();
+        ed.add_texture_layer().unwrap();
+        let path = dir.path().join("textured.terrane");
+        ed.save(&path).unwrap();
+        let (version, header) = format::read_header(&path).unwrap();
+        assert_eq!(version, 4);
+        assert_eq!(header["textures"].as_array().unwrap().len(), 2);
+        assert_eq!(header["albedo"]["layers"][0]["name"], "texture-1");
+        let mut reopened = Editor::new_default_for_test();
+        reopened.open(&path).unwrap();
+        assert_eq!(reopened.textures, ed.textures);
+        assert_eq!(reopened.albedo, ed.albedo);
+        assert_eq!(reopened.active_colour_layer, "texture-1");
     }
 
     impl Editor {
@@ -2225,6 +2753,8 @@ mod tests {
                     graph: None,
                     masks: Vec::new(),
                     splat: None,
+                    albedo: Default::default(),
+                    textures: Vec::new(),
                 },
                 None,
             )

@@ -23,12 +23,16 @@ Commands:
   brush     Apply a brush dab to a heightfield
   mask      Generate, edit and export mask layers in a project
   splat     Assign material weights and export splat maps
+  texture   Import and list PNG textures in a project
+  albedo    Edit the albedo colour layer stack and material channels
+  bake      Bake colour, roughness and normal maps at grid resolution
   batch     Run a JSON file of jobs
   mcp       Run the built-in MCP server over stdio
   presets   List built-in terrain and erosion presets
 ```
 
-There are 16 top-level commands; `graph`, `mask` and `splat` have subcommands.
+There are 19 top-level commands; `graph`, `mask`, `splat`, `texture` and
+`albedo` have subcommands.
 
 ## Common conventions
 
@@ -127,12 +131,13 @@ Print grid size, metadata, height range, statistics and stored maps.
 terrane info --in hills.terrane --json
 ```
 
-Flags: `--in` (required), `--json`. The JSON includes `format_version` (`3`
-for files written by this build; older files load as `1` or `2`), `masks`,
-`splat` material summaries and, when the project embeds a node graph, `graph`
-with `nodes`, `connections`, `output`, `evaluated_nodes` and `node_types`
-counts. Plain text output prints the format version, mask/splat and graph
-summaries.
+Flags: `--in` (required), `--json`. The JSON includes `format_version` (`4`
+for files written by this build; older v1, v2 and v3 files load and rewrite as
+v4), `masks`, `splat` material summaries, `textures` (name, kind, width,
+height), `albedo` (`layers`, `roughness`, `normal`) and, when the project
+embeds a node graph, `graph` with `nodes`, `connections`, `output`,
+`evaluated_nodes` and `node_types` counts. Plain text output prints the format
+version, mask/splat/texture/albedo and graph summaries.
 
 ## graph validate
 
@@ -151,7 +156,7 @@ section 2.1 for the schema. An invalid graph prints the report and exits 1.
 
 ## graph run
 
-Evaluate a node graph with `terrane-core` and save a `.terrane` v3 project with
+Evaluate a node graph with `terrane-core` and save a `.terrane` v4 project with
 the graph embedded in the header.
 
 ```bash
@@ -194,7 +199,7 @@ section 2.2 for the brush formulas.
 
 Generate, combine, paint and export editable mask layers. Every mask subcommand
 takes `--in project.terrane` and saves the project to `--out` (default: the input
-path), preserving graph, masks and splat data.
+path), preserving graph, masks, splat, texture and albedo data.
 
 ```bash
 terrane mask generate --in hills.terrane --name slope --kind slope --min-deg 5 --max-deg 55 --json
@@ -241,21 +246,98 @@ terrane splat list --in hills.terrane --json
   prefix `splat`.
 - `list`: lists materials and plane statistics.
 
+## texture
+
+Import PNG images into a project and list the stored textures. Textures are
+stored as RGBA8 inside the `.terrane` v4 file and keep the project
+deterministic.
+
+```bash
+terrane texture import hills.terrane rock.png --name rock --kind albedo --json
+terrane texture import --in hills.terrane --png rough.png --name rough --kind roughness --out copy.terrane --json
+terrane texture list --in hills.terrane --json
+```
+
+- `import`: `<PROJECT> <PNG>` positional or `--in` and `--png`; requires
+  `--name NAME` and `--kind albedo|roughness|normal` (default `albedo`).
+  `--out` defaults to `--in`. A duplicate name is an error unless `--replace`
+  is given. JSON: `input`, `output`, `project`, `texture` (`name`, `kind`,
+  `width`, `height`), `replaced`, `textures`, `elapsed_ms`.
+- `list`: JSON: `input`, `count`, `textures` (`name`, `kind`, `width`,
+  `height`).
+
+## albedo
+
+Edit the albedo layer stack and the roughness and normal channels. `--out`
+defaults to `--in` for edits. Layers are stored bottom to top; adding a layer
+with an existing name replaces it in place. Validation runs on save.
+
+```bash
+terrane albedo layer --in hills.terrane --name grass --kind colour --color 0.25,0.45,0.2 --opacity 0.9 --json
+terrane albedo layer --in hills.terrane --name rock --kind slope --min-deg 25 --max-deg 55 --color 0.45,0.42,0.4 --splat-mask rock --json
+terrane albedo layer --in hills.terrane --name snow --kind height --low 0.72 --high 0.9 --color 0.92,0.94,0.97 --json
+terrane albedo layer --in hills.terrane --name mottle --kind noise --frequency 6 --color-a 0.2,0.25,0.15 --color-b 0.35,0.4,0.25 --mask grass --json
+terrane albedo layer --in hills.terrane --name rocktex --kind texture --texture rock --tiling 2 --scale 1 --rotation 15 --json
+terrane albedo layer --in hills.terrane --name old --remove --json
+terrane albedo roughness --in hills.terrane --base 0.6 --texture rough --strength 0.5 --json
+terrane albedo normal --in hills.terrane --texture normal --strength 1.2 --json
+terrane albedo list --in hills.terrane --json
+terrane albedo clear --in hills.terrane --all --json
+```
+
+- `layer`: `--name NAME`, `--kind colour|slope|height|noise|splat-mask|texture`,
+  `--remove` to delete the named layer. Flags by kind: colour uses `--color`;
+  slope uses `--color`, optional `--min-deg` (default 0) and `--max-deg`
+  (default 60); height uses `--color`, optional `--low` (default 0) and
+  `--high` (default 1); noise uses optional `--color-a` (default 0,0,0),
+  `--color-b` (default 1,1,1), `--seed`, `--frequency`, `--octaves`,
+  `--lacunarity`, `--gain`; splat-mask uses `--material` and `--color`;
+  texture uses `--texture`, optional `--tiling`, `--scale`, `--rotation`
+  (degrees) and `--planar` (disable triplanar projection). Colours are
+  comma-separated `r,g,b` in 0..1. Common flags: `--opacity` (0..1, default 1),
+  `--blend normal|multiply|add|screen|overlay`, `--mask MASK` or
+  `--splat-mask MATERIAL` (scale the layer opacity), `--disabled` (keep the
+  layer but skip it in bakes). JSON: `input`, `output`, `project`, `replaced`
+  (or `removed`), `layer`, `layers`, `elapsed_ms`.
+- `roughness`: `--base` (0..1, default 0.55), `--texture NAME` (must be a
+  roughness texture), `--clear-texture`, `--strength` (0..4, default 0.5).
+- `normal`: `--texture NAME` (must be a normal texture), `--clear-texture`,
+  `--strength` (0..4, default 1.0).
+- `list`: JSON with `layers`, `roughness` and `normal`.
+- `clear`: removes all layers; `--all` also resets roughness and normal to
+  their defaults.
+
+## bake
+
+Bake the layer stack and material channels at grid resolution. The colour map
+is written to `--out` as an 8-bit RGB PNG; optional `--roughness` and
+`--normal` paths write an 8-bit grayscale PNG and an 8-bit RGB tangent-space
+normal map. Output is deterministic for any thread count.
+
+```bash
+terrane bake --in hills.terrane --out colour.png --roughness rough.png --normal normal.png --json
+```
+
+JSON: `input`, `output`, `width`, `height`, `albedo`, `roughness` (path or
+null), `normal` (path or null), `layers`, `bytes`, `elapsed_ms`.
+
 ## maps
 
 Write 2D PNG maps to a directory.
 
 ```bash
-terrane maps --in hills.terrane --out-dir maps --maps height,shaded,colour,flow --json
+terrane maps --in hills.terrane --out-dir maps --maps height,shaded,colour,albedo,flow --json
 ```
 
 Flags: `--in`, `--out-dir` (required), `--maps` (comma-separated: `height`,
-`shaded`, `colour`, `flow`, `erosion`, `deposition`, `wetness`; default all),
-`--grey` (grayscale for derivative maps instead of colour ramps), `--json`.
-Files are named `heightmap.png`, `shaded.png`, `colour.png`, `flow.png`,
-`erosion.png`, `deposition.png`, `wetness.png`. Flow, erosion, deposition and
-wetness need a prior hydraulic erosion run; otherwise the command fails with a
-message saying so.
+`shaded`, `colour`, `albedo` (aliases `baked`, `material`), `flow`, `erosion`,
+`deposition`, `wetness`; default all), `--grey` (grayscale for derivative maps
+instead of colour ramps), `--json`. Files are named `heightmap.png`,
+`shaded.png`, `colour.png`, `albedo.png`, `flow.png`, `erosion.png`,
+`deposition.png`, `wetness.png`. The default map list includes `albedo.png`
+when the project has albedo layers or a splat map. Flow, erosion, deposition
+and wetness need a prior hydraulic erosion run; otherwise the command fails
+with a message saying so.
 
 ## export
 
@@ -265,12 +347,14 @@ Export the heightfield to PNG, RAW, OBJ or STL.
 terrane export --in hills.terrane --out hills.png --format png16 --json
 terrane export --in hills.terrane --out hills.r32 --format raw32 --json
 terrane export --in hills.terrane --out flow.png --format png8 --map flow --json
+terrane export --in hills.terrane --out albedo.png --format png8 --map albedo --json
 terrane export --in hills.terrane --out hills.obj --format obj --max-vertices 512 --json
 ```
 
 Flags: `--in`, `--out`, `--format` (required; `png16`, `png8`, `raw16`, `raw32`,
-`obj`, `stl`), `--map` (for `png8`: `height`, `shaded`, `colour`, `flow`,
-`erosion`, `deposition`, `wetness`), `--stride` (mesh vertex stride), `--grey`
+`obj`, `stl`), `--map` (for `png8`: `height`, `shaded`, `colour`, `albedo`,
+`flow`, `erosion`, `deposition`, `wetness`; `albedo` writes the baked colour
+map), `--stride` (mesh vertex stride), `--grey`
 (grayscale for `png8` derivative maps), `--max-vertices` (default 512, chooses
 the stride when `--stride` is absent), `--json`.
 
@@ -338,12 +422,17 @@ failure with the job index and command in the error. `batch` and `mcp` cannot be
 nested. The JSON result has `file`, `count` and `jobs` (each with `index`,
 `cmd`, `result`).
 
-`graph`, `brush`, `mask` and `splat` jobs use the same argument names as their
-flags. A graph job needs `"action": "validate"` or `"action": "run"`; mask
-and splat jobs need `"action"` matching their subcommand (`generate`, `op`,
-`paint`, `export`, `list`, `assign`), for example
-`{"cmd":"mask","action":"generate","in":"work/base.terrane","name":"slope","kind":"slope"}`
-and `{"cmd":"splat","action":"assign","in":"work/base.terrane","material":"rock","mask":"slope"}`.
+`graph`, `brush`, `mask`, `splat`, `texture` and `albedo` jobs use the same
+argument names as their flags. A graph job needs `"action": "validate"` or
+`"action": "run"`; mask, splat, texture and albedo jobs need `"action"`
+matching their subcommand (`generate`, `op`, `paint`, `export`, `list`,
+`assign`, `import`, `layer`, `roughness`, `normal`, `clear`), for example
+`{"cmd":"mask","action":"generate","in":"work/base.terrane","name":"slope","kind":"slope"}`,
+`{"cmd":"splat","action":"assign","in":"work/base.terrane","material":"rock","mask":"slope"}`,
+`{"cmd":"texture","action":"import","in":"work/base.terrane","png":"rock.png","name":"rock","kind":"albedo"}`
+and
+`{"cmd":"albedo","action":"layer","in":"work/base.terrane","name":"rock","kind":"texture","texture":"rock"}`.
+Top-level `bake` jobs take `in`, `out` and optional `roughness` and `normal`.
 
 ```json
 {

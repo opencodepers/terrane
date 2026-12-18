@@ -1873,7 +1873,7 @@ dependencies = [
 
 [[package]]
 name = "terrane-app"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bytemuck",
  "glam",
@@ -1890,7 +1890,7 @@ dependencies = [
 
 [[package]]
 name = "terrane-cli"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1905,7 +1905,7 @@ dependencies = [
 
 [[package]]
 name = "terrane-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "crc32fast",
  "png",
@@ -1917,7 +1917,7 @@ dependencies = [
 
 [[package]]
 name = "terrane-mcp"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "png",
  "serde",
@@ -1929,7 +1929,7 @@ dependencies = [
 
 [[package]]
 name = "terrane-render"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bytemuck",
  "glam",

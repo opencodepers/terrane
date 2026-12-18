@@ -1,7 +1,7 @@
 //! Terrane editor: native window (winit + wgpu), orbit camera, live terrain
-//! preview, node graph editor, mask and splat editing, brush tools, undo/redo
-//! and `.terrane` v3 projects. Also provides offscreen snapshot and preview
-//! benchmark modes.
+//! preview, node graph editor, mask, splat and colour/texture editing, brush
+//! tools, undo/redo and `.terrane` v4 projects. Also provides offscreen
+//! snapshot and preview benchmark modes.
 
 mod editor;
 mod font;
@@ -263,6 +263,101 @@ fn mask_action_label(action: MaskAction, editor: &Editor) -> String {
         MaskAction::Blur => "Blur mask".into(),
         MaskAction::AddMaskNode => "Mask gen node".into(),
         MaskAction::AddMaskOp => "Mask op node".into(),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ColourAction {
+    Add,
+    CycleLayer,
+    CycleBlend,
+    OpacityDown,
+    OpacityUp,
+    Toggle,
+    Remove,
+    AddTexture,
+    CycleTexture,
+    RoughDown,
+    RoughUp,
+}
+
+const COLOUR_ACTIONS: [ColourAction; 11] = [
+    ColourAction::Add,
+    ColourAction::CycleLayer,
+    ColourAction::CycleBlend,
+    ColourAction::OpacityDown,
+    ColourAction::OpacityUp,
+    ColourAction::Toggle,
+    ColourAction::Remove,
+    ColourAction::AddTexture,
+    ColourAction::CycleTexture,
+    ColourAction::RoughDown,
+    ColourAction::RoughUp,
+];
+
+fn colour_panel_rect(l: &Layout) -> Rect {
+    let mp = mask_panel_rect(l);
+    Rect {
+        x: mp.x,
+        y: mp.bottom() + 8.0,
+        w: mp.w,
+        h: 26.0 + 6.0 * 28.0 + 10.0,
+    }
+}
+
+fn colour_action_rects(l: &Layout) -> Vec<(ColourAction, Rect)> {
+    let p = colour_panel_rect(l);
+    let cw = ((p.w - 24.0 - 6.0) / 2.0).max(1.0);
+    COLOUR_ACTIONS
+        .iter()
+        .enumerate()
+        .map(|(i, action)| {
+            let row = i / 2;
+            let col = i % 2;
+            (
+                *action,
+                Rect {
+                    x: p.x + 12.0 + col as f32 * (cw + 6.0),
+                    y: p.y + 26.0 + row as f32 * 28.0,
+                    w: cw,
+                    h: 24.0,
+                },
+            )
+        })
+        .collect()
+}
+
+fn colour_action_label(action: ColourAction, editor: &Editor) -> String {
+    let active = editor
+        .albedo
+        .layers
+        .iter()
+        .find(|l| l.name == editor.active_colour_layer);
+    match action {
+        ColourAction::Add => "Add colour".into(),
+        ColourAction::CycleLayer => match active {
+            Some(l) => format!("Layer: {}", l.name),
+            None => "Layer: none".into(),
+        },
+        ColourAction::CycleBlend => match active {
+            Some(l) => format!("Blend: {}", l.blend.as_str()),
+            None => "Blend: -".into(),
+        },
+        ColourAction::OpacityDown => "Opacity -".into(),
+        ColourAction::OpacityUp => "Opacity +".into(),
+        ColourAction::Toggle => match active {
+            Some(l) if l.enabled => "On (toggle)".into(),
+            Some(_) => "Off (toggle)".into(),
+            None => "Toggle".into(),
+        },
+        ColourAction::Remove => "Remove layer".into(),
+        ColourAction::AddTexture => "Add texture".into(),
+        ColourAction::CycleTexture => match active.map(|l| &l.kind) {
+            Some(terrane_core::AlbedoKind::Texture { texture, .. }) => format!("Tex: {texture}"),
+            _ => "Tex: -".into(),
+        },
+        ColourAction::RoughDown => "Rough -".into(),
+        ColourAction::RoughUp => "Rough +".into(),
     }
 }
 
@@ -1316,6 +1411,7 @@ enum Hit {
     GraphConn(usize),
     GraphBg,
     Mask(MaskAction),
+    Colour(ColourAction),
     Viewport,
 }
 
@@ -1328,6 +1424,11 @@ fn hit_test(editor: &Editor, l: &Layout, pan: (f32, f32), x: f32, y: f32) -> Hit
     for (action, r) in mask_action_rects(l) {
         if r.contains(x, y) {
             return Hit::Mask(action);
+        }
+    }
+    for (action, r) in colour_action_rects(l) {
+        if r.contains(x, y) {
+            return Hit::Colour(action);
         }
     }
     if l.left.contains(x, y) {
@@ -1437,6 +1538,9 @@ fn render_options(editor: &Editor, width: u32, height: u32) -> RenderOptions {
         exposure: 1.0,
         haze: 0.35,
         backend: terrane_render::RenderBackend::Auto,
+        // LiveTerrain uses its uploaded material channels; offline renders
+        // set RenderOptions::material directly.
+        material: None,
     }
 }
 
@@ -1460,8 +1564,10 @@ fn render_frame(
     target_w: u32,
     target_h: u32,
 ) {
+    let material = editor.material_maps();
     if *uploaded_rev != editor.heightfield_rev {
         let _ = terrain.update(device, queue, &editor.heightfield);
+        let _ = terrain.set_material(queue, material.as_ref());
         *uploaded_rev = editor.heightfield_rev;
     }
     let overlay = editor.overlay_rgb();
@@ -1564,6 +1670,47 @@ fn draw_ui(
         ui.rect(rr.x, rr.y, rr.w, rr.h, bg);
         ui.rect_outline(rr.x, rr.y, rr.w, rr.h, s, col(colours::SEA));
         let label = mask_action_label(action, editor);
+        ui.text_clipped(
+            rr.x + 5.0 * s,
+            rr.y + 6.0 * s,
+            rr.w - 10.0 * s,
+            &label,
+            1.0 * s,
+            snow,
+        );
+    }
+
+    // Colour and texture stack panel inside the viewport.
+    let cp = colour_panel_rect(l);
+    let cpr = cp.scaled(s);
+    ui.rect(cpr.x, cpr.y, cpr.w, cpr.h, col_a(colours::DEEP, 0.94));
+    ui.rect_outline(cpr.x, cpr.y, cpr.w, cpr.h, s, sea);
+    ui.text(
+        (cp.x + 10.0) * s,
+        (cp.y + 7.0) * s,
+        &format!(
+            "COLOUR / TEXTURE  rough {:.2}  layers {}",
+            editor.albedo.roughness.base,
+            editor.albedo.layers.len()
+        ),
+        2.0 * s,
+        shallow,
+    );
+    for (action, r) in colour_action_rects(l) {
+        let rr = r.scaled(s);
+        let bg = if hover(r) {
+            col(colours::SHALLOW)
+        } else if matches!(
+            action,
+            ColourAction::CycleLayer | ColourAction::CycleBlend | ColourAction::CycleTexture
+        ) {
+            sea
+        } else {
+            deep
+        };
+        ui.rect(rr.x, rr.y, rr.w, rr.h, bg);
+        ui.rect_outline(rr.x, rr.y, rr.w, rr.h, s, col(colours::SEA));
+        let label = colour_action_label(action, editor);
         ui.text_clipped(
             rr.x + 5.0 * s,
             rr.y + 6.0 * s,
@@ -2318,6 +2465,7 @@ struct Args {
     view: Option<String>,
     mask_name: Option<String>,
     material: Option<String>,
+    colour_layer: Option<String>,
     backend: String,
     version: bool,
     help: bool,
@@ -2337,6 +2485,7 @@ fn parse_args() -> Result<Args, String> {
         view: None,
         mask_name: None,
         material: None,
+        colour_layer: None,
         backend: "auto".to_string(),
         version: false,
         help: false,
@@ -2378,6 +2527,9 @@ fn parse_args() -> Result<Args, String> {
             "--view" => args.view = Some(it.next().ok_or("--view needs a value")?),
             "--mask-name" => args.mask_name = Some(it.next().ok_or("--mask-name needs a name")?),
             "--material" => args.material = Some(it.next().ok_or("--material needs a name")?),
+            "--colour-layer" => {
+                args.colour_layer = Some(it.next().ok_or("--colour-layer needs a name")?)
+            }
             "--backend" => args.backend = it.next().ok_or("--backend needs a value")?,
             other => return Err(format!("unknown argument '{other}' (try --help)")),
         }
@@ -2425,8 +2577,9 @@ fn load_editor_for(args: &Args) -> Result<Editor, String> {
         })?;
     }
     if let Some(view) = &args.view {
-        editor.view_mode = ViewMode::parse(view)
-            .ok_or_else(|| format!("unknown view '{view}' (choose terrain, mask, splat)"))?;
+        editor.view_mode = ViewMode::parse(view).ok_or_else(|| {
+            format!("unknown view '{view}' (choose terrain, mask, splat, texture)")
+        })?;
     }
     if let Some(name) = &args.mask_name {
         if !editor.masks.iter().any(|m| &m.name == name) {
@@ -2444,6 +2597,11 @@ fn load_editor_for(args: &Args) -> Result<Editor, String> {
             return Err(format!("no splat material '{mat}' in the project"));
         }
         editor.active_material = mat.clone();
+    }
+    if let Some(name) = &args.colour_layer {
+        editor
+            .select_colour_layer(name)
+            .map_err(|e| format!("{e} (use --colour-layer with a stored albedo layer)"))?;
     }
     Ok(editor)
 }
@@ -2504,6 +2662,14 @@ fn run_snapshot(args: &Args, out: &Path) -> Result<(), String> {
             "view": editor.view_mode.label().to_lowercase(),
             "mask": editor.active_mask,
             "material": editor.active_material,
+            "colour_layer": editor.active_colour_layer,
+            "colour_layers": editor
+                .albedo
+                .layers
+                .iter()
+                .map(|l| l.name.clone())
+                .collect::<Vec<_>>(),
+            "textures": editor.textures.iter().map(|t| t.name.clone()).collect::<Vec<_>>(),
             "masks": editor.masks.iter().map(|m| m.name.clone()).collect::<Vec<_>>(),
             "splat_materials": editor
                 .splat
@@ -2933,6 +3099,7 @@ impl WindowState {
                 }
             }
             Hit::Mask(action) => self.mask_action(action),
+            Hit::Colour(action) => self.colour_action(action),
             Hit::GraphPort {
                 node,
                 port,
@@ -2978,6 +3145,38 @@ impl WindowState {
             }
             Hit::None => {}
         }
+    }
+
+    fn colour_action(&mut self, action: ColourAction) {
+        let result = match action {
+            ColourAction::Add => {
+                self.editor.add_colour_layer();
+                Ok(())
+            }
+            ColourAction::CycleLayer => {
+                self.editor.cycle_colour_layer();
+                Ok(())
+            }
+            ColourAction::CycleBlend => self.editor.cycle_layer_blend(),
+            ColourAction::OpacityDown => self.editor.adjust_layer_opacity(-0.1),
+            ColourAction::OpacityUp => self.editor.adjust_layer_opacity(0.1),
+            ColourAction::Toggle => self.editor.toggle_colour_layer(),
+            ColourAction::Remove => self.editor.remove_colour_layer().map(|_| ()),
+            ColourAction::AddTexture => self.editor.add_texture_layer().map(|_| ()),
+            ColourAction::CycleTexture => self.editor.cycle_layer_texture(),
+            ColourAction::RoughDown => {
+                self.editor.adjust_roughness(-0.05);
+                Ok(())
+            }
+            ColourAction::RoughUp => {
+                self.editor.adjust_roughness(0.05);
+                Ok(())
+            }
+        };
+        if let Err(e) = result {
+            self.editor.status = format!("Colour: {e}");
+        }
+        self.mark_interacting();
     }
 
     fn handle_right_press(&mut self, px: f32, py: f32, shift: bool) {
@@ -3580,7 +3779,7 @@ fn print_help() {
     println!(
         "terrane-app {APP_VERSION} - Terrane interactive editor and node graph\n\n\
 Usage:\n  terrane-app [options]\n\n\
-Options:\n  --open PATH          Open a .terrane project at startup\n  --width N            Window or snapshot width (default {DEFAULT_W})\n  --height N           Window or snapshot height (default {DEFAULT_H})\n  --backend NAME       auto, vulkan or gl (default auto)\n  --snapshot PATH      Render the editor UI offscreen to a PNG and exit\n  --select ID          Select a graph node in snapshot mode\n  --tool NAME          orbit, raise, lower, smooth, flatten, mask or splat\n  --view NAME          terrain, mask or splat viewport view\n  --mask-name NAME     Active mask layer for mask view and painting\n  --material NAME      Active splat material for assignment and painting\n  --bench-preview      Benchmark the offscreen preview path and exit\n  --frames N           Frame count for --smoke or --bench-preview\n  --smoke              Open the window, render a few frames, test brush/undo, exit\n  --version            Print the version\n  --help               Print this help\n\n\
+Options:\n  --open PATH          Open a .terrane project at startup\n  --width N            Window or snapshot width (default {DEFAULT_W})\n  --height N           Window or snapshot height (default {DEFAULT_H})\n  --backend NAME       auto, vulkan or gl (default auto)\n  --snapshot PATH      Render the editor UI offscreen to a PNG and exit\n  --select ID          Select a graph node in snapshot mode\n  --tool NAME          orbit, raise, lower, smooth, flatten, mask or splat\n  --view NAME          terrain, mask, splat or texture viewport view\n  --mask-name NAME     Active mask layer for mask view and painting\n  --material NAME      Active splat material for assignment and painting\n  --colour-layer NAME  Active albedo layer in the Colour panel (Texture view)\n  --bench-preview      Benchmark the offscreen preview path and exit\n  --frames N           Frame count for --smoke or --bench-preview\n  --smoke              Open the window, render a few frames, test brush/undo, exit\n  --version            Print the version\n  --help               Print this help\n\n\
 Controls:\n  Right-drag orbit, Shift+right-drag pan, wheel zoom, 1-7 tools, V cycles view\n  Left-drag paints height, mask or splat with the active brush, or orbits with Orbit\n  Graph: drag nodes, drag from a port to a port to connect, right-click a link to delete\n  Ctrl+Z undo, Ctrl+Shift+Z / Ctrl+Y redo, Ctrl+S save, Ctrl+O open, Ctrl+N new\n  G evaluate graph, M colour/shaded, R reset camera, Delete removes selected node"
     );
 }
@@ -3683,7 +3882,53 @@ mod tests {
                 assert!(r.x >= mp.x && r.right() <= mp.right());
                 assert!(r.y >= mp.y && r.bottom() <= mp.bottom());
             }
+            let cp = colour_panel_rect(&l);
+            assert!(cp.x >= l.viewport.x && cp.right() <= l.viewport.right());
+            assert!(cp.y >= mp.bottom());
+            assert!(cp.y >= l.viewport.y && cp.bottom() <= l.viewport.bottom());
+            for (_, r) in colour_action_rects(&l) {
+                assert!(r.x >= cp.x && r.right() <= cp.right());
+                assert!(r.y >= cp.y && r.bottom() <= cp.bottom());
+            }
         }
+    }
+
+    #[test]
+    fn snapshot_args_select_texture_view_and_colour_layer() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ed = Editor::new_default();
+        ed.add_colour_layer();
+        let second = ed.add_colour_layer();
+        let path = dir.path().join("textured.terrane");
+        ed.save(&path).unwrap();
+        let args = Args {
+            open: Some(path),
+            width: 960,
+            height: 640,
+            snapshot: None,
+            bench_preview: false,
+            frames: 1,
+            smoke: false,
+            select: None,
+            tool: None,
+            view: Some("texture".into()),
+            mask_name: None,
+            material: None,
+            colour_layer: Some(second.clone()),
+            backend: "auto".into(),
+            version: false,
+            help: false,
+        };
+        let loaded = load_editor_for(&args).unwrap();
+        assert_eq!(loaded.view_mode, ViewMode::Texture);
+        assert_eq!(loaded.active_colour_layer, second);
+        assert_eq!(loaded.albedo.layers.len(), 2);
+        assert!(loaded.overlay_rgb().is_some());
+        let bad = Args {
+            colour_layer: Some("missing".into()),
+            ..args
+        };
+        assert!(load_editor_for(&bad).is_err());
     }
 
     #[test]

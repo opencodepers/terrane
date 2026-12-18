@@ -6,6 +6,7 @@
 //! output for any thread count.
 
 pub mod brush;
+pub mod color;
 pub mod erosion;
 pub mod format;
 pub mod generator;
@@ -19,6 +20,10 @@ pub mod palette;
 pub mod presets;
 
 pub use brush::{apply_brush, BrushReport, BrushStroke, BrushTool};
+pub use color::{
+    bake_color, AlbedoConfig, AlbedoKind, AlbedoLayer, BakedColor, BlendMode, LayerMask,
+    NormalConfig, RoughnessConfig, Texture, TextureKind, TextureRef,
+};
 pub use erosion::{
     erode_hydraulic, erode_hydraulic_masked, erode_thermal, erode_thermal_masked, strata_hardness,
     ErosionParams, ErosionReport, ThermalParams, ThermalReport,

@@ -59,7 +59,7 @@ fn ping_returns_empty_object() {
 fn tools_list_contains_all_tools_with_schemas() {
     let resp = handle_request(&rpc("tools/list", json!({}))).unwrap();
     let tools = resp["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 18);
+    assert_eq!(tools.len(), 26);
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     for expected in [
         "terrane_list_presets",
@@ -80,6 +80,14 @@ fn tools_list_contains_all_tools_with_schemas() {
         "terrane_splat_assign",
         "terrane_splat_paint",
         "terrane_splat_export",
+        "terrane_texture_import",
+        "terrane_texture_list",
+        "terrane_albedo_layer",
+        "terrane_albedo_list",
+        "terrane_albedo_roughness",
+        "terrane_albedo_normal",
+        "terrane_albedo_clear",
+        "terrane_bake",
     ] {
         assert!(names.contains(&expected), "missing tool {expected}");
     }
@@ -478,7 +486,7 @@ fn binary_session_over_stdio() {
     assert_eq!(lines.len(), 4, "notification must not get a response");
     assert_eq!(lines[0]["id"], 1);
     assert_eq!(lines[1]["id"], 2);
-    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 18);
+    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 26);
     assert_eq!(lines[2]["result"]["isError"], false);
     assert_eq!(lines[3]["result"]["isError"], false);
     assert!(out_file.exists());
@@ -566,7 +574,7 @@ fn graph_run_tool_saves_project_and_validate_reads_it() {
     assert_eq!(v["graph"]["order"], json!(["gen", "out"]));
 
     let info = tool_json("terrane_info", json!({"input": out}));
-    assert_eq!(info["format_version"], 3);
+    assert_eq!(info["format_version"], 4);
     assert_eq!(info["graph"]["nodes"], 2);
     assert_eq!(info["graph"]["output"], "out");
 
@@ -613,7 +621,7 @@ fn brush_tool_modifies_heightfield_and_keeps_embedded_graph() {
     assert!(v["brush"]["max_delta"].as_f64().unwrap() > 0.2);
     assert_eq!(v["graph_embedded"], true);
     let after = tool_json("terrane_info", json!({"input": brushed}));
-    assert_eq!(after["format_version"], 3);
+    assert_eq!(after["format_version"], 4);
     assert_eq!(after["graph"]["nodes"], 2);
     assert!(after["max"].as_f64().unwrap() > before["max"].as_f64().unwrap());
 
@@ -765,7 +773,7 @@ fn mask_tools_generate_operations_and_paint() {
     }
 
     let info = tool_json("terrane_info", json!({"input": project}));
-    assert_eq!(info["format_version"], 3);
+    assert_eq!(info["format_version"], 4);
     let masks = info["masks"].as_array().unwrap();
     assert_eq!(masks.len(), 10);
     assert!(masks.iter().any(|m| m == "painted"));
@@ -942,7 +950,7 @@ fn mask_and_splat_tools_upgrade_v2_projects_and_preserve_heightfield() {
     );
     assert_eq!(v["width"], 32);
     let info = tool_json("terrane_info", json!({"input": out}));
-    assert_eq!(info["format_version"], 3);
+    assert_eq!(info["format_version"], 4);
     assert_eq!(info["masks"], json!(["slope"]));
     assert_eq!(info["mean"], info_before["mean"]);
     assert_eq!(info["min"], info_before["min"]);
@@ -956,4 +964,353 @@ fn mask_and_splat_tools_upgrade_v2_projects_and_preserve_heightfield() {
     let info = tool_json("terrane_info", json!({"input": out}));
     assert_eq!(info["splat"]["materials"], json!(["grass"]));
     assert_eq!(info["mean"], info_before["mean"]);
+}
+
+fn make_png(path: &Path, w: usize, h: usize, rgb: [u8; 3]) {
+    let mut data = Vec::with_capacity(w * h * 3);
+    for i in 0..w * h {
+        let shift = (i % 4) as u8;
+        data.push(rgb[0].saturating_sub(shift * 10));
+        data.push(rgb[1].saturating_add(shift * 5));
+        data.push(rgb[2].saturating_sub(shift * 3));
+    }
+    terrane_core::maps::write_rgb8(path, w, h, &data).unwrap();
+}
+
+#[test]
+fn texture_and_albedo_tools_bake_colour_maps_deterministically() {
+    let dir = tempdir().unwrap();
+    let project = dir.path().join("paint.terrane");
+    tool_json(
+        "terrane_generate",
+        json!({"out": project, "size": 32, "seed": 4}),
+    );
+    let albedo_png = dir.path().join("rock.png");
+    let roughness_png = dir.path().join("rough.png");
+    let normal_png = dir.path().join("normal.png");
+    make_png(&albedo_png, 4, 4, [180, 120, 70]);
+    make_png(&roughness_png, 4, 4, [160, 160, 160]);
+    make_png(&normal_png, 4, 4, [200, 128, 255]);
+
+    let v = tool_json(
+        "terrane_texture_import",
+        json!({"project": project, "png": albedo_png, "name": "rock", "kind": "albedo"}),
+    );
+    assert_eq!(v["texture"]["name"], "rock");
+    assert_eq!(v["texture"]["kind"], "albedo");
+    assert_eq!(v["texture"]["width"], 4);
+    assert_eq!(v["textures"].as_array().unwrap().len(), 1);
+
+    // Duplicate is rejected unless replace is set.
+    let result = tool_call(
+        "terrane_texture_import",
+        json!({"project": project, "png": albedo_png, "name": "rock", "kind": "albedo"}),
+    );
+    assert_eq!(result["isError"], true);
+    assert!(result["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("already exists"));
+    let v = tool_json(
+        "terrane_texture_import",
+        json!({"project": project, "png": albedo_png, "name": "rock", "kind": "albedo", "replace": true}),
+    );
+    assert_eq!(v["textures"].as_array().unwrap().len(), 1);
+
+    tool_json(
+        "terrane_texture_import",
+        json!({"project": project, "png": roughness_png, "name": "rock-rough", "kind": "roughness"}),
+    );
+    tool_json(
+        "terrane_texture_import",
+        json!({"project": project, "png": normal_png, "name": "rock-normal", "kind": "normal"}),
+    );
+    let list = tool_json("terrane_texture_list", json!({"project": project}));
+    let textures = list["textures"].as_array().unwrap();
+    assert_eq!(textures.len(), 3);
+    assert!(textures.iter().any(|t| t["kind"] == "normal"));
+
+    // Mask and splat for layer masks.
+    tool_json(
+        "terrane_mask_generate",
+        json!({"in": project, "name": "slope", "type": "slope"}),
+    );
+    tool_json(
+        "terrane_splat_assign",
+        json!({"in": project, "material": "rock", "weight": 0.5}),
+    );
+
+    // Every albedo layer kind.
+    tool_json(
+        "terrane_albedo_layer",
+        json!({"project": project, "name": "base", "kind": "colour", "color": [0.3, 0.4, 0.2]}),
+    );
+    tool_json(
+        "terrane_albedo_layer",
+        json!({"project": project, "name": "slope", "kind": "slope", "min_deg": 5.0, "max_deg": 45.0, "color": [0.5, 0.45, 0.4], "blend": "multiply", "opacity": 0.8}),
+    );
+    tool_json(
+        "terrane_albedo_layer",
+        json!({"project": project, "name": "height", "kind": "height", "low": 0.1, "high": 0.9, "color": [0.6, 0.6, 0.5], "mask": "slope"}),
+    );
+    tool_json(
+        "terrane_albedo_layer",
+        json!({"project": project, "name": "noise", "kind": "noise", "seed": 3, "frequency": 2.0, "octaves": 3, "color_a": [0.2, 0.2, 0.2], "color_b": [0.8, 0.8, 0.8], "blend": "overlay", "opacity": 0.4}),
+    );
+    tool_json(
+        "terrane_albedo_layer",
+        json!({"project": project, "name": "splat", "kind": "splat_mask", "material": "rock", "color": [0.7, 0.6, 0.5], "splat_mask": "rock", "blend": "screen"}),
+    );
+    let v = tool_json(
+        "terrane_albedo_layer",
+        json!({"project": project, "name": "tile", "kind": "texture", "texture": "rock", "tiling": 2.0, "scale": 1.0, "rotation_deg": 30.0, "triplanar": true, "opacity": 0.5, "blend": "add"}),
+    );
+    assert_eq!(v["layer"]["name"], "tile");
+    assert_eq!(v["layer"]["kind"]["type"], "texture");
+    assert_eq!(v["layers"].as_array().unwrap().len(), 6);
+    // Replacing a layer keeps its position.
+    let v = tool_json(
+        "terrane_albedo_layer",
+        json!({"project": project, "name": "base", "kind": "colour", "color": [0.25, 0.35, 0.2]}),
+    );
+    assert_eq!(v["layers"].as_array().unwrap().len(), 6);
+    assert_eq!(v["layers"][0]["name"], "base");
+
+    let list = tool_json("terrane_albedo_list", json!({"project": project}));
+    assert_eq!(list["layers"].as_array().unwrap().len(), 6);
+    assert_eq!(list["layer_count"], 6);
+    assert_eq!(list["normal"]["strength"], 1.0);
+
+    // Roughness and normal channels.
+    let v = tool_json(
+        "terrane_albedo_roughness",
+        json!({"project": project, "base": 0.45, "texture": "rock-rough", "tiling": 2.0, "strength": 0.4}),
+    );
+    assert!((v["roughness"]["base"].as_f64().unwrap() - 0.45).abs() < 1e-5);
+    assert_eq!(v["roughness"]["texture"]["texture"], "rock-rough");
+    let v = tool_json(
+        "terrane_albedo_normal",
+        json!({"project": project, "texture": "rock-normal", "strength": 0.75}),
+    );
+    assert!((v["normal"]["strength"].as_f64().unwrap() - 0.75).abs() < 1e-5);
+    assert_eq!(v["normal"]["texture"]["texture"], "rock-normal");
+
+    let info = tool_json("terrane_info", json!({"input": project}));
+    assert_eq!(info["format_version"], 4);
+    assert_eq!(info["textures"].as_array().unwrap().len(), 3);
+    assert_eq!(info["albedo"]["layer_count"], 6);
+    assert!((info["albedo"]["roughness"]["base"].as_f64().unwrap() - 0.45).abs() < 1e-5);
+    assert_eq!(
+        info["albedo"]["normal"]["texture"]["texture"],
+        "rock-normal"
+    );
+
+    // Bake twice; outputs are byte-identical.
+    let a1 = dir.path().join("a1.png");
+    let r1 = dir.path().join("r1.png");
+    let n1 = dir.path().join("n1.png");
+    let a2 = dir.path().join("a2.png");
+    let v1 = tool_json(
+        "terrane_bake",
+        json!({"project": project, "out": a1, "roughness": r1, "normal": n1}),
+    );
+    assert_eq!(v1["width"], 32);
+    assert_eq!(v1["height"], 32);
+    assert_eq!(v1["layers"], 6);
+    assert_eq!(v1["roughness"], r1.display().to_string());
+    let v2 = tool_json("terrane_bake", json!({"project": project, "out": a2}));
+    assert_eq!(v2["roughness"], Value::Null);
+    for p in [&a1, &r1, &n1, &a2] {
+        let bytes = std::fs::read(p).unwrap();
+        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+        assert!(bytes.len() > 50);
+    }
+    assert_eq!(std::fs::read(&a1).unwrap(), std::fs::read(&a2).unwrap());
+
+    // Remove a layer, clear textures and layers.
+    let v = tool_json(
+        "terrane_albedo_layer",
+        json!({"project": project, "name": "noise", "remove": true}),
+    );
+    assert_eq!(v["layers"].as_array().unwrap().len(), 5);
+    let v = tool_json(
+        "terrane_albedo_roughness",
+        json!({"project": project, "clear_texture": true, "base": 0.6}),
+    );
+    assert!(v["roughness"].get("texture").is_none());
+    let v = tool_json(
+        "terrane_albedo_normal",
+        json!({"project": project, "clear_texture": true}),
+    );
+    assert!(v["normal"].get("texture").is_none());
+    let v = tool_json(
+        "terrane_albedo_clear",
+        json!({"project": project, "all": true}),
+    );
+    assert_eq!(v["cleared_layers"], 5);
+    assert_eq!(v["layers"].as_array().unwrap().len(), 0);
+    assert!((v["roughness"]["base"].as_f64().unwrap() - 0.55).abs() < 1e-5);
+    assert_eq!(v["normal"]["strength"], 1.0);
+}
+
+#[test]
+fn albedo_and_texture_tools_reject_bad_arguments() {
+    let dir = tempdir().unwrap();
+    let project = dir.path().join("plain.terrane");
+    tool_json("terrane_generate", json!({"out": project, "size": 32}));
+    let png = dir.path().join("t.png");
+    make_png(&png, 2, 2, [128, 128, 128]);
+    let out_dir = dir.path().join("out");
+    for (tool, args, needle) in [
+        (
+            "terrane_texture_list",
+            json!({}),
+            "missing required argument 'project'",
+        ),
+        (
+            "terrane_texture_import",
+            json!({"project": project, "png": png, "name": "t", "kind": "bump"}),
+            "unknown texture kind",
+        ),
+        (
+            "terrane_texture_import",
+            json!({"project": project, "png": dir.path().join("nope.png"), "name": "t", "kind": "albedo"}),
+            "I/O error",
+        ),
+        (
+            "terrane_texture_import",
+            json!({"project": project, "png": png, "name": "bad:name", "kind": "albedo"}),
+            "must not contain ':'",
+        ),
+        (
+            "terrane_albedo_layer",
+            json!({"project": project, "name": "x", "kind": "noise", "frequency": 0.0}),
+            "frequency",
+        ),
+        (
+            "terrane_albedo_layer",
+            json!({"project": project, "name": "x"}),
+            "missing required argument 'kind'",
+        ),
+        (
+            "terrane_albedo_layer",
+            json!({"project": project, "name": "x", "kind": "sticker"}),
+            "unknown albedo layer kind",
+        ),
+        (
+            "terrane_albedo_layer",
+            json!({"project": project, "name": "x", "kind": "colour", "color": [1.0, 0.0]}),
+            "three numbers",
+        ),
+        (
+            "terrane_albedo_layer",
+            json!({"project": project, "name": "x", "kind": "colour", "blend": "divide"}),
+            "unknown blend mode",
+        ),
+        (
+            "terrane_albedo_layer",
+            json!({"project": project, "name": "x", "kind": "colour", "opacity": 2.0}),
+            "opacity",
+        ),
+        (
+            "terrane_albedo_layer",
+            json!({"project": project, "name": "x", "kind": "colour", "mask": "nope"}),
+            "missing mask",
+        ),
+        (
+            "terrane_albedo_layer",
+            json!({"project": project, "name": "x", "kind": "splat_mask", "material": "rock", "color": [1.0, 0.0, 0.0]}),
+            "needs a splat map",
+        ),
+        (
+            "terrane_albedo_layer",
+            json!({"project": project, "name": "x", "kind": "texture", "texture": "nope"}),
+            "does not exist",
+        ),
+        (
+            "terrane_albedo_layer",
+            json!({"project": project, "name": "gone", "remove": true}),
+            "does not exist",
+        ),
+        (
+            "terrane_albedo_roughness",
+            json!({"project": project, "texture": "nope"}),
+            "does not exist",
+        ),
+        (
+            "terrane_albedo_normal",
+            json!({"project": project, "texture": "nope"}),
+            "does not exist",
+        ),
+        (
+            "terrane_bake",
+            json!({"project": project}),
+            "missing required argument 'out'",
+        ),
+        (
+            "terrane_bake",
+            json!({"project": dir.path().join("missing.terrane"), "out": out_dir}),
+            "I/O error",
+        ),
+    ] {
+        let result = tool_call(tool, args);
+        assert_eq!(result["isError"], true, "{tool}: expected error {result}");
+        let text = result["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.contains(needle),
+            "{tool}: expected '{needle}' in '{text}'"
+        );
+    }
+    // Kind mismatch: roughness texture used as albedo layer.
+    tool_json(
+        "terrane_texture_import",
+        json!({"project": project, "png": png, "name": "r", "kind": "roughness"}),
+    );
+    let result = tool_call(
+        "terrane_albedo_layer",
+        json!({"project": project, "name": "x", "kind": "texture", "texture": "r"}),
+    );
+    assert_eq!(result["isError"], true);
+    assert!(result["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("expected 'albedo'"));
+}
+
+#[test]
+fn v3_projects_open_and_rewrite_as_v4_through_albedo_tools() {
+    let dir = tempdir().unwrap();
+    let fresh = dir.path().join("fresh.terrane");
+    tool_json(
+        "terrane_generate",
+        json!({"out": fresh, "size": 32, "seed": 2}),
+    );
+    let mut bytes = std::fs::read(&fresh).unwrap();
+    let end = bytes.len() - 4;
+    bytes[8..12].copy_from_slice(&3u32.to_le_bytes());
+    let crc = crc32_ieee(&bytes[..end]);
+    bytes[end..].copy_from_slice(&crc.to_le_bytes());
+    let v3 = dir.path().join("old-v3.terrane");
+    std::fs::write(&v3, &bytes).unwrap();
+
+    let before = tool_json("terrane_info", json!({"input": v3}));
+    assert_eq!(before["format_version"], 3);
+    assert!(before["textures"].as_array().unwrap().is_empty());
+    assert_eq!(before["albedo"]["layer_count"], 0);
+
+    let out = dir.path().join("new-v4.terrane");
+    let png = dir.path().join("c.png");
+    make_png(&png, 2, 2, [200, 80, 40]);
+    tool_json(
+        "terrane_texture_import",
+        json!({"project": v3, "out": out, "png": png, "name": "c", "kind": "albedo"}),
+    );
+    let after = tool_json("terrane_info", json!({"input": out}));
+    assert_eq!(after["format_version"], 4);
+    assert_eq!(after["width"], 32);
+    assert_eq!(after["mean"], before["mean"]);
+    assert_eq!(after["min"], before["min"]);
+    assert_eq!(after["max"], before["max"]);
+    assert_eq!(after["textures"].as_array().unwrap().len(), 1);
+    assert_eq!(after["textures"][0]["name"], "c");
 }

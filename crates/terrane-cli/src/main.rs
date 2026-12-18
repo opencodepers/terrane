@@ -14,17 +14,19 @@ fn print_enabled() -> bool {
 }
 use terrane_core::maps::{self, MapKind};
 use terrane_core::{
-    apply_brush, apply_mask_op_sized, blend_generated_with_mask, erode_hydraulic_masked,
-    erode_thermal_masked, format, generate, load_mask_png, mesh, paint_mask, presets,
-    strata_hardness, BrushStroke, BrushTool, ErosionParams, Heightfield, MaskCombine,
-    MaskGenerator, MaskLayer, MaskOp, Meta, NodeGraph, SplatMap, ThermalParams,
+    apply_brush, apply_mask_op_sized, bake_color, blend_generated_with_mask,
+    erode_hydraulic_masked, erode_thermal_masked, format, generate, load_mask_png, mesh,
+    paint_mask, presets, strata_hardness, AlbedoConfig, AlbedoKind, AlbedoLayer, BlendMode,
+    BrushStroke, BrushTool, ErosionParams, Heightfield, LayerMask, MaskCombine, MaskGenerator,
+    MaskLayer, MaskOp, Meta, NodeGraph, NormalConfig, RoughnessConfig, SplatMap, Texture,
+    TextureKind, TextureRef, ThermalParams,
 };
 
 #[derive(Parser, Debug)]
 #[command(
     name = "terrane",
     version,
-    about = "Terrane: free, MIT, native terrain studio. Procedural heightfields, erosion, editable masks, splat maps, node graph, maps, meshes and offscreen renders."
+    about = "Terrane: free, MIT, native terrain studio. Procedural heightfields, erosion, editable masks, splat maps, PNG textures, albedo colour layers, baked material channels, node graph, maps, meshes and offscreen renders."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -60,6 +62,12 @@ enum Command {
     Mask(MaskArgs),
     /// Assign material weights and export splat maps
     Splat(SplatArgs),
+    /// Import and list PNG textures in a project
+    Texture(TextureArgs),
+    /// Edit the albedo colour layer stack and material channels
+    Albedo(AlbedoArgs),
+    /// Bake colour, roughness and normal maps at grid resolution
+    Bake(BakeArgs),
     /// Run a JSON file of jobs
     Batch(BatchArgs),
     /// Run the built-in MCP server over stdio
@@ -327,7 +335,7 @@ struct MapsArgs {
     /// Output directory
     #[arg(long)]
     out_dir: PathBuf,
-    /// Comma-separated maps: height,shaded,colour,flow,erosion,deposition,wetness
+    /// Comma-separated maps: height,shaded,colour,albedo,flow,erosion,deposition,wetness
     #[arg(long)]
     maps: Option<String>,
     /// Write derivative maps as 8-bit grayscale instead of colour ramps
@@ -349,7 +357,7 @@ struct ExportArgs {
     /// Format: png16, png8, raw16, raw32, obj, stl
     #[arg(long)]
     format: String,
-    /// Map for png8: height, shaded, colour, flow, erosion, deposition, wetness
+    /// Map for png8: height, shaded, colour, albedo, flow, erosion, deposition, wetness
     #[arg(long)]
     map: Option<String>,
     /// Mesh vertex stride (default automatic)
@@ -835,6 +843,263 @@ struct SplatListArgs {
     /// Input .terrane project
     #[arg(long = "in")]
     input: PathBuf,
+    /// Print JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct TextureArgs {
+    #[command(subcommand)]
+    command: TextureCommand,
+}
+
+#[derive(Subcommand, Debug)]
+enum TextureCommand {
+    /// Import a PNG as an albedo, roughness or normal texture
+    Import(TextureImportArgs),
+    /// List textures stored in a project
+    List(TextureListArgs),
+}
+
+#[derive(Args, Debug)]
+struct TextureImportArgs {
+    /// Input .terrane project (positional or --in)
+    input: Option<PathBuf>,
+    /// PNG file to import (positional or --png)
+    png: Option<PathBuf>,
+    /// Input .terrane project
+    #[arg(long = "in")]
+    input_flag: Option<PathBuf>,
+    /// PNG file to import
+    #[arg(long = "png")]
+    png_flag: Option<PathBuf>,
+    /// Output .terrane project (default: overwrite input)
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Texture name
+    #[arg(long)]
+    name: String,
+    /// Texture kind: albedo, roughness, normal
+    #[arg(long, default_value = "albedo")]
+    kind: String,
+    /// Replace an existing texture with the same name
+    #[arg(long)]
+    replace: bool,
+    /// Print JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct TextureListArgs {
+    /// Input .terrane project
+    #[arg(long = "in")]
+    input: PathBuf,
+    /// Print JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct AlbedoArgs {
+    #[command(subcommand)]
+    command: AlbedoCommand,
+}
+
+#[derive(Subcommand, Debug)]
+#[allow(clippy::large_enum_variant)]
+enum AlbedoCommand {
+    /// Add, replace or remove an albedo layer
+    Layer(AlbedoLayerArgs),
+    /// List albedo layers and material channel settings
+    List(AlbedoListArgs),
+    /// Set the roughness channel
+    Roughness(AlbedoRoughnessArgs),
+    /// Set the normal channel
+    Normal(AlbedoNormalArgs),
+    /// Remove all albedo layers (and optionally reset the channels)
+    Clear(AlbedoClearArgs),
+}
+
+#[derive(Args, Debug)]
+struct AlbedoLayerArgs {
+    /// Input .terrane project
+    #[arg(long = "in")]
+    input: PathBuf,
+    /// Output .terrane project (default: overwrite input)
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Layer name
+    #[arg(long)]
+    name: String,
+    /// Layer kind: colour, slope, height, noise, splat-mask, texture
+    #[arg(long)]
+    kind: Option<String>,
+    /// Remove the named layer instead of adding it
+    #[arg(long)]
+    remove: bool,
+    /// sRGB colour as r,g,b in 0..1
+    #[arg(long)]
+    color: Option<String>,
+    /// Noise colour at 0 as r,g,b in 0..1
+    #[arg(long)]
+    color_a: Option<String>,
+    /// Noise colour at 1 as r,g,b in 0..1
+    #[arg(long)]
+    color_b: Option<String>,
+    /// Slope lower angle in degrees
+    #[arg(long)]
+    min_deg: Option<f32>,
+    /// Slope upper angle in degrees
+    #[arg(long)]
+    max_deg: Option<f32>,
+    /// Height lower bound
+    #[arg(long)]
+    low: Option<f32>,
+    /// Height upper bound
+    #[arg(long)]
+    high: Option<f32>,
+    /// Splat material name for splat-mask layers
+    #[arg(long)]
+    material: Option<String>,
+    /// Stored texture name for texture layers
+    #[arg(long)]
+    texture: Option<String>,
+    /// Texture repeats across the tile
+    #[arg(long)]
+    tiling: Option<f32>,
+    /// Extra texture zoom multiplier
+    #[arg(long)]
+    scale: Option<f32>,
+    /// Texture rotation in degrees
+    #[arg(long)]
+    rotation: Option<f32>,
+    /// Disable triplanar projection (use planar top projection)
+    #[arg(long)]
+    planar: bool,
+    /// Noise frequency in cycles across the terrain
+    #[arg(long)]
+    frequency: Option<f32>,
+    /// Noise octaves
+    #[arg(long)]
+    octaves: Option<u32>,
+    /// Noise frequency multiplier per octave
+    #[arg(long)]
+    lacunarity: Option<f32>,
+    /// Noise amplitude multiplier per octave
+    #[arg(long)]
+    gain: Option<f32>,
+    /// Noise seed
+    #[arg(long)]
+    seed: Option<u64>,
+    /// Layer opacity in 0..1
+    #[arg(long)]
+    opacity: Option<f32>,
+    /// Blend mode: normal, multiply, add, screen, overlay
+    #[arg(long)]
+    blend: Option<String>,
+    /// Mask layer that scales the layer opacity
+    #[arg(long)]
+    mask: Option<String>,
+    /// Splat material whose weight scales the layer opacity
+    #[arg(long)]
+    splat_mask: Option<String>,
+    /// Add the layer disabled
+    #[arg(long)]
+    disabled: bool,
+    /// Print JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct AlbedoListArgs {
+    /// Input .terrane project
+    #[arg(long = "in")]
+    input: PathBuf,
+    /// Print JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct AlbedoRoughnessArgs {
+    /// Input .terrane project
+    #[arg(long = "in")]
+    input: PathBuf,
+    /// Output .terrane project (default: overwrite input)
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Constant roughness in 0..1
+    #[arg(long)]
+    base: Option<f32>,
+    /// Roughness texture name
+    #[arg(long)]
+    texture: Option<String>,
+    /// Remove the roughness texture
+    #[arg(long)]
+    clear_texture: bool,
+    /// Strength of the texture deviation from 0.5
+    #[arg(long)]
+    strength: Option<f32>,
+    /// Print JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct AlbedoNormalArgs {
+    /// Input .terrane project
+    #[arg(long = "in")]
+    input: PathBuf,
+    /// Output .terrane project (default: overwrite input)
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Normal texture name
+    #[arg(long)]
+    texture: Option<String>,
+    /// Remove the normal texture
+    #[arg(long)]
+    clear_texture: bool,
+    /// Normal strength in 0..4
+    #[arg(long)]
+    strength: Option<f32>,
+    /// Print JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct AlbedoClearArgs {
+    /// Input .terrane project
+    #[arg(long = "in")]
+    input: PathBuf,
+    /// Output .terrane project (default: overwrite input)
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Also reset roughness and normal channels to defaults
+    #[arg(long)]
+    all: bool,
+    /// Print JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct BakeArgs {
+    /// Input .terrane project
+    #[arg(long = "in")]
+    input: PathBuf,
+    /// Output albedo (colour map) PNG
+    #[arg(long)]
+    out: PathBuf,
+    /// Optional output roughness PNG
+    #[arg(long)]
+    roughness: Option<PathBuf>,
+    /// Optional output normal map PNG
+    #[arg(long)]
+    normal: Option<PathBuf>,
     /// Print JSON
     #[arg(long)]
     json: bool,
@@ -1359,6 +1624,12 @@ fn cmd_info(args: InfoArgs) -> Result<Value> {
             json!({"name": m.name, "min": min, "max": max, "mean": mean})
         }).collect::<Vec<_>>(),
         "splat": project.splat.as_ref().map(|s| json!({"materials": s.materials})),
+        "textures": texture_summary(&project),
+        "albedo": {
+            "layers": albedo_layers_json(&project.albedo),
+            "roughness": {"base": project.albedo.roughness.base, "texture": texture_ref_json(&project.albedo.roughness.texture), "strength": project.albedo.roughness.strength},
+            "normal": {"texture": texture_ref_json(&project.albedo.normal.texture), "strength": project.albedo.normal.strength},
+        },
         "graph": graph,
     });
     if !print_enabled() {
@@ -1419,6 +1690,35 @@ fn cmd_info(args: InfoArgs) -> Result<Value> {
                 s.materials.join(", ")
             ),
             None => println!("Splat:      none"),
+        }
+        if project.textures.is_empty() {
+            println!("Textures:   none");
+        } else {
+            println!(
+                "Textures:   {} ({})",
+                project.textures.len(),
+                project
+                    .textures
+                    .iter()
+                    .map(|t| format!("{}:{} {}x{}", t.name, t.kind.as_str(), t.width, t.height))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
+        if project.albedo.layers.is_empty() {
+            println!("Albedo:     no layers");
+        } else {
+            println!(
+                "Albedo:     {} layers ({})",
+                project.albedo.layers.len(),
+                project
+                    .albedo
+                    .layers
+                    .iter()
+                    .map(|l| format!("{}:{}", l.name, l.kind.kind()))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
         }
     }
     Ok(value)
@@ -2154,6 +2454,590 @@ fn cmd_splat_list(args: SplatListArgs) -> Result<Value> {
     Ok(value)
 }
 
+fn parse_texture_kind(s: &str) -> Result<TextureKind> {
+    match s.to_ascii_lowercase().as_str() {
+        "albedo" | "colour" | "color" => Ok(TextureKind::Albedo),
+        "roughness" | "rough" => Ok(TextureKind::Roughness),
+        "normal" => Ok(TextureKind::Normal),
+        other => bail!("unknown texture kind '{other}' (choose albedo, roughness, normal)"),
+    }
+}
+
+fn parse_color_flag(s: &str, flag: &str) -> Result<[f32; 3]> {
+    let parts: Vec<&str> = s.split(',').map(|p| p.trim()).collect();
+    if parts.len() != 3 {
+        bail!("{flag} needs three comma-separated values r,g,b in 0..1, got '{s}'");
+    }
+    let mut out = [0.0f32; 3];
+    for (i, part) in parts.iter().enumerate() {
+        let v: f32 = part
+            .parse()
+            .map_err(|_| anyhow!("{flag} value '{part}' is not a number"))?;
+        if !v.is_finite() || !(0.0..=1.0).contains(&v) {
+            bail!("{flag} channels must be between 0 and 1, got {v}");
+        }
+        out[i] = v;
+    }
+    Ok(out)
+}
+
+fn parse_blend_mode(s: &str) -> Result<BlendMode> {
+    match s.to_ascii_lowercase().as_str() {
+        "normal" => Ok(BlendMode::Normal),
+        "multiply" | "mul" => Ok(BlendMode::Multiply),
+        "add" | "additive" => Ok(BlendMode::Add),
+        "screen" => Ok(BlendMode::Screen),
+        "overlay" => Ok(BlendMode::Overlay),
+        other => {
+            bail!("unknown blend mode '{other}' (choose normal, multiply, add, screen, overlay)")
+        }
+    }
+}
+
+fn texture_summary(project: &format::Project) -> Vec<Value> {
+    project
+        .textures
+        .iter()
+        .map(|t| {
+            json!({
+                "name": t.name,
+                "kind": t.kind.as_str(),
+                "width": t.width,
+                "height": t.height,
+            })
+        })
+        .collect()
+}
+
+fn albedo_layers_json(config: &AlbedoConfig) -> Value {
+    serde_json::to_value(&config.layers).unwrap_or_else(|_| json!([]))
+}
+
+fn texture_ref_json(t: &Option<TextureRef>) -> Value {
+    t.as_ref()
+        .map(|r| serde_json::to_value(r).unwrap_or(Value::Null))
+        .unwrap_or(Value::Null)
+}
+
+fn cmd_texture_import(args: TextureImportArgs) -> Result<Value> {
+    let started = Instant::now();
+    let input = args
+        .input
+        .clone()
+        .or(args.input_flag.clone())
+        .ok_or_else(|| anyhow!("give the project path as a positional argument or --in"))?;
+    let png = args
+        .png
+        .clone()
+        .or(args.png_flag.clone())
+        .ok_or_else(|| anyhow!("give the PNG path as a positional argument or --png"))?;
+    let kind = parse_texture_kind(&args.kind)?;
+    let mut project =
+        format::load_project(&input).with_context(|| format!("cannot load {}", input.display()))?;
+    let texture = Texture::from_png(&png, &args.name, kind).map_err(|e| anyhow!("{e}"))?;
+    let existing = project.textures.iter().position(|t| t.name == args.name);
+    let replaced = if let Some(i) = existing {
+        if !args.replace {
+            bail!(
+                "texture '{}' already exists in {} (use --replace to overwrite it)",
+                args.name,
+                input.display()
+            );
+        }
+        project.textures[i] = texture.clone();
+        true
+    } else {
+        project.textures.push(texture.clone());
+        false
+    };
+    let out = args.out.clone().unwrap_or_else(|| input.clone());
+    format::save_project(&out, &project).context("cannot save .terrane file")?;
+    let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+    let value = json!({
+        "input": input.display().to_string(),
+        "output": out.display().to_string(),
+        "project": out.display().to_string(),
+        "texture": {"name": texture.name, "kind": texture.kind.as_str(), "width": texture.width, "height": texture.height},
+        "replaced": replaced,
+        "textures": texture_summary(&project),
+        "elapsed_ms": elapsed,
+    });
+    if !print_enabled() {
+        return Ok(value);
+    }
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&value)?);
+    } else {
+        println!(
+            "Imported texture '{}' ({} {}x{}) into {} in {:.0} ms",
+            texture.name,
+            texture.kind.as_str(),
+            texture.width,
+            texture.height,
+            out.display(),
+            elapsed
+        );
+    }
+    Ok(value)
+}
+
+fn cmd_texture_list(args: TextureListArgs) -> Result<Value> {
+    let project = format::load_project(&args.input)
+        .with_context(|| format!("cannot load {}", args.input.display()))?;
+    let textures = texture_summary(&project);
+    let value = json!({
+        "input": args.input.display().to_string(),
+        "count": textures.len(),
+        "textures": textures,
+    });
+    if !print_enabled() {
+        return Ok(value);
+    }
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&value)?);
+    } else if project.textures.is_empty() {
+        println!("No textures in {}", args.input.display());
+    } else {
+        println!("Textures in {}:", args.input.display());
+        for t in &project.textures {
+            println!(
+                "  {:<16} {:<10} {}x{}",
+                t.name,
+                t.kind.as_str(),
+                t.width,
+                t.height
+            );
+        }
+    }
+    Ok(value)
+}
+
+fn cmd_albedo_layer(args: AlbedoLayerArgs) -> Result<Value> {
+    let started = Instant::now();
+    let mut project = format::load_project(&args.input)
+        .with_context(|| format!("cannot load {}", args.input.display()))?;
+    let out = args.out.clone().unwrap_or_else(|| args.input.clone());
+    if args.remove {
+        let before = project.albedo.layers.len();
+        project.albedo.layers.retain(|l| l.name != args.name);
+        if project.albedo.layers.len() == before {
+            bail!("albedo layer '{}' does not exist", args.name);
+        }
+        format::save_project(&out, &project).context("cannot save .terrane file")?;
+        let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+        let value = json!({
+            "input": args.input.display().to_string(),
+            "output": out.display().to_string(),
+            "project": out.display().to_string(),
+            "removed": args.name,
+            "layer": Value::Null,
+            "layers": albedo_layers_json(&project.albedo),
+            "elapsed_ms": elapsed,
+        });
+        if !print_enabled() {
+            return Ok(value);
+        }
+        if args.json {
+            println!("{}", serde_json::to_string_pretty(&value)?);
+        } else {
+            println!(
+                "Removed albedo layer '{}' from {} in {:.0} ms",
+                args.name,
+                out.display(),
+                elapsed
+            );
+        }
+        return Ok(value);
+    }
+    let kind_raw = args
+        .kind
+        .clone()
+        .ok_or_else(|| anyhow!("--kind is required to add an albedo layer"))?;
+    let kind_name = kind_raw.to_ascii_lowercase();
+    let require_color = |flag: &str, value: &Option<String>| -> Result<[f32; 3]> {
+        let s = value
+            .as_ref()
+            .ok_or_else(|| anyhow!("--{flag} is required for --kind {kind_name}"))?;
+        parse_color_flag(s, &format!("--{flag}"))
+    };
+    let kind = match kind_name.as_str() {
+        "colour" | "color" => AlbedoKind::Colour {
+            color: require_color("color", &args.color)?,
+        },
+        "slope" => AlbedoKind::Slope {
+            min_deg: args.min_deg.unwrap_or(0.0),
+            max_deg: args.max_deg.unwrap_or(60.0),
+            color: require_color("color", &args.color)?,
+        },
+        "height" => AlbedoKind::Height {
+            low: args.low.unwrap_or(0.0),
+            high: args.high.unwrap_or(1.0),
+            color: require_color("color", &args.color)?,
+        },
+        "noise" => AlbedoKind::Noise {
+            seed: args.seed.unwrap_or(1),
+            frequency: args.frequency.unwrap_or(4.0),
+            octaves: args.octaves.unwrap_or(5),
+            lacunarity: args.lacunarity.unwrap_or(2.0),
+            gain: args.gain.unwrap_or(0.5),
+            color_a: match &args.color_a {
+                Some(s) => parse_color_flag(s, "--color-a")?,
+                None => [0.0, 0.0, 0.0],
+            },
+            color_b: match &args.color_b {
+                Some(s) => parse_color_flag(s, "--color-b")?,
+                None => [1.0, 1.0, 1.0],
+            },
+        },
+        "splat-mask" | "splat_mask" | "splat" => AlbedoKind::SplatMask {
+            material: args
+                .material
+                .clone()
+                .ok_or_else(|| anyhow!("--material is required for --kind splat-mask"))?,
+            color: require_color("color", &args.color)?,
+        },
+        "texture" => AlbedoKind::Texture {
+            texture: args
+                .texture
+                .clone()
+                .ok_or_else(|| anyhow!("--texture is required for --kind texture"))?,
+            tiling: args.tiling.unwrap_or(1.0),
+            scale: args.scale.unwrap_or(1.0),
+            rotation_deg: args.rotation.unwrap_or(0.0),
+            triplanar: !args.planar,
+        },
+        other => bail!(
+            "unknown albedo layer kind '{other}' (choose colour, slope, height, noise, splat-mask, texture)"
+        ),
+    };
+    if args.mask.is_some() && args.splat_mask.is_some() {
+        bail!("use either --mask or --splat-mask, not both");
+    }
+    let mask = match (&args.mask, &args.splat_mask) {
+        (Some(name), None) => Some(LayerMask::Mask { name: name.clone() }),
+        (None, Some(material)) => Some(LayerMask::Splat {
+            material: material.clone(),
+        }),
+        _ => None,
+    };
+    let blend = match &args.blend {
+        Some(s) => parse_blend_mode(s)?,
+        None => BlendMode::Normal,
+    };
+    let layer = AlbedoLayer {
+        name: args.name.clone(),
+        kind,
+        opacity: args.opacity.unwrap_or(1.0),
+        blend,
+        mask,
+        enabled: !args.disabled,
+    };
+    let existing = project
+        .albedo
+        .layers
+        .iter()
+        .position(|l| l.name == args.name);
+    let replaced = if let Some(i) = existing {
+        project.albedo.layers[i] = layer.clone();
+        true
+    } else {
+        project.albedo.layers.push(layer.clone());
+        false
+    };
+    format::save_project(&out, &project).context("cannot save .terrane file")?;
+    let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+    let layer_value = serde_json::to_value(&layer).unwrap_or(Value::Null);
+    let value = json!({
+        "input": args.input.display().to_string(),
+        "output": out.display().to_string(),
+        "project": out.display().to_string(),
+        "replaced": replaced,
+        "layer": layer_value,
+        "layers": albedo_layers_json(&project.albedo),
+        "elapsed_ms": elapsed,
+    });
+    if !print_enabled() {
+        return Ok(value);
+    }
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&value)?);
+    } else {
+        println!(
+            "{} albedo layer '{}' ({}) in {} ({} layers) in {:.0} ms",
+            if replaced { "Updated" } else { "Added" },
+            layer.name,
+            layer.kind.kind(),
+            out.display(),
+            project.albedo.layers.len(),
+            elapsed
+        );
+    }
+    Ok(value)
+}
+
+fn cmd_albedo_list(args: AlbedoListArgs) -> Result<Value> {
+    let project = format::load_project(&args.input)
+        .with_context(|| format!("cannot load {}", args.input.display()))?;
+    let layers = albedo_layers_json(&project.albedo);
+    let value = json!({
+        "input": args.input.display().to_string(),
+        "count": project.albedo.layers.len(),
+        "layers": layers,
+        "roughness": {"base": project.albedo.roughness.base, "texture": texture_ref_json(&project.albedo.roughness.texture), "strength": project.albedo.roughness.strength},
+        "normal": {"texture": texture_ref_json(&project.albedo.normal.texture), "strength": project.albedo.normal.strength},
+    });
+    if !print_enabled() {
+        return Ok(value);
+    }
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&value)?);
+    } else if project.albedo.layers.is_empty() {
+        println!("No albedo layers in {}", args.input.display());
+    } else {
+        println!("Albedo layers in {}:", args.input.display());
+        for (i, l) in project.albedo.layers.iter().enumerate() {
+            println!(
+                "  [{}] {:<16} {:<10} opacity {:.2} blend {}{}",
+                i,
+                l.name,
+                l.kind.kind(),
+                l.opacity,
+                l.blend.as_str(),
+                if l.enabled { "" } else { " (disabled)" }
+            );
+        }
+    }
+    Ok(value)
+}
+
+fn cmd_albedo_roughness(args: AlbedoRoughnessArgs) -> Result<Value> {
+    let started = Instant::now();
+    if args.texture.is_some() && args.clear_texture {
+        bail!("use either --texture or --clear-texture, not both");
+    }
+    let mut project = format::load_project(&args.input)
+        .with_context(|| format!("cannot load {}", args.input.display()))?;
+    if let Some(base) = args.base {
+        project.albedo.roughness.base = base;
+    }
+    if let Some(texture) = &args.texture {
+        let mut tref = TextureRef::new(texture.clone());
+        if let Some(old) = &project.albedo.roughness.texture {
+            tref.tiling = old.tiling;
+            tref.scale = old.scale;
+            tref.rotation_deg = old.rotation_deg;
+            tref.triplanar = old.triplanar;
+        }
+        project.albedo.roughness.texture = Some(tref);
+    }
+    if args.clear_texture {
+        project.albedo.roughness.texture = None;
+    }
+    if let Some(strength) = args.strength {
+        project.albedo.roughness.strength = strength;
+    }
+    let out = args.out.clone().unwrap_or_else(|| args.input.clone());
+    format::save_project(&out, &project).context("cannot save .terrane file")?;
+    let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+    let rough = &project.albedo.roughness;
+    let value = json!({
+        "input": args.input.display().to_string(),
+        "output": out.display().to_string(),
+        "project": out.display().to_string(),
+        "roughness": {"base": rough.base, "texture": texture_ref_json(&rough.texture), "strength": rough.strength},
+        "elapsed_ms": elapsed,
+    });
+    if !print_enabled() {
+        return Ok(value);
+    }
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&value)?);
+    } else {
+        println!(
+            "Roughness in {}: base {:.3}, strength {:.3}, texture {}",
+            out.display(),
+            rough.base,
+            rough.strength,
+            rough
+                .texture
+                .as_ref()
+                .map(|t| t.texture.as_str())
+                .unwrap_or("none")
+        );
+    }
+    Ok(value)
+}
+
+fn cmd_albedo_normal(args: AlbedoNormalArgs) -> Result<Value> {
+    let started = Instant::now();
+    if args.texture.is_some() && args.clear_texture {
+        bail!("use either --texture or --clear-texture, not both");
+    }
+    let mut project = format::load_project(&args.input)
+        .with_context(|| format!("cannot load {}", args.input.display()))?;
+    if let Some(texture) = &args.texture {
+        let mut tref = TextureRef::new(texture.clone());
+        if let Some(old) = &project.albedo.normal.texture {
+            tref.tiling = old.tiling;
+            tref.scale = old.scale;
+            tref.rotation_deg = old.rotation_deg;
+            tref.triplanar = old.triplanar;
+        }
+        project.albedo.normal.texture = Some(tref);
+    }
+    if args.clear_texture {
+        project.albedo.normal.texture = None;
+    }
+    if let Some(strength) = args.strength {
+        project.albedo.normal.strength = strength;
+    }
+    let out = args.out.clone().unwrap_or_else(|| args.input.clone());
+    format::save_project(&out, &project).context("cannot save .terrane file")?;
+    let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+    let normal = &project.albedo.normal;
+    let value = json!({
+        "input": args.input.display().to_string(),
+        "output": out.display().to_string(),
+        "project": out.display().to_string(),
+        "normal": {"texture": texture_ref_json(&normal.texture), "strength": normal.strength},
+        "elapsed_ms": elapsed,
+    });
+    if !print_enabled() {
+        return Ok(value);
+    }
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&value)?);
+    } else {
+        println!(
+            "Normal in {}: strength {:.3}, texture {}",
+            out.display(),
+            normal.strength,
+            normal
+                .texture
+                .as_ref()
+                .map(|t| t.texture.as_str())
+                .unwrap_or("none")
+        );
+    }
+    Ok(value)
+}
+
+fn cmd_albedo_clear(args: AlbedoClearArgs) -> Result<Value> {
+    let started = Instant::now();
+    let mut project = format::load_project(&args.input)
+        .with_context(|| format!("cannot load {}", args.input.display()))?;
+    let removed = project.albedo.layers.len();
+    project.albedo.layers.clear();
+    if args.all {
+        project.albedo.roughness = RoughnessConfig::default();
+        project.albedo.normal = NormalConfig::default();
+    }
+    let out = args.out.clone().unwrap_or_else(|| args.input.clone());
+    format::save_project(&out, &project).context("cannot save .terrane file")?;
+    let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+    let value = json!({
+        "input": args.input.display().to_string(),
+        "output": out.display().to_string(),
+        "project": out.display().to_string(),
+        "removed": removed,
+        "layers": 0,
+        "channels_reset": args.all,
+        "elapsed_ms": elapsed,
+    });
+    if !print_enabled() {
+        return Ok(value);
+    }
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&value)?);
+    } else {
+        println!(
+            "Cleared {removed} albedo layers from {} in {:.0} ms",
+            out.display(),
+            elapsed
+        );
+    }
+    Ok(value)
+}
+
+fn cmd_bake(args: BakeArgs) -> Result<Value> {
+    let started = Instant::now();
+    let project = format::load_project(&args.input)
+        .with_context(|| format!("cannot load {}", args.input.display()))?;
+    let hf = &project.heightfield;
+    let baked = bake_color(
+        hf,
+        &project.masks,
+        project.splat.as_ref(),
+        &project.textures,
+        &project.albedo,
+    )
+    .map_err(|e| anyhow!("{e}"))?;
+    if let Some(parent) = args.out.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    baked
+        .save_albedo_png(&args.out)
+        .map_err(|e| anyhow!("{e}"))?;
+    let mut roughness_path: Option<String> = None;
+    let mut normal_path: Option<String> = None;
+    if let Some(path) = &args.roughness {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        baked.save_roughness_png(path).map_err(|e| anyhow!("{e}"))?;
+        roughness_path = Some(path.display().to_string());
+    }
+    if let Some(path) = &args.normal {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        baked.save_normal_png(path).map_err(|e| anyhow!("{e}"))?;
+        normal_path = Some(path.display().to_string());
+    }
+    let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+    let bytes = std::fs::metadata(&args.out)?.len();
+    let value = json!({
+        "input": args.input.display().to_string(),
+        "output": args.out.display().to_string(),
+        "width": baked.width,
+        "height": baked.height,
+        "albedo": args.out.display().to_string(),
+        "roughness": roughness_path,
+        "normal": normal_path,
+        "layers": project.albedo.layers.len(),
+        "bytes": bytes,
+        "elapsed_ms": elapsed,
+    });
+    if !print_enabled() {
+        return Ok(value);
+    }
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&value)?);
+    } else {
+        println!(
+            "Baked {}x{} colour map ({} layers, {:.0} ms) -> {}",
+            baked.width,
+            baked.height,
+            project.albedo.layers.len(),
+            elapsed,
+            args.out.display()
+        );
+        if let Some(p) = &roughness_path {
+            println!("  roughness: {p}");
+        }
+        if let Some(p) = &normal_path {
+            println!("  normal:    {p}");
+        }
+    }
+    Ok(value)
+}
+
 fn yes_no(v: bool) -> &'static str {
     if v {
         "yes"
@@ -2163,23 +3047,41 @@ fn yes_no(v: bool) -> &'static str {
 }
 
 fn cmd_maps(args: MapsArgs) -> Result<Value> {
-    let hf = format::load(&args.input)
+    let project = format::load_project(&args.input)
         .with_context(|| format!("cannot load {}", args.input.display()))?;
+    let hf = project.heightfield.clone();
     let explicit = args.maps.is_some();
-    let kinds: Vec<MapKind> = match &args.maps {
-        None => vec![
-            MapKind::Height,
-            MapKind::Shaded,
-            MapKind::Colour,
-            MapKind::Flow,
-            MapKind::Erosion,
-            MapKind::Deposition,
-            MapKind::Wetness,
-        ],
+    let is_albedo_name = |name: &str| {
+        matches!(
+            name.to_ascii_lowercase().as_str(),
+            "albedo" | "baked" | "material"
+        )
+    };
+    let mut kinds: Vec<(String, Option<MapKind>)> = match &args.maps {
+        None => {
+            let mut v: Vec<(String, Option<MapKind>)> = vec![
+                ("height".into(), Some(MapKind::Height)),
+                ("shaded".into(), Some(MapKind::Shaded)),
+                ("colour".into(), Some(MapKind::Colour)),
+                ("flow".into(), Some(MapKind::Flow)),
+                ("erosion".into(), Some(MapKind::Erosion)),
+                ("deposition".into(), Some(MapKind::Deposition)),
+                ("wetness".into(), Some(MapKind::Wetness)),
+            ];
+            if !project.albedo.is_empty() || project.splat.is_some() {
+                v.push(("albedo".into(), None));
+            }
+            v
+        }
         Some(list) => {
             let mut v = Vec::new();
             for name in list.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()) {
-                v.push(MapKind::parse(name).map_err(|e| anyhow!("{e}"))?);
+                if is_albedo_name(name) {
+                    v.push(("albedo".into(), None));
+                } else {
+                    let kind = MapKind::parse(name).map_err(|e| anyhow!("{e}"))?;
+                    v.push((kind.name().to_string(), Some(kind)));
+                }
             }
             if v.is_empty() {
                 bail!("--maps is empty");
@@ -2192,7 +3094,22 @@ fn cmd_maps(args: MapsArgs) -> Result<Value> {
     let started = Instant::now();
     let mut files = Vec::new();
     let mut skipped = Vec::new();
-    for kind in kinds {
+    for (kind_name, kind) in kinds.drain(..) {
+        let Some(kind) = kind else {
+            // Baked albedo colour map from the layer stack.
+            let baked = bake_color(
+                &hf,
+                &project.masks,
+                project.splat.as_ref(),
+                &project.textures,
+                &project.albedo,
+            )
+            .map_err(|e| anyhow!("{e}"))?;
+            let path = args.out_dir.join("albedo.png");
+            baked.save_albedo_png(&path).map_err(|e| anyhow!("{e}"))?;
+            files.push(json!(path.display().to_string()));
+            continue;
+        };
         let needs_maps = matches!(
             kind,
             MapKind::Flow | MapKind::Erosion | MapKind::Deposition | MapKind::Wetness
@@ -2219,6 +3136,7 @@ fn cmd_maps(args: MapsArgs) -> Result<Value> {
         let path = args.out_dir.join(name);
         maps::save_map_png(&hf, kind, &path, !args.grey).map_err(|e| anyhow!("{e}"))?;
         files.push(json!(path.display().to_string()));
+        let _ = kind_name;
     }
     let elapsed = started.elapsed().as_secs_f64() * 1000.0;
     let value = json!({
@@ -2258,8 +3176,9 @@ fn cmd_maps(args: MapsArgs) -> Result<Value> {
 }
 
 fn cmd_export(args: ExportArgs) -> Result<Value> {
-    let hf = format::load(&args.input)
+    let project = format::load_project(&args.input)
         .with_context(|| format!("cannot load {}", args.input.display()))?;
+    let hf = project.heightfield.clone();
     let fmt = args.format.to_ascii_lowercase();
     let started = Instant::now();
     let mut stride_used: Option<usize> = None;
@@ -2267,10 +3186,28 @@ fn cmd_export(args: ExportArgs) -> Result<Value> {
     match fmt.as_str() {
         "png16" => maps::save_heightmap_png(&hf, &args.out).map_err(|e| anyhow!("{e}"))?,
         "png8" => {
-            let kind = MapKind::parse(args.map.as_deref().unwrap_or("shaded"))
+            let map_name = args.map.as_deref().unwrap_or("shaded");
+            if matches!(
+                map_name.to_ascii_lowercase().as_str(),
+                "albedo" | "baked" | "material"
+            ) {
+                let baked = bake_color(
+                    &hf,
+                    &project.masks,
+                    project.splat.as_ref(),
+                    &project.textures,
+                    &project.albedo,
+                )
                 .map_err(|e| anyhow!("{e}"))?;
-            map_used = Some(kind.name().to_string());
-            maps::save_map_png(&hf, kind, &args.out, !args.grey).map_err(|e| anyhow!("{e}"))?;
+                map_used = Some("albedo".to_string());
+                baked
+                    .save_albedo_png(&args.out)
+                    .map_err(|e| anyhow!("{e}"))?;
+            } else {
+                let kind = MapKind::parse(map_name).map_err(|e| anyhow!("{e}"))?;
+                map_used = Some(kind.name().to_string());
+                maps::save_map_png(&hf, kind, &args.out, !args.grey).map_err(|e| anyhow!("{e}"))?;
+            }
         }
         "raw16" => maps::save_raw16(&args.out, &hf).map_err(|e| anyhow!("{e}"))?,
         "raw32" => maps::save_raw32(&args.out, &hf).map_err(|e| anyhow!("{e}"))?,
@@ -2324,8 +3261,9 @@ fn cmd_export(args: ExportArgs) -> Result<Value> {
 }
 
 fn cmd_render(args: RenderArgs) -> Result<Value> {
-    let hf = format::load(&args.input)
+    let project = format::load_project(&args.input)
         .with_context(|| format!("cannot load {}", args.input.display()))?;
+    let hf = project.heightfield.clone();
     let mode = match args.mode.to_ascii_lowercase().as_str() {
         "colour" | "color" => terrane_render::RenderMode::Colour,
         "shaded" | "shade" | "clay" => terrane_render::RenderMode::Shaded,
@@ -2338,6 +3276,36 @@ fn cmd_render(args: RenderArgs) -> Result<Value> {
         "gl" | "opengl" => terrane_render::RenderBackend::Gl,
         other => bail!("unknown render backend '{other}' (choose auto, vulkan, gl)"),
     };
+    let material = if mode != terrane_render::RenderMode::Wireframe {
+        let has_albedo = !project.albedo.layers.is_empty();
+        let has_roughness = project.albedo.roughness.texture.is_some()
+            || (project.albedo.roughness.base - 0.55).abs() > 1e-6;
+        let has_normal = project.albedo.normal.texture.is_some();
+        if has_albedo || has_roughness || has_normal {
+            let baked = bake_color(
+                &hf,
+                &project.masks,
+                project.splat.as_ref(),
+                &project.textures,
+                &project.albedo,
+            )
+            .map_err(|e| anyhow!("{e}"))?;
+            Some(
+                terrane_render::MaterialMaps::from_baked(
+                    &baked,
+                    has_albedo,
+                    has_roughness,
+                    has_normal,
+                )
+                .map_err(|e| anyhow!("{e}"))?,
+            )
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let has_material = material.is_some();
     let opts = terrane_render::RenderOptions {
         width: args.width,
         height: args.height,
@@ -2357,6 +3325,7 @@ fn cmd_render(args: RenderArgs) -> Result<Value> {
         exposure: args.exposure,
         haze: args.haze,
         backend,
+        material,
     };
     opts.validate().map_err(|e| anyhow!("{e}"))?;
     let started = Instant::now();
@@ -2370,6 +3339,7 @@ fn cmd_render(args: RenderArgs) -> Result<Value> {
         "mode": format!("{:?}", opts.mode).to_lowercase(),
         "adapter": image.adapter,
         "backend": image.backend,
+        "material": has_material,
         "elapsed_ms": elapsed,
     });
     if !print_enabled() {
@@ -2544,7 +3514,12 @@ fn cmd_batch(args: BatchArgs) -> Result<Value> {
             }
             let mut argv = json_to_cli_args(cmd, obj)
                 .with_context(|| format!("batch job {i} ('{cmd}') has invalid arguments"))?;
-            if cmd == "graph" || cmd == "mask" || cmd == "splat" {
+            if cmd == "graph"
+                || cmd == "mask"
+                || cmd == "splat"
+                || cmd == "texture"
+                || cmd == "albedo"
+            {
                 let action = obj
                     .get("action")
                     .and_then(|v| v.as_str())
@@ -2621,6 +3596,18 @@ fn run(cli: Cli) -> Result<Option<Value>> {
             SplatCommand::Export(e) => cmd_splat_export(e)?,
             SplatCommand::List(l) => cmd_splat_list(l)?,
         })),
+        Command::Texture(a) => Ok(Some(match a.command {
+            TextureCommand::Import(i) => cmd_texture_import(i)?,
+            TextureCommand::List(l) => cmd_texture_list(l)?,
+        })),
+        Command::Albedo(a) => Ok(Some(match a.command {
+            AlbedoCommand::Layer(l) => cmd_albedo_layer(l)?,
+            AlbedoCommand::List(l) => cmd_albedo_list(l)?,
+            AlbedoCommand::Roughness(r) => cmd_albedo_roughness(r)?,
+            AlbedoCommand::Normal(n) => cmd_albedo_normal(n)?,
+            AlbedoCommand::Clear(c) => cmd_albedo_clear(c)?,
+        })),
+        Command::Bake(b) => Ok(Some(cmd_bake(b)?)),
         Command::Batch(a) => Ok(Some(cmd_batch(a)?)),
         Command::Mcp => {
             terrane_mcp::serve_stdio().context("MCP server failed")?;

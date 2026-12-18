@@ -1,6 +1,6 @@
-# Terrane specification (v0.3.0)
+# Terrane specification (v0.4.0)
 
-This document describes what Terrane 0.3.0 stores, computes and guarantees. It
+This document describes what Terrane 0.4.0 stores, computes and guarantees. It
 matches the code in `crates/terrane-core`, `crates/terrane-render`,
 `crates/terrane-cli`, `crates/terrane-mcp` and `crates/terrane-app`.
 
@@ -28,30 +28,34 @@ y / (height - 1) * world_size_m)`.
 Erosion maps (`Maps`) are optional per-cell `f32` arrays with the same shape:
 `erosion`, `deposition`, `flow` and `wetness`, each in `[0, 1]`.
 
-## 2. `.terrane` file format, versions 1, 2 and 3
+## 2. `.terrane` file format, versions 1, 2, 3 and 4
 
 All integers are little-endian. Layout:
 
 | Offset | Size | Content |
 | --- | --- | --- |
 | 0 | 8 | Magic `TERRANE\0` |
-| 8 | 4 | `u32` format version (`1`, `2` or `3`) |
+| 8 | 4 | `u32` format version (`1`, `2`, `3` or `4`) |
 | 12 | 4 | `u32` header length in bytes |
 | 16 | N | UTF-8 JSON header |
-| 16+N | P | `f32` payload, channels in header order |
+| 16+N | P | `f32` payload, channels in header order, then raw texture RGBA8 bytes in `textures` order |
 | 16+N+P | 4 | CRC32 of every byte from offset 0 to the end of the payload |
 
 Version 1 is the 0.1.0 format. Version 2 (0.2.0) has the same preamble, payload
 and checksum, and adds one optional header field, `graph`, holding the node
 graph as a JSON object (section 2.1). Version 3 (0.3.0) keeps the same layout
 and adds optional `masks` and `splat` metadata plus float32 payload channels
-named `mask:<name>` and `splat:<material>` (section 2.3). Readers accept
-versions 1, 2 and 3; writers always write version 3. A version 1 or 2 file
-opens unchanged (with no masks or splat) and is rewritten as version 3 on the
-next save. Version 4 and newer are rejected with a clear "newer" error; version
-0 and older are rejected as "older".
+named `mask:<name>` and `splat:<material>` (section 2.3). Version 4 (0.4.0)
+keeps the v3 float32 channels and appends raw RGBA8 bytes for each texture in
+`textures` order after them, with optional `textures` and `albedo` header
+fields (section 2.4). Readers accept versions 1, 2, 3 and 4; writers always
+write version 4. A version 1, 2 or 3 file opens unchanged and is rewritten as
+version 4 on the next save (textures and albedo are empty). Version 5 and newer
+are rejected with a clear "newer" error; version 0 and older are rejected as
+"older".
 
-Header JSON for version 3 with a graph, masks and a splat map:
+Header JSON for version 4 with a graph, masks, a splat map, one texture and an
+albedo layer:
 
 ```json
 {
@@ -73,13 +77,21 @@ Header JSON for version 3 with a graph, masks and a splat map:
     "connections": []
   },
   "masks": ["ridge", "valley"],
-  "splat": {"materials": ["grass", "rock"]}
+  "splat": {"materials": ["grass", "rock"]},
+  "textures": [{"name": "rock", "kind": "albedo", "width": 256, "height": 256}],
+  "albedo": {
+    "layers": [
+      {"name": "rock", "kind": {"type": "texture", "texture": "rock", "tiling": 2.0, "scale": 1.0, "rotation_deg": 15.0, "triplanar": true}, "opacity": 1.0, "blend": "normal", "enabled": true}
+    ],
+    "roughness": {"base": 0.55, "strength": 0.5},
+    "normal": {"strength": 1.0}
+  }
 }
 ```
 
 Example channel list for that header: `["height", "erosion", "deposition",
 "flow", "wetness", "mask:ridge", "mask:valley", "splat:grass",
-"splat:rock"]`.
+"splat:rock"]`, followed by `256 * 256 * 4` bytes of RGBA8 pixels for `rock`.
 
 - `channels` starts with `height`, then either no erosion maps or all four in
   the order `erosion`, `deposition`, `flow`, `wetness`, then zero or more
@@ -96,6 +108,17 @@ Example channel list for that header: `["height", "erosion", "deposition",
   `width * height` weights normalized so each cell sums to 1.
 - Version 1 and 2 files never contain mask or splat channels; such channels
   in an older version are rejected.
+- `textures` is optional in version 4: ordered list of `{name, kind, width,
+  height}` with `kind` in `albedo`, `roughness`, `normal`; names are non-empty,
+  unique per project and must not contain `:`; dimensions must be positive.
+  Each texture has `width * height * 4` RGBA8 bytes after the float channels in
+  header order.
+- `albedo` is optional in version 4: `AlbedoConfig` (section 2.4). It is
+  omitted when there are no layers and no channel textures. Texture layers and
+  channel texture references must name an existing texture of the matching
+  kind; layer masks must name an existing mask or splat material; layer names
+  must be unique. Headers in version 3 or older containing `textures` or
+  `albedo` are rejected.
 - Files are written buffers-first in one pass (`format::save`,
   `save_with_graph`, `save_project`), and loaded with one read and one checksum
   pass (`format::load`, `load_project`, `parse_project`). Loading or saving a
@@ -113,6 +136,9 @@ Error cases (all return `TerraneError::Format` with a plain message):
 - invalid embedded graph;
 - duplicate or malformed mask/splat names, missing or extra mask/splat
   channels, or splat channels without `splat` metadata;
+- duplicate or malformed texture names, zero texture size, missing albedo
+  texture/mask/splat references, duplicate albedo layer names, or texture or
+  albedo metadata in a file older than version 4;
 - CRC32 mismatch.
 
 ### 2.1 Node graph schema
@@ -274,6 +300,63 @@ still records everywhere; thermal erosion multiplies the relaxation delta per
 cell by `m`. Mask value 0 leaves heights unchanged and mask value 1 matches the
 unmasked result.
 
+## 2.4 Textures, albedo layers and bake
+
+A `Texture` is `{name, kind, width, height, pixels}` with `pixels` RGBA8,
+row-major, length `width * height * 4`. PNG import accepts 8 and 16-bit gray,
+gray-alpha, RGB, RGBA and palette PNGs through the `png` crate (`EXPAND`
+transformations); 16-bit samples use their high byte. `TextureRef` is
+`{texture, tiling, scale, rotation_deg, triplanar}` with `tiling > 0`,
+`scale > 0` and finite rotation; defaults are `1`, `1`, `0`, `true`.
+
+Texture sampling for grid cell `(x, y)` uses tile coordinates
+`u = x / (width - 1)`, `v = y / (height - 1)` (0.5 when a side is 1), frequency
+`tiling * scale`, rotation by `rotation_deg` about `(0.5, 0.5)`, bilinear
+filtering with repeat wrapping across tile edges and clamp within a texel.
+Planar projection samples `(u, v)`. Triplanar projection blends the top
+projection with two side projections using `1 - y_norm` vertically, where
+`y_norm = h * height_scale_m / world_size_m`, weighted by `|n|^4` of the cell
+normal from central height differences (top weight is `|n_y|^4`).
+
+An `AlbedoConfig` is `{layers, roughness, normal}`:
+
+- `layers`: ordered bottom to top, each `{name, kind, opacity, blend, mask?,
+  enabled}`. `opacity` is in `0..=1` (default 1), `blend` is `normal`,
+  `multiply`, `add`, `screen` or `overlay` (default `normal`), `enabled`
+  defaults to true, `mask` is optional and is either `{"type":"mask","name":N}`
+  or `{"type":"splat","material":M}`.
+- Layer kinds (`kind` is tagged by `type`):
+
+| `type` | Fields | Colour and coverage |
+| --- | --- | --- |
+| `colour` | `color: [r,g,b]` in `0..=1` | colour, coverage 1 |
+| `slope` | `min_deg` (0), `max_deg` (60), `color`; `0 <= min_deg < max_deg <= 90` | colour, coverage `clamp((slope_deg - min_deg) / (max_deg - min_deg), 0, 1)` |
+| `height` | `low` (0), `high` (1), `color`; `low < high` | colour, coverage `clamp((h - low) / (high - low), 0, 1)` |
+| `noise` | `seed` (1), `frequency` (4), `octaves` (1..=24, 5), `lacunarity` (> 1, 2), `gain` (0..=1, 0.5), `color_a`, `color_b` | colour `mix(color_a, color_b, 0.5 + 0.5 * fbm2(...))`, coverage 1 |
+| `splat_mask` | `material` (must exist in the splat map), `color` | colour, coverage = splat weight of `material` |
+| `texture` | `texture` (must be an `albedo` texture), `tiling`, `scale`, `rotation_deg`, `triplanar` | sampled RGB, coverage 1 |
+
+- Each layer's alpha is `opacity * coverage * layer_mask_value` (layer mask
+  defaults to 1). `normal` replaces the destination; `multiply`, `add`,
+  `screen` and `overlay` compute the blend with the destination, then the
+  result is mixed linearly by alpha and clamped to `0..=1`.
+- Base colour before layers: normalized splat material preview colours when a
+  splat map exists, otherwise `(0.55, 0.53, 0.50)`.
+- `roughness`: `{base (0.55), texture?: TextureRef, strength (0.5)}` where
+  `texture` must be a `roughness` texture and strength is `0..=4`. Result:
+  `clamp(base + (luma(sample) - 0.5) * strength, 0, 1)` with
+  `luma = 0.2126 r + 0.7152 g + 0.0722 b`.
+- `normal`: `{texture?: TextureRef, strength (1.0)}` where `texture` must be a
+  `normal` texture and strength is `0..=4`. Result per channel:
+  `clamp(0.5 + (sample - 0.5) * strength, 0, 1)`; flat `(128,128,255)` when no
+  texture is present.
+
+`bake_color(heightfield, masks, splat, textures, config)` returns a
+`BakedColor { width, height, albedo: RGB8, roughness: f32, normal: RGB8 }` at
+grid resolution. Each cell is independent, computed in parallel with rayon,
+so bakes are identical for any thread count. PNG export writes 8-bit RGB for
+albedo and normal and 8-bit grayscale for roughness.
+
 ## 3. Generators
 
 All generators take the grid dimensions, the seed and parameters; output is
@@ -414,14 +497,18 @@ strata layers to 1..=512. Output is deterministic for any thread count.
 | Output | Format | Notes |
 | --- | --- | --- |
 | Heightmap PNG (`png16`, map `height`) | 16-bit grayscale PNG, big-endian samples as PNG requires | `round(h * 65535)` |
-| 8-bit PNG maps (`png8` or `maps`) | 8-bit PNG | Shaded, colour, flow, erosion, deposition, wetness; height as 8-bit in `maps` |
+| 8-bit PNG maps (`png8` or `maps`) | 8-bit PNG | Shaded, colour, albedo (baked colour map), flow, erosion, deposition, wetness; height as 8-bit in `maps` |
 | `raw16` | Little-endian `u16` per cell, no header, 65535 = 100% | `round(h * 65535)` |
 | `raw32` | Little-endian `f32` per cell, no header | Raw normalized heights |
 | `obj` | Wavefront OBJ text | `v` and `vn` per vertex, triangles as `f a//a b//b c//c`; world units in metres |
 | `stl` | Binary STL | 80-byte header, triangle count, facets with normals |
 
 Map files written by `terrane maps` are named `heightmap.png`, `shaded.png`,
-`colour.png`, `flow.png`, `erosion.png`, `deposition.png`, `wetness.png`.
+`colour.png`, `albedo.png`, `flow.png`, `erosion.png`, `deposition.png`,
+`wetness.png`. `albedo.png` is the baked colour map; `--maps albedo` (aliases
+`baked`, `material`) selects it and the default list includes it when the
+project has albedo layers or a splat map. `export --format png8 --map albedo`
+writes the same map.
 
 Flow, erosion, deposition and wetness require a hydraulic erosion run; asking
 for them before that returns a clear error telling you to run hydraulic erosion.
@@ -477,6 +564,13 @@ Shading:
 - Background is a vertical sky gradient with a sun glow where the view
   direction nears the sun.
 
+Material channels: `RenderOptions.material` is an optional `MaterialMaps`
+grid (albedo RGB8, roughness f32, normal RGB8, presence flags). When present,
+colour mode uses baked albedo as the surface colour, roughness scales specular
+strength and power (`1 - 0.85 * rough` and specular power `mix(96, 8, rough)`),
+and a present normal map perturbs the shading normal (0.5 neutral leaves it
+unchanged). Without material data the shader output is unchanged.
+
 Backends: `auto` tries Vulkan, Metal and DX12 first, then OpenGL. The native
 backend was chosen because the headless GL path can panic without EGL; `gl` is
 kept as an explicit fallback. On this release's VM the renderer ran on Mesa
@@ -484,22 +578,27 @@ lavapipe (`llvmpipe (LLVM 20.1.2, 256 bits)`, Vulkan) with no display.
 
 ## 8. CLI, MCP and batches
 
-The CLI (`terrane`) has 16 top-level commands: `new`, `gen`, `erode`, `thermal`,
+The CLI (`terrane`) has 19 top-level commands: `new`, `gen`, `erode`, `thermal`,
 `info`, `maps`, `export`, `render`, `set-meta`, `graph` (with subcommands
 `validate` and `run`), `brush`, `mask` (with `generate`, `op`, `paint`,
-`export`, `list`), `splat` (with `assign`, `paint`, `export`, `list`), `batch`,
-`mcp` and `presets`. See [CLI.md](CLI.md).
+`export`, `list`), `splat` (with `assign`, `paint`, `export`, `list`),
+`texture` (with `import`, `list`), `albedo` (with `layer`, `list`, `roughness`,
+`normal`, `clear`), `bake`, `batch`, `mcp` and `presets`. See [CLI.md](CLI.md).
 
 `terrane graph validate (--file graph.json | --in project.terrane)` prints a
 validation report; it exits 1 and lists every error when the graph is invalid.
 `terrane graph run` evaluates a graph from a JSON file or from a project's
 embedded graph and saves a `.terrane` v2 project with the graph embedded.
 `terrane brush` applies one dab to a project and saves it, keeping any embedded
-graph, masks and splat data. `terrane mask` and `terrane splat` edit project
-masks and splat weights; `gen --mask-png PATH`, `erode --mask NAME_OR_PNG` and
+graph, masks, splat, texture and albedo data. `terrane mask` and `terrane
+splat` edit project masks and splat weights; `terrane texture` imports PNG
+textures and lists them; `terrane albedo` edits the colour layer stack and the
+roughness/normal channels; `terrane bake` writes the colour map and optional
+roughness/normal PNGs. `gen --mask-png PATH`, `erode --mask NAME_OR_PNG` and
 `thermal --mask NAME_OR_PNG` apply mask inputs. `info --json` reports
-`format_version` (3), `masks` and `splat` summaries and a `graph` summary
-(`nodes`, `connections`, `output`, `evaluated_nodes`, `node_types`) when present.
+`format_version` (4), `masks`, `splat`, `textures` and `albedo` (`layers`,
+`roughness`, `normal`) summaries and a `graph` summary (`nodes`,
+`connections`, `output`, `evaluated_nodes`, `node_types`) when present.
 
 `batch --file plan.json` runs `{"jobs": [{"cmd": "...", ...}]}` one job at a time
 in a single process. Argument names are the long flags with dashes replaced by
@@ -507,13 +606,15 @@ underscores (`--max-vertices` becomes `max_vertices`, `--out-dir` becomes
 `out_dir`). `batch` and `mcp` cannot be nested.
 
 The MCP server (`terrane mcp` or `terrane-mcp`) speaks newline-delimited
-JSON-RPC 2.0 over stdio with protocol version `2024-11-05`. It has 18 tools:
+JSON-RPC 2.0 over stdio with protocol version `2024-11-05`. It has 26 tools:
 `terrane_list_presets`, `terrane_generate`, `terrane_erode`, `terrane_thermal`,
 `terrane_info`, `terrane_set_meta`, `terrane_maps`, `terrane_export`,
 `terrane_render`, `terrane_graph_validate`, `terrane_graph_run`, `terrane_brush`,
 `terrane_mask_generate`, `terrane_mask_op`, `terrane_mask_paint`,
-`terrane_splat_assign`, `terrane_splat_paint` and `terrane_splat_export`.
-See [MCP.md](MCP.md).
+`terrane_splat_assign`, `terrane_splat_paint`, `terrane_splat_export`,
+`terrane_texture_import`, `terrane_texture_list`, `terrane_albedo_layer`,
+`terrane_albedo_list`, `terrane_albedo_roughness`, `terrane_albedo_normal`,
+`terrane_albedo_clear` and `terrane_bake`. See [MCP.md](MCP.md).
 
 ## 8.1 Editor application (`terrane-app`)
 
@@ -521,7 +622,7 @@ See [MCP.md](MCP.md).
 the workspace only; it adds no UI logic to the other crates.
 
 - **Layout**: 48 px top bar, left tool/parameter panel (up to 292 px), terrain
-  viewport with a compact `MASKS / SPLATS` panel, and right node graph panel
+  viewport with compact `MASKS / SPLATS` and `COLOUR / TEXTURE` panels, and right node graph panel
   (up to 420 px, wider fraction on narrow windows). Minimum window is 960x640;
   the default is 1440x900. Panels never overlap at the minimum size and the
   default graph fits the graph canvas there.
@@ -529,10 +630,11 @@ the workspace only; it adds no UI logic to the other crates.
   live shaded preview drawn by `terrane-render::LiveTerrain` with the same
   terrain shader as `terrane render`, and brush tools raise, lower, smooth,
   flatten, Mask and Splat applied at the cursor with an on-screen brush ring.
-  Tools are keys 1 to 7; V cycles Terrain, Mask and Splat views. Mask view
-  shades the active mask as grayscale albedo; splat view shades weighted
-  material preview colours; water is hidden in both overlay views. One drag is
-  one undo step.
+  Tools are keys 1 to 7; V cycles Terrain, Mask, Splat and Texture views.
+  Mask view shades the active mask as grayscale albedo; splat view shades
+  weighted material preview colours; Texture view shows the baked albedo colour
+  map; water is hidden in overlay views. Terrain and Shaded views use baked
+  material channels when the project has them. One drag is one undo step.
 - **Node graph**: generator, scalar, mask, operation, erosion, thermal,
   mask_generator, mask_operation and output nodes drawn with typed port dots
   and bezier links. Add from the palette, drag to move, click an input/output
@@ -545,10 +647,17 @@ the workspace only; it adds no UI logic to the other crates.
   create noise/height masks, invert or blur a mask, and add mask generator or
   mask operation nodes. Mask and splat edits are stored in the project and
   included in undo snapshots.
-- **Project**: open/save `.terrane` v3 with graph, masks and splat embedded.
-  Version 1 and 2 files open with their heights intact and no masks/splat; v1
-  gets a minimal starter graph. Save validates the project first. Clear fills
-  the active heightfield with 0.5 and clears maps (undoable).
+- **Project**: open/save `.terrane` v4 with graph, masks, splat, textures and
+  albedo embedded. Version 1, 2 and 3 files open with their data intact (no
+  textures/albedo) and rewrite as v4; v1 gets a minimal starter graph. Save
+  validates the project first. Clear fills the active heightfield with 0.5 and
+  clears maps (undoable).
+- **Colour and textures**: the `COLOUR / TEXTURE` panel adds colour layers
+  (cycling palette), cycles layer, blend mode and active layer texture,
+  adjusts opacity and roughness base, toggles and removes layers, and adds a
+  texture layer from the first stored albedo texture. Colour layer and texture
+  edits are in the undo stack. Textures are imported with the CLI or MCP and
+  opened from the project (no PNG file picker in the editor).
 - **Realtime preview**: interactive frames (orbit or brush drag) render the
   terrain shader at a reduced preview resolution; when input stops, the preview
   steps up to a mid resolution and then to full resolution over a few frames.
@@ -558,16 +667,19 @@ the workspace only; it adds no UI logic to the other crates.
   interactive, mid and full preview frames plus mask and splat painting;
   `--smoke --frames N` opens the real window, renders frames, applies a brush
   dab and an undo, checks them, and prints a JSON result before exiting.
-  `--view terrain|mask|splat`, `--mask-name NAME`, `--material NAME` and
-  `--tool mask|splat` choose the snapshot state. `--backend auto|vulkan|gl`
-  selects the wgpu backend. `--version` prints `terrane-app 0.3.0`.
+  `--view terrain|mask|splat|texture`, `--mask-name NAME`, `--material NAME`,
+  `--colour-layer NAME` and `--tool mask|splat` choose the snapshot state.
+  `--backend auto|vulkan|gl` selects the wgpu backend. `--version` prints
+  `terrane-app 0.4.0`.
 - **Undo/redo**: snapshot-based, capped at 32 steps, shared by graph, brush,
   mask and splat edits; one `begin_drag`/`end_drag` records at most one step.
 
 ## 9. Determinism and errors
 
 - Every random value derives from an explicit seed via an integer hash; no
-  global random state and no thread-local random state is used.
+  global random state and no thread-local random state is used. Albedo bakes,
+  texture sampling and colour-map export are deterministic for any thread
+  count.
 - Generators, operations, mask generators and operations, splat normalization
   and export, thermal erosion, maps and mesh export are deterministic for any
   thread count. Hydraulic erosion is deterministic for any thread count at a

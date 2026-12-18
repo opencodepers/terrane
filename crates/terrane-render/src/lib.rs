@@ -42,6 +42,122 @@ pub enum RenderMode {
     Wireframe,
 }
 
+/// Baked material channels at grid resolution: albedo (RGB8), roughness
+/// (`0..=1` per cell) and a tangent-space normal map (RGB8).
+///
+/// Each channel is optional: `has_albedo`, `has_roughness` and `has_normal`
+/// select which channels the renderer blends into the shaded surface. Grid
+/// width and height must match the heightfield.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MaterialMaps {
+    /// Grid width.
+    pub width: usize,
+    /// Grid height.
+    pub height: usize,
+    /// Row-major RGB8 albedo, length `width * height * 3`.
+    pub albedo: Vec<u8>,
+    /// Row-major roughness in `0..=1`, length `width * height`.
+    pub roughness: Vec<f32>,
+    /// Row-major RGB8 tangent-space normal map, length `width * height * 3`.
+    pub normal: Vec<u8>,
+    /// Blend the albedo channel.
+    pub has_albedo: bool,
+    /// Blend the roughness channel.
+    pub has_roughness: bool,
+    /// Blend the normal channel.
+    pub has_normal: bool,
+}
+
+impl MaterialMaps {
+    /// Build material maps from a core [`terrane_core::BakedColor`].
+    pub fn from_baked(
+        baked: &terrane_core::BakedColor,
+        has_albedo: bool,
+        has_roughness: bool,
+        has_normal: bool,
+    ) -> Result<Self> {
+        let maps = MaterialMaps {
+            width: baked.width,
+            height: baked.height,
+            albedo: baked.albedo.clone(),
+            roughness: baked.roughness.clone(),
+            normal: baked.normal.clone(),
+            has_albedo,
+            has_roughness,
+            has_normal,
+        };
+        maps.validate()?;
+        Ok(maps)
+    }
+
+    /// Validate dimensions, buffer lengths and roughness ranges.
+    pub fn validate(&self) -> Result<()> {
+        if self.width == 0 || self.height == 0 {
+            return Err(RenderError::Invalid(format!(
+                "material maps have invalid size {}x{}",
+                self.width, self.height
+            )));
+        }
+        let cells = self
+            .width
+            .checked_mul(self.height)
+            .ok_or_else(|| RenderError::Invalid("material map size overflow".to_string()))?;
+        let rgb = cells
+            .checked_mul(3)
+            .ok_or_else(|| RenderError::Invalid("material map size overflow".to_string()))?;
+        for (label, len, present) in [
+            ("albedo", self.albedo.len(), self.has_albedo),
+            ("normal", self.normal.len(), self.has_normal),
+        ] {
+            if present && len != rgb {
+                return Err(RenderError::Invalid(format!(
+                    "material {label} map has {len} values, expected {rgb} for {}x{}",
+                    self.width, self.height
+                )));
+            }
+            if !present && len != 0 && len != rgb {
+                return Err(RenderError::Invalid(format!(
+                    "material {label} map has {len} values, expected 0 or {rgb}"
+                )));
+            }
+        }
+        if self.has_roughness && self.roughness.len() != cells {
+            return Err(RenderError::Invalid(format!(
+                "material roughness map has {} values, expected {cells} for {}x{}",
+                self.roughness.len(),
+                self.width,
+                self.height
+            )));
+        }
+        if !self.has_roughness && !self.roughness.is_empty() && self.roughness.len() != cells {
+            return Err(RenderError::Invalid(format!(
+                "material roughness map has {} values, expected 0 or {cells}",
+                self.roughness.len()
+            )));
+        }
+        if self.has_roughness {
+            if let Some((i, v)) = self
+                .roughness
+                .iter()
+                .enumerate()
+                .find(|(_, v)| !v.is_finite() || **v < 0.0 || **v > 1.0)
+            {
+                return Err(RenderError::Invalid(format!(
+                    "material roughness at cell {i} must be finite and between 0 and 1, got {v}"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Channel bitmask for the shader: 1 albedo, 2 roughness, 4 normal.
+    pub fn flags(&self) -> u32 {
+        (self.has_albedo as u32)
+            | ((self.has_roughness as u32) << 1)
+            | ((self.has_normal as u32) << 2)
+    }
+}
+
 /// All camera, lighting and render settings.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RenderOptions {
@@ -81,6 +197,9 @@ pub struct RenderOptions {
     pub haze: f32,
     /// Backend selection.
     pub backend: RenderBackend,
+    /// Optional baked material channels (albedo, roughness, normal) blended
+    /// into the surface shading. `None` keeps the built-in palette materials.
+    pub material: Option<MaterialMaps>,
 }
 
 impl Default for RenderOptions {
@@ -104,6 +223,7 @@ impl Default for RenderOptions {
             exposure: 1.0,
             haze: 0.35,
             backend: RenderBackend::Auto,
+            material: None,
         }
     }
 }
@@ -181,6 +301,9 @@ impl RenderOptions {
             if s == 0 {
                 return Err(invalid("wire_stride must be at least 1".to_string()));
             }
+        }
+        if let Some(m) = &self.material {
+            m.validate().map_err(|e| invalid(e.to_string()))?;
         }
         Ok(())
     }
@@ -397,6 +520,15 @@ pub fn render_heightfield(hf: &Heightfield, opts: &RenderOptions) -> Result<Rend
             "heightfield is too small to render".to_string(),
         ));
     }
+    if let Some(m) = &opts.material {
+        m.validate()?;
+        if m.width != hf.width || m.height != hf.height {
+            return Err(RenderError::Invalid(format!(
+                "material maps are {}x{}, but the heightfield is {}x{}",
+                m.width, m.height, hf.width, hf.height
+            )));
+        }
+    }
     let (device, queue, info) = request_device(opts.backend)?;
 
     let (min_h, max_h) = hf.min_max();
@@ -511,7 +643,15 @@ pub fn render_heightfield(hf: &Heightfield, opts: &RenderOptions) -> Result<Rend
             if hf.maps.is_empty() { 0.0 } else { 1.0 },
             if open_sea { 1.0 } else { 0.0 },
         ],
-        flags: [0.0; 4],
+        flags: [
+            0.0,
+            opts.material
+                .as_ref()
+                .map(|m| m.flags() as f32)
+                .unwrap_or(0.0),
+            0.0,
+            0.0,
+        ],
     };
 
     let uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -593,6 +733,11 @@ pub fn render_heightfield(hf: &Heightfield, opts: &RenderOptions) -> Result<Rend
 
     let height_view = height_tex.create_view(&wgpu::TextureViewDescriptor::default());
     let data_view = data_tex.create_view(&wgpu::TextureViewDescriptor::default());
+    let (albedo_tex, rough_tex, normal_tex) =
+        create_material_textures(&device, &queue, opts.material.as_ref(), hf.width, hf.height);
+    let albedo_view = albedo_tex.create_view(&wgpu::TextureViewDescriptor::default());
+    let rough_view = rough_tex.create_view(&wgpu::TextureViewDescriptor::default());
+    let normal_view = normal_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("terrain shader"),
@@ -632,6 +777,36 @@ pub fn render_heightfield(hf: &Heightfield, opts: &RenderOptions) -> Result<Rend
                 },
                 count: None,
             },
+            wgpu::BindGroupLayoutEntry {
+                binding: 3,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 4,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 5,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
         ],
     });
 
@@ -650,6 +825,18 @@ pub fn render_heightfield(hf: &Heightfield, opts: &RenderOptions) -> Result<Rend
             wgpu::BindGroupEntry {
                 binding: 2,
                 resource: wgpu::BindingResource::TextureView(&data_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(&albedo_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::TextureView(&rough_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: wgpu::BindingResource::TextureView(&normal_view),
             },
         ],
     });
@@ -748,6 +935,119 @@ pub fn render_heightfield(hf: &Heightfield, opts: &RenderOptions) -> Result<Rend
         adapter: adapter_name,
         backend: backend_name,
     })
+}
+
+/// Create the three material channel textures. When maps is `None` or a
+/// channel is absent, a 1x1 neutral dummy texture is created so the bind
+/// group layout stays fixed.
+pub(crate) fn create_material_textures(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    maps: Option<&MaterialMaps>,
+    width: usize,
+    height: usize,
+) -> (wgpu::Texture, wgpu::Texture, wgpu::Texture) {
+    let size = wgpu::Extent3d {
+        width: width as u32,
+        height: height as u32,
+        depth_or_array_layers: 1,
+    };
+    let tex = |label: &str, format: wgpu::TextureFormat| {
+        device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        })
+    };
+    let albedo_tex = tex("material albedo", wgpu::TextureFormat::Rgba8Unorm);
+    let rough_tex = tex("material roughness", wgpu::TextureFormat::R32Float);
+    let normal_tex = tex("material normal", wgpu::TextureFormat::Rgba8Unorm);
+    write_material_textures(
+        queue,
+        &albedo_tex,
+        &rough_tex,
+        &normal_tex,
+        maps,
+        width,
+        height,
+    );
+    (albedo_tex, rough_tex, normal_tex)
+}
+
+/// Upload material channel data, filling absent channels with neutral values.
+pub(crate) fn write_material_textures(
+    queue: &wgpu::Queue,
+    albedo_tex: &wgpu::Texture,
+    rough_tex: &wgpu::Texture,
+    normal_tex: &wgpu::Texture,
+    maps: Option<&MaterialMaps>,
+    width: usize,
+    height: usize,
+) {
+    let cells = width * height;
+    let extent = wgpu::Extent3d {
+        width: width as u32,
+        height: height as u32,
+        depth_or_array_layers: 1,
+    };
+    let mut albedo = Vec::with_capacity(cells * 4);
+    let mut normal = Vec::with_capacity(cells * 4);
+    let mut rough = vec![0.0f32; cells];
+    let use_albedo = maps.map(|m| m.has_albedo).unwrap_or(false);
+    let use_rough = maps.map(|m| m.has_roughness).unwrap_or(false);
+    let use_normal = maps.map(|m| m.has_normal).unwrap_or(false);
+    for (i, r) in rough.iter_mut().enumerate() {
+        if use_albedo {
+            let m = maps.unwrap();
+            albedo.extend_from_slice(&[
+                m.albedo[i * 3],
+                m.albedo[i * 3 + 1],
+                m.albedo[i * 3 + 2],
+                255,
+            ]);
+        } else {
+            albedo.extend_from_slice(&[255, 255, 255, 255]);
+        }
+        if use_normal {
+            let m = maps.unwrap();
+            normal.extend_from_slice(&[
+                m.normal[i * 3],
+                m.normal[i * 3 + 1],
+                m.normal[i * 3 + 2],
+                255,
+            ]);
+        } else {
+            normal.extend_from_slice(&[128, 128, 255, 255]);
+        }
+        if use_rough {
+            *r = maps.unwrap().roughness[i];
+        }
+    }
+    let write = |tex: &wgpu::Texture, data: &[u8], bpp: u32| {
+        queue.write_texture(
+            wgpu::ImageCopyTexture {
+                texture: tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            data,
+            wgpu::ImageDataLayout {
+                offset: 0,
+                bytes_per_row: Some(width as u32 * bpp),
+                rows_per_image: Some(height as u32),
+            },
+            extent,
+        );
+    };
+    write(albedo_tex, &albedo, 4);
+    write(rough_tex, bytemuck::cast_slice(&rough), 4);
+    write(normal_tex, &normal, 4);
 }
 
 fn copy_texture_out(

@@ -6,7 +6,10 @@
 //! offscreen preview texture). The editor uses it for the reduced-resolution
 //! interactive preview and the progressive refine.
 
-use crate::{base_colour, normalize_maps, RenderError, RenderMode, RenderOptions, Result};
+use crate::{
+    base_colour, create_material_textures, normalize_maps, write_material_textures, MaterialMaps,
+    RenderError, RenderMode, RenderOptions, Result,
+};
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
 use std::borrow::Cow;
@@ -39,9 +42,13 @@ pub struct LiveTerrain {
     bind_group: wgpu::BindGroup,
     height_tex: wgpu::Texture,
     data_tex: wgpu::Texture,
+    albedo_tex: wgpu::Texture,
+    rough_tex: wgpu::Texture,
+    normal_tex: wgpu::Texture,
     width: usize,
     height: usize,
     overlay_on: std::cell::Cell<bool>,
+    material_flags: std::cell::Cell<u32>,
 }
 
 impl LiveTerrain {
@@ -55,6 +62,8 @@ impl LiveTerrain {
         hf.validate()?;
         let (height_tex, data_tex) = create_textures(device, hf);
         write_textures(queue, &height_tex, &data_tex, hf);
+        let (albedo_tex, rough_tex, normal_tex) =
+            create_material_textures(device, queue, None, hf.width, hf.height);
         let uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("live terrain uniform"),
             contents: bytemuck::bytes_of(&zero_uniform()),
@@ -93,9 +102,48 @@ impl LiveTerrain {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
-        let bind_group = make_bind_group(device, &bgl, &uniform_buf, &height_tex, &data_tex);
+        let bind_group = make_bind_group(
+            device,
+            &bgl,
+            &uniform_buf,
+            &height_tex,
+            &data_tex,
+            &albedo_tex,
+            &rough_tex,
+            &normal_tex,
+        );
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("live terrain shader"),
             source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(TERRAIN_SHADER)),
@@ -140,9 +188,13 @@ impl LiveTerrain {
             bind_group,
             height_tex,
             data_tex,
+            albedo_tex,
+            rough_tex,
+            normal_tex,
             width: hf.width,
             height: hf.height,
             overlay_on: std::cell::Cell::new(false),
+            material_flags: std::cell::Cell::new(0),
         })
     }
 
@@ -161,12 +213,21 @@ impl LiveTerrain {
             self.data_tex = data_tex;
             self.width = hf.width;
             self.height = hf.height;
+            let (albedo_tex, rough_tex, normal_tex) =
+                create_material_textures(device, queue, None, hf.width, hf.height);
+            self.albedo_tex = albedo_tex;
+            self.rough_tex = rough_tex;
+            self.normal_tex = normal_tex;
+            self.material_flags.set(0);
             self.bind_group = make_bind_group(
                 device,
                 &self.bgl,
                 &self.uniform_buf,
                 &self.height_tex,
                 &self.data_tex,
+                &self.albedo_tex,
+                &self.rough_tex,
+                &self.normal_tex,
             );
         }
         write_textures(queue, &self.height_tex, &self.data_tex, hf);
@@ -213,6 +274,40 @@ impl LiveTerrain {
         Ok(())
     }
 
+    /// Replace or clear the baked material channels (albedo, roughness,
+    /// normal). The editor uses this for the Texture view and for colour-mode
+    /// previews with baked albedo.
+    ///
+    /// The map grid must match the current heightfield grid; `None` restores
+    /// the built-in palette materials.
+    pub fn set_material(
+        &mut self,
+        queue: &wgpu::Queue,
+        material: Option<&MaterialMaps>,
+    ) -> Result<()> {
+        if let Some(m) = material {
+            m.validate()?;
+            if m.width != self.width || m.height != self.height {
+                return Err(RenderError::Invalid(format!(
+                    "material maps are {}x{}, but the live terrain is {}x{}",
+                    m.width, m.height, self.width, self.height
+                )));
+            }
+        }
+        let flags = material.map(|m| m.flags()).unwrap_or(0);
+        write_material_textures(
+            queue,
+            &self.albedo_tex,
+            &self.rough_tex,
+            &self.normal_tex,
+            material,
+            self.width,
+            self.height,
+        );
+        self.material_flags.set(flags);
+        Ok(())
+    }
+
     /// Draw the terrain into `target_view` at `width` x `height` pixels.
     #[allow(clippy::too_many_arguments)]
     pub fn render(
@@ -225,7 +320,14 @@ impl LiveTerrain {
         opts: &RenderOptions,
         hf: &Heightfield,
     ) {
-        let uniform = build_uniform(hf, opts, width, height, self.overlay_on.get());
+        let uniform = build_uniform(
+            hf,
+            opts,
+            width,
+            height,
+            self.overlay_on.get(),
+            self.material_flags.get(),
+        );
         queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&uniform));
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("live terrain pass"),
@@ -369,15 +471,22 @@ fn write_data_texture(
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn make_bind_group(
     device: &wgpu::Device,
     bgl: &wgpu::BindGroupLayout,
     uniform_buf: &wgpu::Buffer,
     height_tex: &wgpu::Texture,
     data_tex: &wgpu::Texture,
+    albedo_tex: &wgpu::Texture,
+    rough_tex: &wgpu::Texture,
+    normal_tex: &wgpu::Texture,
 ) -> wgpu::BindGroup {
     let height_view = height_tex.create_view(&wgpu::TextureViewDescriptor::default());
     let data_view = data_tex.create_view(&wgpu::TextureViewDescriptor::default());
+    let albedo_view = albedo_tex.create_view(&wgpu::TextureViewDescriptor::default());
+    let rough_view = rough_tex.create_view(&wgpu::TextureViewDescriptor::default());
+    let normal_view = normal_tex.create_view(&wgpu::TextureViewDescriptor::default());
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("live terrain bind group"),
         layout: bgl,
@@ -394,6 +503,18 @@ fn make_bind_group(
                 binding: 2,
                 resource: wgpu::BindingResource::TextureView(&data_view),
             },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(&albedo_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::TextureView(&rough_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: wgpu::BindingResource::TextureView(&normal_view),
+            },
         ],
     })
 }
@@ -404,6 +525,7 @@ fn build_uniform(
     width: u32,
     height: u32,
     overlay_mode: bool,
+    material_flags: u32,
 ) -> LiveUniform {
     let (min_h, max_h) = hf.min_max();
     let exag = opts.exaggeration;
@@ -488,7 +610,12 @@ fn build_uniform(
             if hf.maps.is_empty() { 0.0 } else { 1.0 },
             if open_sea { 1.0 } else { 0.0 },
         ],
-        flags: [if overlay_mode { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
+        flags: [
+            if overlay_mode { 1.0 } else { 0.0 },
+            material_flags as f32,
+            0.0,
+            0.0,
+        ],
     }
 }
 

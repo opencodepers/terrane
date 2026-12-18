@@ -1,7 +1,7 @@
 # Decisions
 
 Short records of the choices behind Terrane. Entries D1 to D15 were written
-for 0.1.0; D16 to D21 cover 0.2.0; D22 to D27 cover 0.3.0. Each entry says what
+for 0.1.0; D16 to D21 cover 0.2.0; D22 to D27 cover 0.3.0; D28 to D34 cover 0.4.0. Each entry says what
 was decided and why.
 
 ## D1. Rust workspace with four crates, no editor in 0.1.0
@@ -290,3 +290,98 @@ mask, material and assign/generate/op buttons; tools Mask and Splat paint the
 active layer with the same smooth dab falloff as terrain brushes, recorded as
 one undo step per drag. The editor remains source-only in the prebuilt
 archives, as in 0.2.0.
+
+## D28. `.terrane` version 4 stores textures as RGBA8 after the float channels
+
+The header gains two optional fields: `textures` (ordered list of `name`,
+`kind`, `width`, `height`) and `albedo` (`AlbedoConfig` with `layers`,
+`roughness` and `normal`). The payload keeps the v3 float32 channel layout and
+then appends each texture's raw RGBA8 pixels in header order (`width * height *
+4` bytes each). RGBA8 keeps the format simple, lossless for PNG imports and
+trivially checksummed; the cost is size (uncompressed textures). Readers 0.4.0
+accept versions 1 to 4; writers always write version 4. Files without textures
+or albedo are byte-compatible with v3 apart from the version number. The
+`albedo` key is omitted when the stack is empty and has no channel textures,
+and `textures` is omitted when empty, so plain projects stay small. Headers in
+v3 or older files that contain `textures` or `albedo` are rejected.
+
+## D29. Textures are generic RGBA8 with a channel kind
+
+A `Texture` has `name`, `kind` (`albedo`, `roughness`, `normal`), `width`,
+`height` and RGBA8 `pixels`. `Texture::from_png` accepts 8/16-bit gray, gray
+alpha, RGB, RGBA and palette PNGs through the `png` crate with `EXPAND`
+transformations; 16-bit samples use their high byte. Names must be unique and
+must not contain `:`. A `TextureRef` adds `tiling`, `scale`, `rotation_deg` and
+`triplanar`; references are validated against the stored kind so an albedo
+layer cannot sample a roughness texture. Textures are baked into the project
+rather than linked by path, so projects stay portable and deterministic.
+
+## D30. Texture sampling: repeat wrapping, rotation, triplanar weights
+
+For a cell at normalized tile coordinates `(u, v)`, frequency is
+`tiling * scale`; coordinates are centred at 0.5, scaled, rotated by
+`rotation_deg`, shifted back and sampled bilinearly with repeat wrapping
+(texel edges clamp within the tile). Planar mode uses `(u, v)`. Triplanar mode
+blends the top projection (`u, v`) with two side projections that use the same
+horizontal coordinate and `1 - y_norm` vertically, where `y_norm` is height in
+metres divided by world size. Weights are `|n|^4` of the cell normal
+(normalized), so flat ground is top-projected and steep faces use the side
+projection. This is a weighted colour blend, not a tangent-space normal
+reconstruction.
+
+## D31. Albedo stack blending and layer masks
+
+Layers run bottom to top. Each layer produces a colour and a coverage value:
+coverage is 1 for colour/noise/texture layers, the normalized slope or height
+ramp between the layer bounds, the splat material weight for splat-mask
+layers, and the lookup value for an optional layer mask (`mask` layer name or
+`splat` material weight). Alpha is `opacity * coverage * layer_mask`. Blend
+modes: `normal` (replace), `multiply`, `add`, `screen` and `overlay` (per
+channel, using the destination to choose the overlay branch), then linear
+mix by alpha and clamp to `0..=1`. Without a splat map the base colour is a
+neutral `(0.55, 0.53, 0.50)`; with a splat map the base is the normalized
+material colour preview, so a project with only a splat map still bakes a
+sensible colour map. Disabled layers remain in the stack and are skipped.
+
+## D32. Material channels: baked maps and renderer blending
+
+`RoughnessConfig` has `base` (default 0.55), optional roughness texture
+reference and `strength` (default 0.5): the sampled texture luminance deviates
+from 0.5 and is scaled by strength, then added to the base. `NormalConfig` has
+an optional normal texture and `strength` (default 1.0); the baked normal is
+`0.5 + (sample - 0.5) * strength`, flat `(128, 128, 255)` when no texture is
+present. Baking computes all three channels per cell in parallel with rayon;
+each cell is independent so output is identical for any thread count. The
+renderer takes an optional `MaterialMaps` grid (albedo RGB8, roughness f32,
+normal RGB8, with per-channel presence flags). When present, colour mode uses
+baked albedo as the base surface colour, roughness scales specular strength and
+power, and a present normal map perturbs the shading normal; without material
+data the shader path is unchanged. Albedo is stored and sampled as sRGB-like
+8-bit colour, consistent with the existing land materials.
+
+## D33. Bake output: separate channel PNGs and the existing maps/export paths
+
+`bake` writes the albedo colour map to `--out` and optional roughness/normal
+PNGs to `--roughness` and `--normal`. `BakedColor::export_png(dir, prefix)`
+writes `<prefix>-albedo.png`, `<prefix>-roughness.png` and
+`<prefix>-normal.png` (8-bit RGB for albedo and normal, 8-bit grayscale for
+roughness). To fit the existing export options, `maps --maps albedo` (aliases
+`baked`, `material`) writes `albedo.png`, and the default map list includes
+`albedo.png` when the project has albedo layers or a splat map; `export
+--format png8 --map albedo` writes the same colour map. Projects without
+albedo or splat keep the old default maps.
+
+## D34. Editor colour/texture support reuses panels, overlay and undo snapshots
+
+The `COLOUR / TEXTURE` panel sits below `MASKS / SPLATS` in the viewport with
+Meridian-outlined buttons: add colour layer (cycling palette), cycle layer,
+cycle blend, opacity -/+, enable/disable, remove, add texture layer from the
+first stored albedo texture, cycle the active texture layer's texture, and
+roughness base -/+. All edits go through the existing snapshot-based undo
+stack (`record()`) and are saved in format v4. Texture view (key V) overlays
+the baked albedo colour map through the same `LiveTerrain::set_overlay` path as
+mask and splat views. Terrain and Shaded views upload `MaterialMaps` to
+`LiveTerrain::set_material` only when the project has albedo layers, textures
+or non-default channel settings, so old projects render unchanged. Snapshot
+mode adds `--colour-layer NAME`; the editor has no file picker for PNGs, so
+textures are imported with the CLI or MCP and opened from the project.

@@ -48,7 +48,7 @@ fn gpu_available() -> bool {
 fn version_prints_crate_version() {
     let out = run_ok(&["--version"]);
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("0.3.0"), "version output: {text}");
+    assert!(text.contains("0.4.0"), "version output: {text}");
     assert!(text.contains("terrane"));
 }
 
@@ -58,7 +58,7 @@ fn help_lists_all_commands() {
     let text = String::from_utf8_lossy(&out.stdout);
     for cmd in [
         "new", "gen", "erode", "thermal", "info", "maps", "export", "render", "set-meta", "graph",
-        "brush", "mask", "splat", "batch", "mcp", "presets",
+        "brush", "mask", "splat", "texture", "albedo", "bake", "batch", "mcp", "presets",
     ] {
         assert!(text.contains(cmd), "help is missing command {cmd}");
     }
@@ -851,7 +851,7 @@ fn graph_validate_run_and_embed_roundtrip() {
     assert_eq!(ran["graph"]["order"], serde_json::json!(["gen", "out"]));
 
     let info = run_json(&["info", "--in", &s(&project), "--json"]);
-    assert_eq!(info["format_version"], 3);
+    assert_eq!(info["format_version"], 4);
     assert_eq!(info["graph"]["nodes"], 2);
     assert_eq!(info["graph"]["connections"], 1);
     assert_eq!(info["graph"]["output"], "out");
@@ -1022,7 +1022,7 @@ fn brush_cli_tools_are_deterministic_and_keep_graph() {
     assert!(v["brush"]["max_delta"].as_f64().unwrap() > 0.2);
     assert_eq!(v["graph_embedded"], true);
     let after = run_json(&["info", "--in", &s(&raised), "--json"]);
-    assert_eq!(after["format_version"], 3);
+    assert_eq!(after["format_version"], 4);
     assert!(after["graph"]["nodes"].as_u64().unwrap() == 2);
     assert!(after["max"].as_f64().unwrap() > before["max"].as_f64().unwrap());
 
@@ -1286,7 +1286,7 @@ fn mask_generators_operations_paint_and_export() {
     assert_eq!(reader.info().width, 48);
 
     let info = run_json(&["info", "--in", &s(&project), "--json"]);
-    assert_eq!(info["format_version"], 3);
+    assert_eq!(info["format_version"], 4);
     assert_eq!(info["masks"].as_array().unwrap().len(), 14);
 
     // Unknown generator, op and mask are clean errors.
@@ -1430,7 +1430,7 @@ fn splat_assign_paint_list_and_export_pngs() {
 
     let info = run_json(&["info", "--in", &s(&project), "--json"]);
     assert_eq!(info["splat"]["materials"].as_array().unwrap().len(), 3);
-    assert_eq!(info["format_version"], 3);
+    assert_eq!(info["format_version"], 4);
 
     let bad = run(&[
         "splat",
@@ -1653,7 +1653,7 @@ fn v2_project_opens_and_rewrites_as_v3() {
     ]);
     assert_eq!(painted["masks"], 1);
     let info = run_json(&["info", "--in", &s(&out), "--json"]);
-    assert_eq!(info["format_version"], 3);
+    assert_eq!(info["format_version"], 4);
     assert_eq!(info["width"], 16);
     assert_eq!(info["min"], 0.0);
     assert!((info["max"].as_f64().unwrap() - 0.255).abs() < 1e-5);
@@ -1681,9 +1681,823 @@ fn batch_runs_mask_and_splat_jobs() {
     assert_eq!(v["count"], 7);
     assert_eq!(v["jobs"][1]["result"]["name"], "slope");
     assert_eq!(v["jobs"][2]["result"]["op"], "invert");
-    assert_eq!(v["jobs"][6]["result"]["format_version"], 3);
+    assert_eq!(v["jobs"][6]["result"]["format_version"], 4);
     assert_eq!(v["jobs"][6]["result"]["masks"].as_array().unwrap().len(), 2);
     assert!(out_dir.join("p-rock.png").exists());
     assert!(out_dir.join("p-grass.png").exists());
     assert!(out_dir.join("p-preview.png").exists());
+}
+
+fn png_sig(path: &Path) -> bool {
+    let bytes = fs::read(path).unwrap_or_default();
+    bytes.len() > 24 && &bytes[..8] == b"\x89PNG\r\n\x1a\n"
+}
+
+fn write_test_pngs(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
+    let albedo = dir.join("albedo.png");
+    let mut rgb = vec![0u8; 4 * 4 * 3];
+    for y in 0..4 {
+        for x in 0..4 {
+            let i = (y * 4 + x) * 3;
+            rgb[i] = if (x + y) % 2 == 0 { 200 } else { 40 };
+            rgb[i + 1] = 120;
+            rgb[i + 2] = 60;
+        }
+    }
+    terrane_core::maps::write_rgb8(&albedo, 4, 4, &rgb).unwrap();
+    let rough = dir.join("rough.png");
+    terrane_core::maps::write_gray8(&rough, 4, 4, &[180u8; 16]).unwrap();
+    let normal = dir.join("normal.png");
+    let nrm = [128u8, 128, 255]
+        .into_iter()
+        .cycle()
+        .take(4 * 4 * 3)
+        .collect::<Vec<u8>>();
+    terrane_core::maps::write_rgb8(&normal, 4, 4, &nrm).unwrap();
+    (albedo, rough, normal)
+}
+
+#[test]
+fn texture_import_list_replace_and_errors() {
+    let dir = tempdir().unwrap();
+    let project = dir.path().join("tex.terrane");
+    run_ok(&["gen", "--out", &s(&project), "--size", "32", "--seed", "3"]);
+    let (albedo_png, _, _) = write_test_pngs(dir.path());
+
+    let imported = run_json(&[
+        "texture",
+        "import",
+        &s(&project),
+        &s(&albedo_png),
+        "--name",
+        "rock",
+        "--kind",
+        "albedo",
+        "--json",
+    ]);
+    assert_eq!(imported["texture"]["name"], "rock");
+    assert_eq!(imported["texture"]["kind"], "albedo");
+    assert_eq!(imported["texture"]["width"], 4);
+    assert_eq!(imported["texture"]["height"], 4);
+    assert_eq!(imported["replaced"], false);
+    assert_eq!(imported["textures"].as_array().unwrap().len(), 1);
+    assert_eq!(imported["output"], s(&project));
+
+    let out = dir.path().join("copy.terrane");
+    let flagged = run_json(&[
+        "texture",
+        "import",
+        "--in",
+        &s(&project),
+        "--png",
+        &s(&albedo_png),
+        "--name",
+        "rock",
+        "--kind",
+        "albedo",
+        "--replace",
+        "--out",
+        &s(&out),
+        "--json",
+    ]);
+    assert_eq!(flagged["replaced"], true);
+    assert_eq!(flagged["output"], s(&out));
+
+    let list = run_json(&["texture", "list", "--in", &s(&project), "--json"]);
+    assert_eq!(list["count"], 1);
+    assert_eq!(list["textures"][0]["kind"], "albedo");
+
+    let bad = run(&[
+        "texture",
+        "import",
+        &s(&project),
+        &s(&albedo_png),
+        "--name",
+        "rock",
+        "--kind",
+        "albedo",
+    ]);
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("already exists"));
+
+    let bad_kind = run(&[
+        "texture",
+        "import",
+        &s(&project),
+        &s(&albedo_png),
+        "--name",
+        "other",
+        "--kind",
+        "bump",
+    ]);
+    assert!(!bad_kind.status.success());
+    assert!(String::from_utf8_lossy(&bad_kind.stderr).contains("unknown texture kind"));
+
+    let not_png = dir.path().join("not.png");
+    fs::write(&not_png, b"not a png").unwrap();
+    let bad_png = run(&[
+        "texture",
+        "import",
+        &s(&project),
+        &s(&not_png),
+        "--name",
+        "bad",
+    ]);
+    assert!(!bad_png.status.success());
+    assert!(String::from_utf8_lossy(&bad_png.stderr).contains("PNG"));
+}
+
+#[test]
+fn albedo_layers_cover_all_kinds_flags_and_remove() {
+    let dir = tempdir().unwrap();
+    let project = dir.path().join("albedo.terrane");
+    run_ok(&["gen", "--out", &s(&project), "--size", "32", "--seed", "4"]);
+    run_ok(&[
+        "mask",
+        "generate",
+        "--in",
+        &s(&project),
+        "--name",
+        "noise",
+        "--kind",
+        "noise",
+    ]);
+    run_ok(&[
+        "splat",
+        "assign",
+        "--in",
+        &s(&project),
+        "--material",
+        "rock",
+        "--mask",
+        "noise",
+    ]);
+    let (albedo_png, rough_png, _) = write_test_pngs(dir.path());
+    run_ok(&[
+        "texture",
+        "import",
+        &s(&project),
+        &s(&albedo_png),
+        "--name",
+        "rocktex",
+        "--kind",
+        "albedo",
+    ]);
+    run_ok(&[
+        "texture",
+        "import",
+        &s(&project),
+        &s(&rough_png),
+        "--name",
+        "roughtex",
+        "--kind",
+        "roughness",
+    ]);
+
+    let c = run_json(&[
+        "albedo",
+        "layer",
+        "--in",
+        &s(&project),
+        "--name",
+        "base",
+        "--kind",
+        "colour",
+        "--color",
+        "0.2,0.4,0.6",
+        "--opacity",
+        "0.8",
+        "--blend",
+        "overlay",
+        "--mask",
+        "noise",
+        "--json",
+    ]);
+    assert_eq!(c["layer"]["kind"]["type"], "colour");
+    assert!((c["layer"]["opacity"].as_f64().unwrap() - 0.8).abs() < 1e-6);
+    assert_eq!(c["layer"]["blend"], "overlay");
+    assert_eq!(c["layer"]["mask"]["type"], "mask");
+    assert_eq!(c["replaced"], false);
+
+    let sl = run_json(&[
+        "albedo",
+        "layer",
+        "--in",
+        &s(&project),
+        "--name",
+        "steep",
+        "--kind",
+        "slope",
+        "--min-deg",
+        "5",
+        "--max-deg",
+        "55",
+        "--color",
+        "1,0,0",
+        "--splat-mask",
+        "rock",
+        "--json",
+    ]);
+    assert_eq!(sl["layer"]["kind"]["type"], "slope");
+    assert_eq!(sl["layer"]["kind"]["min_deg"], 5.0);
+    assert_eq!(sl["layer"]["mask"]["type"], "splat");
+    assert_eq!(sl["layer"]["mask"]["material"], "rock");
+
+    let hlayer = run_json(&[
+        "albedo",
+        "layer",
+        "--in",
+        &s(&project),
+        "--name",
+        "high",
+        "--kind",
+        "height",
+        "--low",
+        "0.2",
+        "--high",
+        "0.8",
+        "--color",
+        "0,1,0",
+        "--disabled",
+        "--json",
+    ]);
+    assert_eq!(hlayer["layer"]["kind"]["type"], "height");
+    assert_eq!(hlayer["layer"]["enabled"], false);
+
+    let n = run_json(&[
+        "albedo",
+        "layer",
+        "--in",
+        &s(&project),
+        "--name",
+        "mottle",
+        "--kind",
+        "noise",
+        "--color-a",
+        "0.1,0.1,0.1",
+        "--color-b",
+        "0.9,0.8,0.7",
+        "--frequency",
+        "3",
+        "--octaves",
+        "4",
+        "--lacunarity",
+        "2.1",
+        "--gain",
+        "0.45",
+        "--seed",
+        "9",
+        "--json",
+    ]);
+    assert_eq!(n["layer"]["kind"]["type"], "noise");
+    assert_eq!(n["layer"]["kind"]["frequency"], 3.0);
+    assert_eq!(n["layer"]["kind"]["octaves"], 4);
+    assert_eq!(n["layer"]["kind"]["seed"], 9);
+
+    let sm = run_json(&[
+        "albedo",
+        "layer",
+        "--in",
+        &s(&project),
+        "--name",
+        "rockmask",
+        "--kind",
+        "splat-mask",
+        "--material",
+        "rock",
+        "--color",
+        "0.5,0.5,0.5",
+        "--json",
+    ]);
+    assert_eq!(sm["layer"]["kind"]["type"], "splat_mask");
+    assert_eq!(sm["layer"]["kind"]["material"], "rock");
+
+    let tx = run_json(&[
+        "albedo",
+        "layer",
+        "--in",
+        &s(&project),
+        "--name",
+        "surface",
+        "--kind",
+        "texture",
+        "--texture",
+        "rocktex",
+        "--tiling",
+        "2",
+        "--scale",
+        "0.5",
+        "--rotation",
+        "30",
+        "--planar",
+        "--json",
+    ]);
+    assert_eq!(tx["layer"]["kind"]["type"], "texture");
+    assert_eq!(tx["layer"]["kind"]["tiling"], 2.0);
+    assert_eq!(tx["layer"]["kind"]["scale"], 0.5);
+    assert_eq!(tx["layer"]["kind"]["rotation_deg"], 30.0);
+    assert_eq!(tx["layer"]["kind"]["triplanar"], false);
+    assert_eq!(tx["layers"].as_array().unwrap().len(), 6);
+    assert_eq!(tx["project"], s(&project));
+
+    let replaced = run_json(&[
+        "albedo",
+        "layer",
+        "--in",
+        &s(&project),
+        "--name",
+        "base",
+        "--kind",
+        "colour",
+        "--color",
+        "0.9,0.9,0.9",
+        "--json",
+    ]);
+    assert_eq!(replaced["replaced"], true);
+    assert_eq!(replaced["layers"].as_array().unwrap().len(), 6);
+
+    let removed = run_json(&[
+        "albedo",
+        "layer",
+        "--in",
+        &s(&project),
+        "--name",
+        "high",
+        "--remove",
+        "--json",
+    ]);
+    assert_eq!(removed["removed"], "high");
+    assert_eq!(removed["layers"].as_array().unwrap().len(), 5);
+
+    let list = run_json(&["albedo", "list", "--in", &s(&project), "--json"]);
+    assert_eq!(list["count"], 5);
+    assert_eq!(list["layers"][0]["name"], "base");
+    assert!((list["roughness"]["base"].as_f64().unwrap() - 0.55).abs() < 1e-6);
+    assert_eq!(list["normal"]["strength"], 1.0);
+
+    let bad_cases: Vec<(Vec<String>, &str)> = vec![
+        (
+            vec![
+                "albedo".into(),
+                "layer".into(),
+                "--in".into(),
+                s(&project),
+                "--name".into(),
+                "x".into(),
+                "--kind".into(),
+                "bump".into(),
+            ],
+            "unknown albedo layer kind",
+        ),
+        (
+            vec![
+                "albedo".into(),
+                "layer".into(),
+                "--in".into(),
+                s(&project),
+                "--name".into(),
+                "x".into(),
+                "--kind".into(),
+                "colour".into(),
+            ],
+            "--color is required",
+        ),
+        (
+            vec![
+                "albedo".into(),
+                "layer".into(),
+                "--in".into(),
+                s(&project),
+                "--name".into(),
+                "x".into(),
+                "--kind".into(),
+                "colour".into(),
+                "--color".into(),
+                "1,0,0".into(),
+                "--mask".into(),
+                "noise".into(),
+                "--splat-mask".into(),
+                "rock".into(),
+            ],
+            "not both",
+        ),
+        (
+            vec![
+                "albedo".into(),
+                "layer".into(),
+                "--in".into(),
+                s(&project),
+                "--name".into(),
+                "x".into(),
+                "--kind".into(),
+                "colour".into(),
+                "--color".into(),
+                "1,0,0".into(),
+                "--blend".into(),
+                "divide".into(),
+            ],
+            "unknown blend mode",
+        ),
+        (
+            vec![
+                "albedo".into(),
+                "layer".into(),
+                "--in".into(),
+                s(&project),
+                "--name".into(),
+                "x".into(),
+                "--kind".into(),
+                "splat-mask".into(),
+                "--color".into(),
+                "1,0,0".into(),
+            ],
+            "--material is required",
+        ),
+        (
+            vec![
+                "albedo".into(),
+                "layer".into(),
+                "--in".into(),
+                s(&project),
+                "--name".into(),
+                "x".into(),
+                "--kind".into(),
+                "texture".into(),
+                "--texture".into(),
+                "roughtex".into(),
+            ],
+            "expected 'albedo'",
+        ),
+        (
+            vec![
+                "albedo".into(),
+                "layer".into(),
+                "--in".into(),
+                s(&project),
+                "--name".into(),
+                "missing".into(),
+                "--remove".into(),
+            ],
+            "does not exist",
+        ),
+        (
+            vec![
+                "albedo".into(),
+                "layer".into(),
+                "--in".into(),
+                s(&project),
+                "--name".into(),
+                "x".into(),
+                "--kind".into(),
+                "colour".into(),
+                "--color".into(),
+                "1,0.5".into(),
+            ],
+            "needs three",
+        ),
+    ];
+    for (args, needle) in bad_cases {
+        let refs: Vec<&str> = args.iter().map(|a| a.as_str()).collect();
+        let out = run(&refs);
+        assert!(!out.status.success(), "{args:?} should fail");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(needle), "{args:?}: {err}");
+    }
+}
+
+#[test]
+fn albedo_channels_clear_bake_and_export_options() {
+    let dir = tempdir().unwrap();
+    let project = dir.path().join("bake.terrane");
+    run_ok(&["gen", "--out", &s(&project), "--size", "32", "--seed", "5"]);
+    let (albedo_png, rough_png, normal_png) = write_test_pngs(dir.path());
+    run_ok(&[
+        "texture",
+        "import",
+        &s(&project),
+        &s(&albedo_png),
+        "--name",
+        "rock",
+        "--kind",
+        "albedo",
+    ]);
+    run_ok(&[
+        "texture",
+        "import",
+        &s(&project),
+        &s(&rough_png),
+        "--name",
+        "rough",
+        "--kind",
+        "roughness",
+    ]);
+    run_ok(&[
+        "texture",
+        "import",
+        &s(&project),
+        &s(&normal_png),
+        "--name",
+        "normal",
+        "--kind",
+        "normal",
+    ]);
+    run_ok(&[
+        "albedo",
+        "layer",
+        "--in",
+        &s(&project),
+        "--name",
+        "rock",
+        "--kind",
+        "texture",
+        "--texture",
+        "rock",
+        "--json",
+    ]);
+
+    let r = run_json(&[
+        "albedo",
+        "roughness",
+        "--in",
+        &s(&project),
+        "--base",
+        "0.3",
+        "--texture",
+        "rough",
+        "--strength",
+        "0.7",
+        "--json",
+    ]);
+    assert!((r["roughness"]["base"].as_f64().unwrap() - 0.3).abs() < 1e-6);
+    assert!((r["roughness"]["strength"].as_f64().unwrap() - 0.7).abs() < 1e-6);
+    assert_eq!(r["roughness"]["texture"]["texture"], "rough");
+
+    let n = run_json(&[
+        "albedo",
+        "normal",
+        "--in",
+        &s(&project),
+        "--texture",
+        "normal",
+        "--strength",
+        "1.5",
+        "--json",
+    ]);
+    assert_eq!(n["normal"]["strength"], 1.5);
+    assert_eq!(n["normal"]["texture"]["texture"], "normal");
+
+    let list = run_json(&["albedo", "list", "--in", &s(&project), "--json"]);
+    assert!((list["roughness"]["base"].as_f64().unwrap() - 0.3).abs() < 1e-6);
+    assert_eq!(list["normal"]["strength"], 1.5);
+
+    let albedo_out = dir.path().join("bake.png");
+    let rough_out = dir.path().join("bake-rough.png");
+    let normal_out = dir.path().join("bake-normal.png");
+    let baked = run_json(&[
+        "bake",
+        "--in",
+        &s(&project),
+        "--out",
+        &s(&albedo_out),
+        "--roughness",
+        &s(&rough_out),
+        "--normal",
+        &s(&normal_out),
+        "--json",
+    ]);
+    assert_eq!(baked["width"], 32);
+    assert_eq!(baked["height"], 32);
+    assert_eq!(baked["layers"], 1);
+    assert_eq!(baked["albedo"], s(&albedo_out));
+    assert_eq!(baked["roughness"], s(&rough_out));
+    assert_eq!(baked["normal"], s(&normal_out));
+    assert!(png_sig(&albedo_out));
+    assert!(png_sig(&rough_out));
+    assert!(png_sig(&normal_out));
+    for path in [&albedo_out, &rough_out, &normal_out] {
+        let reader = png::Decoder::new(std::io::Cursor::new(fs::read(path).unwrap()))
+            .read_info()
+            .unwrap();
+        assert_eq!(reader.info().width, 32);
+        assert_eq!(reader.info().height, 32);
+    }
+    // Deterministic: a second bake writes identical bytes.
+    let again = dir.path().join("bake2.png");
+    run_ok(&["bake", "--in", &s(&project), "--out", &s(&again), "--json"]);
+    assert_eq!(fs::read(&albedo_out).unwrap(), fs::read(&again).unwrap());
+    // The texture layer gives the baked colour map content.
+    let reader = png::Decoder::new(std::io::Cursor::new(fs::read(&albedo_out).unwrap()));
+    let mut rdr = reader.read_info().unwrap();
+    let mut buf = vec![0u8; rdr.output_buffer_size()];
+    let info = rdr.next_frame(&mut buf).unwrap();
+    assert_eq!(info.color_type, png::ColorType::Rgb);
+    assert!(buf[..info.buffer_size()]
+        .chunks(3)
+        .any(|p| p == [200, 120, 60]));
+
+    // Existing export option: png8 --map albedo.
+    let exported = dir.path().join("export-albedo.png");
+    let ex = run_json(&[
+        "export",
+        "--in",
+        &s(&project),
+        "--out",
+        &s(&exported),
+        "--format",
+        "png8",
+        "--map",
+        "albedo",
+        "--json",
+    ]);
+    assert_eq!(ex["map"], "albedo");
+    assert_eq!(fs::read(&exported).unwrap(), fs::read(&albedo_out).unwrap());
+
+    // Existing maps command: explicit albedo plus default inclusion.
+    let maps_dir = dir.path().join("maps");
+    let maps = run_json(&[
+        "maps",
+        "--in",
+        &s(&project),
+        "--out-dir",
+        &s(&maps_dir),
+        "--maps",
+        "albedo,colour",
+        "--json",
+    ]);
+    assert_eq!(maps["files"].as_array().unwrap().len(), 2);
+    assert!(maps_dir.join("albedo.png").exists());
+    assert!(maps_dir.join("colour.png").exists());
+    assert_eq!(
+        fs::read(maps_dir.join("albedo.png")).unwrap(),
+        fs::read(&albedo_out).unwrap()
+    );
+    let maps_default = dir.path().join("maps-default");
+    let dm = run_json(&[
+        "maps",
+        "--in",
+        &s(&project),
+        "--out-dir",
+        &s(&maps_default),
+        "--json",
+    ]);
+    assert_eq!(dm["files"].as_array().unwrap().len(), 4);
+    assert!(maps_default.join("albedo.png").exists());
+
+    // Info reports textures and albedo.
+    let info = run_json(&["info", "--in", &s(&project), "--json"]);
+    assert_eq!(info["format_version"], 4);
+    assert_eq!(info["textures"].as_array().unwrap().len(), 3);
+    assert_eq!(info["albedo"]["layers"][0]["name"], "rock");
+    assert_eq!(info["albedo"]["roughness"]["texture"]["texture"], "rough");
+    assert_eq!(info["albedo"]["normal"]["strength"], 1.5);
+    let text = run_ok(&["info", "--in", &s(&project)]);
+    let text = String::from_utf8_lossy(&text.stdout);
+    assert!(text.contains(".terrane v4"));
+    assert!(text.contains("Textures:"));
+    assert!(text.contains("Albedo:"));
+
+    // Channel errors.
+    let both = run(&[
+        "albedo",
+        "roughness",
+        "--in",
+        &s(&project),
+        "--texture",
+        "rough",
+        "--clear-texture",
+    ]);
+    assert!(!both.status.success());
+    assert!(String::from_utf8_lossy(&both.stderr).contains("not both"));
+    let wrong_kind = run(&[
+        "albedo",
+        "normal",
+        "--in",
+        &s(&project),
+        "--texture",
+        "rock",
+    ]);
+    assert!(!wrong_kind.status.success());
+    assert!(String::from_utf8_lossy(&wrong_kind.stderr).contains("expected 'normal'"));
+    let cleared_tex = run_json(&[
+        "albedo",
+        "roughness",
+        "--in",
+        &s(&project),
+        "--clear-texture",
+        "--json",
+    ]);
+    assert!(cleared_tex["roughness"]["texture"].is_null());
+
+    // Clear layers, keeping channels; then clear --all resets channels.
+    let cleared = run_json(&["albedo", "clear", "--in", &s(&project), "--json"]);
+    assert_eq!(cleared["removed"], 1);
+    assert_eq!(cleared["layers"], 0);
+    let after = run_json(&["albedo", "list", "--in", &s(&project), "--json"]);
+    assert!((after["roughness"]["base"].as_f64().unwrap() - 0.3).abs() < 1e-6);
+    assert_eq!(after["normal"]["strength"], 1.5);
+    let all = run_json(&["albedo", "clear", "--in", &s(&project), "--all", "--json"]);
+    assert_eq!(all["channels_reset"], true);
+    let after_all = run_json(&["albedo", "list", "--in", &s(&project), "--json"]);
+    assert!((after_all["roughness"]["base"].as_f64().unwrap() - 0.55).abs() < 1e-6);
+    assert!(after_all["normal"]["texture"].is_null());
+}
+
+#[test]
+fn batch_runs_texture_albedo_and_bake_jobs() {
+    let dir = tempdir().unwrap();
+    let project = dir.path().join("batch.terrane");
+    let (albedo_png, rough_png, _) = write_test_pngs(dir.path());
+    let bake_png = dir.path().join("batch-bake.png");
+    let bake_n = dir.path().join("batch-bake-normal.png");
+    let maps_dir = dir.path().join("maps");
+    let plan = dir.path().join("plan.json");
+    let plan_json = serde_json::json!({
+        "jobs": [
+            {"cmd": "gen", "out": s(&project), "size": 40, "seed": 6},
+            {"cmd": "texture", "action": "import", "in": s(&project), "png": s(&albedo_png), "name": "rock", "kind": "albedo"},
+            {"cmd": "texture", "action": "import", "in": s(&project), "png": s(&rough_png), "name": "rough", "kind": "roughness"},
+            {"cmd": "albedo", "action": "layer", "in": s(&project), "name": "base", "kind": "colour", "color": "0.3,0.5,0.2"},
+            {"cmd": "albedo", "action": "layer", "in": s(&project), "name": "surface", "kind": "texture", "texture": "rock"},
+            {"cmd": "albedo", "action": "roughness", "in": s(&project), "base": 0.4, "texture": "rough", "strength": 0.6},
+            {"cmd": "albedo", "action": "normal", "in": s(&project), "strength": 1.2},
+            {"cmd": "albedo", "action": "list", "in": s(&project)},
+            {"cmd": "bake", "in": s(&project), "out": s(&bake_png), "normal": s(&bake_n)},
+            {"cmd": "maps", "in": s(&project), "out_dir": s(&maps_dir), "maps": "albedo"},
+            {"cmd": "texture", "action": "list", "in": s(&project)},
+            {"cmd": "albedo", "action": "clear", "in": s(&project)},
+            {"cmd": "info", "in": s(&project)}
+        ]
+    });
+    fs::write(&plan, serde_json::to_string(&plan_json).unwrap()).unwrap();
+    let v = run_json(&["batch", "--file", &s(&plan), "--json"]);
+    assert_eq!(v["count"], 13);
+    assert_eq!(v["jobs"][1]["result"]["texture"]["name"], "rock");
+    assert_eq!(v["jobs"][7]["result"]["count"], 2);
+    assert_eq!(v["jobs"][8]["result"]["layers"], 2);
+    assert_eq!(v["jobs"][10]["result"]["count"], 2);
+    assert_eq!(v["jobs"][11]["result"]["removed"], 2);
+    assert_eq!(v["jobs"][12]["result"]["format_version"], 4);
+    assert!(png_sig(&bake_png));
+    assert!(png_sig(&bake_n));
+    assert!(maps_dir.join("albedo.png").exists());
+    assert_eq!(
+        fs::read(maps_dir.join("albedo.png")).unwrap(),
+        fs::read(&bake_png).unwrap()
+    );
+}
+
+#[test]
+fn v3_project_opens_and_rewrites_as_v4_with_textures() {
+    let dir = tempdir().unwrap();
+    let project = dir.path().join("old.terrane");
+    run_ok(&["gen", "--out", &s(&project), "--size", "32", "--seed", "8"]);
+    // The v4 file has no textures/albedo, so changing the version and CRC
+    // yields a valid v3 file with the same payload.
+    let mut bytes = fs::read(&project).unwrap();
+    bytes[8..12].copy_from_slice(&3u32.to_le_bytes());
+    let end = bytes.len() - 4;
+    let crc = crc32(&bytes[..end]);
+    bytes[end..].copy_from_slice(&crc.to_le_bytes());
+    fs::write(&project, &bytes).unwrap();
+
+    let before = run_json(&["info", "--in", &s(&project), "--json"]);
+    assert_eq!(before["format_version"], 3);
+    assert_eq!(before["textures"].as_array().unwrap().len(), 0);
+
+    let (albedo_png, _, _) = write_test_pngs(dir.path());
+    run_ok(&[
+        "texture",
+        "import",
+        &s(&project),
+        &s(&albedo_png),
+        "--name",
+        "rock",
+        "--kind",
+        "albedo",
+    ]);
+    run_ok(&[
+        "albedo",
+        "layer",
+        "--in",
+        &s(&project),
+        "--name",
+        "surface",
+        "--kind",
+        "texture",
+        "--texture",
+        "rock",
+    ]);
+    let after = run_json(&["info", "--in", &s(&project), "--json"]);
+    assert_eq!(after["format_version"], 4);
+    assert_eq!(after["textures"][0]["name"], "rock");
+    assert_eq!(after["albedo"]["layers"][0]["name"], "surface");
+    let baked = run_json(&[
+        "bake",
+        "--in",
+        &s(&project),
+        "--out",
+        &s(&dir.path().join("v3-bake.png")),
+        "--json",
+    ]);
+    assert_eq!(baked["layers"], 1);
 }

@@ -46,11 +46,17 @@ existing crates and uses `terrane-core` and `terrane-render`.
 
 ## v0.4.0 - Texture and colour splatting
 
-- [ ] Layer stack for albedo: colour, slope, height, noise and splat masks
-- [ ] Texture import (PNG) with tiling, scale, rotation and triplanar projection
-- [ ] Material channels: albedo, roughness, normal; blended in the renderer
-- [ ] Colour-map bake and export at grid resolution
-- [ ] Deterministic bake pipeline usable from CLI, batch and MCP
+Shipped 2026-12-18.
+
+- [x] Layer stack for albedo: colour, slope, height, noise and splat masks
+- [x] Texture import (PNG) with tiling, scale, rotation and triplanar projection
+- [x] Material channels: albedo, roughness, normal; blended in the renderer
+- [x] Colour-map bake and export at grid resolution
+- [x] Deterministic bake pipeline usable from CLI, batch and MCP
+- [x] Editor colour and texture panel, Texture view, colour-layer undo and snapshot flags
+- [x] `.terrane` format v4 with textures and albedo layers; v1, v2 and v3 still open
+- [x] 236 tests, fmt and clippy clean, VM benchmarks, new showcase renders, docs
+- [x] CI and Release green on the v0.4.0 commit with 9 verified assets
 
 ## v0.5.0 - Mesh, road and river carving
 

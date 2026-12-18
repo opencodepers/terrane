@@ -2,7 +2,8 @@
 
 Terrane includes a Model Context Protocol server so AI clients and editors can
 drive terrain generation, erosion, node graphs, brush edits, masks, splats,
-export and rendering without the CLI. There are 18 tools.
+textures, the albedo layer stack, colour-map baking, export and rendering
+without the CLI. There are 26 tools.
 
 Start it with either binary:
 
@@ -16,12 +17,12 @@ Both speak **newline-delimited JSON-RPC 2.0 over stdio**: one JSON object per
 line on stdin, one JSON object per line on stdout. Nothing else is written to
 stdout. The protocol version reported by `initialize` is `2024-11-05`.
 
-- `initialize` returns server info (`terrane-mcp`, version `0.3.0`), protocol
+- `initialize` returns server info (`terrane-mcp`, version `0.4.0`), protocol
   version and capabilities (`tools` only).
 - `notifications/initialized` is accepted silently (no response for a
   notification without an `id`).
 - `ping` returns an empty result object.
-- `tools/list` returns eighteen tools, each with a JSON input schema and
+- `tools/list` returns twenty-six tools, each with a JSON input schema and
   `additionalProperties: false`.
 - `tools/call` takes `{"name": "...", "arguments": {...}}` and returns
   `content`: a `text` block with pretty JSON, plus for `terrane_render` an
@@ -88,10 +89,12 @@ Run thermal erosion (talus relaxation) with optional hardness.
 
 ### terrane_info
 
-Report dimensions, metadata, height statistics, available maps and the format
-version. Arguments: `input` (string, required). The result includes
-`format_version` and `graph` (`nodes`, `connections`, `output`) or `null` when
-no graph is embedded.
+Report dimensions, metadata, height statistics, available maps, the format
+version, masks, splat map, stored textures and albedo layers. Arguments:
+`input` (string, required). The result includes `format_version`, `textures`
+(`name`, `kind`, `width`, `height`), `albedo` (`layers`, `layer_count`,
+`roughness`, `normal`), and `graph` (`nodes`, `connections`, `output`) or
+`null` when no graph is embedded.
 
 ### terrane_set_meta
 
@@ -167,7 +170,7 @@ tool error. No source gives a tool error asking for `graph`, `graph_path` or
 
 ### terrane_graph_run
 
-Evaluate a node graph and save a `.terrane` v3 project with the graph embedded.
+Evaluate a node graph and save a `.terrane` v4 project with the graph embedded.
 Takes `graph`, `graph_path` or `input` as above, plus:
 
 | Argument | Type | Meaning |
@@ -201,7 +204,7 @@ and `elapsed_ms`.
 ### terrane_mask_generate
 
 Generate a mask layer from the project terrain, noise or a stored painted mask
-and save it in the project (`format_version` 3).
+and save it in the project (format v4; older v1, v2 and v3 files are upgraded).
 
 | Argument | Type | Meaning |
 | --- | --- | --- |
@@ -284,6 +287,114 @@ Export every material weight plane and the combined preview as 8-bit PNGs.
 The result lists `files` (`<prefix>-<material>.png` for each plane and
 `<prefix>-preview.png`), `materials`, `planes` and `preview`.
 
+### terrane_texture_import
+
+Import a PNG texture into the project as RGBA8 pixels. The PNG is decoded once
+and stored in the `.terrane` v4 payload, so no external file is needed later.
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `project` | string, required | Input `.terrane` path |
+| `png` | string, required | Source PNG (6..16384 px per side) |
+| `name` | string, required | Unique texture name, no `:` |
+| `kind` | `albedo`, `roughness`, `normal` | Material channel the texture supplies |
+| `out` | string | Output path; defaults to `project` |
+| `replace` | boolean | Overwrite an existing texture with the same name |
+
+The result has `project`, `output`, `width`, `height`, `texture` (`name`,
+`kind`, `width`, `height`) and `textures` (all stored textures). Importing a
+name that already exists fails unless `replace` is true.
+
+### terrane_texture_list
+
+List stored textures. Arguments: `project` (string, required). The result is
+`{project, textures}`.
+
+### terrane_albedo_layer
+
+Add, replace (same name, keeps its position) or remove a layer in the albedo
+stack. Layers combine bottom to top during baking.
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `project`, `out` | string | Input project; `out` defaults to `project` |
+| `name` | string, required | Layer name |
+| `kind` | `colour`, `slope`, `height`, `noise`, `splat_mask`, `texture` | Layer source (omit with `remove: true`) |
+| `remove` | boolean | Remove the named layer |
+| `color` | [r, g, b] | sRGB colour in 0..1 for colour, slope, height, splat_mask |
+| `color_a`, `color_b` | [r, g, b] | Noise colours |
+| `min_deg`, `max_deg` | number | Slope range in degrees (default 0..60) |
+| `low`, `high` | number | Height range (default 0..1) |
+| `material` | string | Splat material for `splat_mask` |
+| `texture` | string | Stored albedo texture for `texture` layers |
+| `tiling`, `scale`, `rotation_deg`, `triplanar` | number/boolean | Texture mapping (defaults 1, 1, 0, true) |
+| `seed`, `frequency`, `octaves`, `lacunarity`, `gain` | integer/number | Noise parameters |
+| `opacity` | number | 0..1 (default 1) |
+| `blend` | `normal`, `multiply`, `add`, `screen`, `overlay` | Blend mode (default normal) |
+| `mask` | string | Stored mask name that scales opacity |
+| `splat_mask` | string | Splat material whose weight scales opacity |
+| `enabled` | boolean | Disabled layers are skipped during bake (default true) |
+
+The result has `project`, `output`, `width`, `height`, `layer` and `layers`.
+`remove: true` returns `removed`, `layer: null` and the remaining `layers`.
+Invalid references (missing mask, texture, splat material, or a texture of the
+wrong kind) are rejected before saving.
+
+### terrane_albedo_list
+
+List the albedo stack and material channel settings. Arguments: `project`.
+The result is `{project, layers, layer_count, roughness, normal, textures}`.
+
+### terrane_albedo_roughness
+
+Set the roughness channel.
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `project`, `out` | string | Input project; `out` defaults to `project` |
+| `base` | number | Constant roughness 0..1 (default 0.55) |
+| `texture` | string | Stored roughness texture |
+| `tiling`, `scale`, `rotation_deg`, `triplanar` | number/boolean | Texture mapping |
+| `strength` | number | Texture modulation strength 0..4 (default 0.5) |
+| `clear_texture` | boolean | Remove the roughness texture |
+
+The result has `project`, `output`, `width`, `height` and `roughness`.
+
+### terrane_albedo_normal
+
+Set the normal map channel.
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `project`, `out` | string | Input project; `out` defaults to `project` |
+| `texture` | string | Stored normal texture |
+| `tiling`, `scale`, `rotation_deg`, `triplanar` | number/boolean | Texture mapping |
+| `strength` | number | Normal strength 0..4 (default 1) |
+| `clear_texture` | boolean | Remove the normal texture |
+
+The result has `project`, `output`, `width`, `height` and `normal`.
+
+### terrane_albedo_clear
+
+Clear the albedo layer stack. Arguments: `project`, `out` (optional) and
+`all` (boolean, also reset roughness and normal settings to defaults). The
+result has `cleared_layers`, `all`, `layers`, `roughness` and `normal`.
+
+### terrane_bake
+
+Deterministically bake the albedo stack and material channels at grid
+resolution. The same project always produces byte-identical PNGs.
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `project` | string, required | Input `.terrane` path |
+| `out` | string, required | Albedo (colour map) PNG output path |
+| `roughness` | string | Optional roughness grayscale PNG output path |
+| `normal` | string | Optional normal map RGB PNG output path |
+
+The result has `project`, `width`, `height`, `albedo`, `roughness`, `normal`
+and `layers`. The project file is not modified.
+
 ## Example session
 
 ```bash
@@ -307,8 +418,11 @@ before doing work. Examples of error text returned with `isError: true`:
 - `file format error: CRC32 checksum mismatch ...`
 - `map 'flow' is not available: run hydraulic erosion first ...`
 
-The protocol test suite (`crates/terrane-mcp/tests/protocol.rs`, 33 tests)
-covers initialization, ping, tool listing and schemas for all 18 tools, every
-tool's happy path, graph validation and execution, brush edits, mask and splat
-tools, v2 to v3 project upgrades, bad arguments, unknown tools and methods,
-parse errors and notifications.
+The protocol test suite (`crates/terrane-mcp/tests/protocol.rs`, 36 tests)
+covers initialization, ping, tool listing and schemas for all 26 tools, every
+tool's happy path, graph validation and execution, brush edits, mask, splat,
+texture and albedo tools, deterministic colour-map bake, v2/v3 to v4 project
+upgrades, bad arguments, unknown tools and methods, parse errors and
+notifications. Limits: the MCP server does not expose the interactive editor,
+road or river carving, or EXR/TIFF textures; material channels reach rendered
+images through the bake and the renderer, and renders on this VM use llvmpipe.
