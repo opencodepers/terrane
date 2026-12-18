@@ -1,0 +1,27 @@
+[package]
+name = "terrane-mcp"
+description = "Model Context Protocol server for Terrane"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "terrane_mcp"
+path = "src/lib.rs"
+
+[[bin]]
+name = "terrane-mcp"
+path = "src/main.rs"
+
+[dependencies]
+terrane-core = { path = "../terrane-core" }
+terrane-render = { path = "../terrane-render" }
+serde.workspace = true
+serde_json.workspace = true
+png.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

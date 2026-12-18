@@ -1,0 +1,6 @@
+/target
+**/*.rs.bk
+*.terrane
+/out
+/scratch
+.DS_Store

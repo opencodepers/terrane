@@ -1,0 +1,20 @@
+[package]
+name = "terrane-render"
+description = "Headless wgpu renderer for Terrane heightfields"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+terrane-core = { path = "../terrane-core" }
+wgpu.workspace = true
+pollster.workspace = true
+bytemuck.workspace = true
+glam.workspace = true
+png.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
