@@ -2981,7 +2981,10 @@ impl ApplicationHandler for App {
                 return;
             }
         };
-        let terrain = match LiveTerrain::new(&device, &queue, &editor.heightfield, format) {
+        // The terrain always renders into the UI scene texture, which is Rgba8UnormSrgb
+        // even when the swapchain surface format is Bgra8UnormSrgb (common on X11/Vulkan).
+        let scene_format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let terrain = match LiveTerrain::new(&device, &queue, &editor.heightfield, scene_format) {
             Ok(t) => t,
             Err(e) => {
                 eprintln!("error: {e}");
