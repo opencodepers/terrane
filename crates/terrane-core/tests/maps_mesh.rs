@@ -312,6 +312,6 @@ fn full_pipeline_maps_after_erosion_all_render() {
         let mut f = fs::File::open(&p).unwrap();
         let mut sig = [0u8; 8];
         f.read_exact(&mut sig).unwrap();
-        assert_eq!(&sig, b"\\x89PNG\\r\\n\\x1a\\n");
+        assert_eq!(&sig, b"\x89PNG\r\n\x1a\n");
     }
 }
