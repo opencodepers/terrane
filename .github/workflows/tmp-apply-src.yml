@@ -1,0 +1,25 @@
+name: tmp-apply-src
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Download and verify source
+        run: |
+          curl -fsSL -o /tmp/src.tar.gz "https://tmpfiles.org/dl/1797642313.df211a2756353ee4/wFALBjaXLXQ0/terrane-v0.7.0-src.tar.gz"
+          echo "d9c9e9f186bc58c6397120f933457613959c15221f9c7974b5ad1ec91d80a1b1  /tmp/src.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/src.tar.gz -C .
+      - name: Commit source
+        run: |
+          git rm -q .github/workflows/tmp-apply-src.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Terrane v0.7.0: interchange and tiles"
+          git push origin HEAD:main
