@@ -4,3 +4,4 @@
 /out
 /scratch
 .DS_Store
+!crates/terrane-core/tests/fixtures/*.terrane
