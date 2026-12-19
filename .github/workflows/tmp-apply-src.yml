@@ -17,7 +17,7 @@ jobs:
           curl -fsSL -X POST -o /tmp/src.tar.gz 'https://temp.sh/vMDoI/terrane-v1.0.0-src.tar.gz'
           file /tmp/src.tar.gz
           tar -xzf /tmp/src.tar.gz -C .
-          git rm -q .github/workflows/tmp-apply-src.yml
+          git checkout HEAD -- .github/workflows/ci.yml .github/workflows/release.yml
           git config user.name 'opencodepers'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add -A
