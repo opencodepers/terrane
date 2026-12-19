@@ -92,10 +92,12 @@ editor smoke test under Xvfb on `ubuntu-24.04`.
   render only; do not put UI logic in them. Graph evaluation must go through
   `terrane-core::graph` so the editor, CLI and MCP stay bit-for-bit identical.
 
-## Tests (333 tests in 0.8.0)
+## Tests (351 tests in 1.0.0)
 
 - Core tests live in `crates/terrane-core/tests/` and cover heightfields,
-  file format v1 to v5 corruption and project round trips, texture import
+  file format v1 to v6 corruption, schema v2 strict validation, additive-field
+  preservation, v1-v5 fixture loading/migration and project round trips, Tile
+  node graph evaluation, texture import
   and sampling, albedo layers and blend modes, material channels and
   deterministic bake, river and road carving, mesh objects and scene export,
   generator and
@@ -107,7 +109,8 @@ editor smoke test under Xvfb on `ubuntu-24.04`.
   operation, hydraulic and thermal erosion, splat normalization and 8-bit PNG
   export, prompt preset graphs, offline keyword mapping, plan validation and
   apply determinism, model reply parsing against a mock loopback server and
-  loopback-only endpoint validation, v2 to v3, v3 to v4 and v4 to v5 round trips.
+  loopback-only endpoint validation, v2 to v3, v3 to v4, v4 to v5 and v5 to
+  schema v2 round trips.
 - CLI tests in `crates/terrane-cli/tests/cli.rs` run the built binary end to end.
 - MCP tests in `crates/terrane-mcp/tests/protocol.rs` start the server and send
   JSON-RPC lines.
@@ -117,15 +120,18 @@ editor smoke test under Xvfb on `ubuntu-24.04`.
   (headless state: graph edits, undo/redo, brush, mask and splat editing,
   colour and texture layers with undo, river and road tools, objects panel,
   River/Road/Objects views, masked erosion, Prompt panel propose/accept/edit/
-  reject with undo/redo, prompt snapshot flags, v5 save/reopen, layout and
-  font) and run with plain `cargo test --workspace`.
+  reject with undo/redo, prompt snapshot flags, project schema v2 save/reopen,
+  full palette/parameter rows, undo memory budget, headless OBJ export and
+  editor render, layout and font) and run with plain `cargo test --workspace`.
 - Add a test for every new behavior and every fixed bug. Keep tests fast; use
   small grids (64, 96, 128) except where resolution is the point.
 
 ## Documentation and benchmarks
 
 - Document new commands, flags, tools and file fields in `docs/CLI.md`,
-  `docs/MCP.md` and `docs/SPEC.md`.
+  `docs/MCP.md`, `docs/SPEC.md` and (for project header fields)
+  `docs/FORMAT.md`. Update `packaging/` with `scripts/update-packaging.sh`
+  after a release publishes new archives.
 - Add user-visible changes to `docs/CHANGELOG.md` under an `Unreleased` heading.
   Release notes are extracted from that file by the release workflow, so keep
   the `## [version]` section readable on its own.

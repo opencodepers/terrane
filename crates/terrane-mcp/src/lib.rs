@@ -456,6 +456,26 @@ fn tool_thermal(args: &Value) -> Result<ToolOutput, String> {
     Ok(ToolOutput { value, image: None })
 }
 
+fn tool_migrate(args: &Value) -> Result<ToolOutput, String> {
+    let input = req_str(args, "input")?;
+    let out = args
+        .get("output")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from);
+    let report =
+        format::migrate_file(Path::new(&input), out.as_deref()).map_err(|e| e.to_string())?;
+    let output = out.unwrap_or_else(|| PathBuf::from(&input));
+    Ok(ToolOutput {
+        value: json!({
+            "input": input,
+            "output": output.display().to_string(),
+            "migration": report,
+        }),
+        image: None,
+    })
+}
+
 fn tool_info(args: &Value) -> Result<ToolOutput, String> {
     let input = req_str(args, "input")?;
     let project = format::load_project(Path::new(&input)).map_err(|e| e.to_string())?;
@@ -464,12 +484,26 @@ fn tool_info(args: &Value) -> Result<ToolOutput, String> {
     let size = std::fs::metadata(&input)
         .map(|m| m.len())
         .map_err(|e| e.to_string())?;
-    let (format_version, _) = format::read_header(Path::new(&input)).map_err(|e| e.to_string())?;
+    let (format_version, header_value) =
+        format::read_header(Path::new(&input)).map_err(|e| e.to_string())?;
+    let schema_version = header_value.get("schema_version").and_then(|v| v.as_u64());
     let graph = project.graph.as_ref().map(|g| {
         json!({
             "nodes": g.nodes.len(),
             "connections": g.connections.len(),
             "output": g.output_node().map(|n| n.id.clone()),
+            "node_types": {
+                "generator": g.nodes.iter().filter(|n| matches!(n.kind, terrane_core::NodeKind::Generator { .. })).count(),
+                "tile": g.nodes.iter().filter(|n| matches!(n.kind, terrane_core::NodeKind::Tile { .. })).count(),
+                "operation": g.nodes.iter().filter(|n| matches!(n.kind, terrane_core::NodeKind::Operation { .. })).count(),
+                "erosion": g.nodes.iter().filter(|n| matches!(n.kind, terrane_core::NodeKind::Erosion { .. })).count(),
+                "thermal": g.nodes.iter().filter(|n| matches!(n.kind, terrane_core::NodeKind::Thermal { .. })).count(),
+                "process": g.nodes.iter().filter(|n| matches!(n.kind, terrane_core::NodeKind::Process { .. })).count(),
+                "plugin": g.nodes.iter().filter(|n| matches!(n.kind, terrane_core::NodeKind::Plugin { .. })).count(),
+                "mask_generator": g.nodes.iter().filter(|n| matches!(n.kind, terrane_core::NodeKind::MaskGenerator { .. })).count(),
+                "mask_operation": g.nodes.iter().filter(|n| matches!(n.kind, terrane_core::NodeKind::MaskOperation { .. })).count(),
+                "output": g.nodes.iter().filter(|n| matches!(n.kind, terrane_core::NodeKind::Output)).count(),
+            },
         })
     });
     let masks: Vec<String> = project.masks.iter().map(|m| m.name.clone()).collect();
@@ -490,6 +524,7 @@ fn tool_info(args: &Value) -> Result<ToolOutput, String> {
     let value = json!({
         "input": input,
         "format_version": format_version,
+        "schema_version": schema_version,
         "width": stats.width,
         "height": stats.height,
         "min": stats.min,
@@ -763,6 +798,8 @@ fn tool_render(args: &Value) -> Result<ToolOutput, String> {
         "mode": format!("{:?}", opts.mode).to_lowercase(),
         "adapter": image.adapter,
         "backend": image.backend,
+        "driver": image.driver,
+        "driver_info": image.driver_info,
         "objects": project.objects.len(),
     });
     Ok(ToolOutput {
@@ -1068,6 +1105,7 @@ fn tool_graph_run(args: &Value) -> Result<ToolOutput, String> {
         rivers,
         roads,
         objects,
+        extra_header: Default::default(),
     };
     let value = save_full_project_report(
         &out_project,
@@ -3187,6 +3225,14 @@ pub fn tool_definitions() -> Vec<Value> {
                 "aux_b": {"type": "number", "description": "Free auxiliary parameter B (default 0.0)"},
             }), &["plugin", "input", "output"]),
         }),
+        json!({
+            "name": "terrane_migrate",
+            "description": "Migrate a .terrane v1-v6 file to the stable project schema v2 (envelope version 6). One-way: older files are read with strict validation and rewritten; unknown additive v2 header fields are preserved. Replaces the input in place unless output is given.",
+            "inputSchema": obj_schema(json!({
+                "input": string,
+                "output": string,
+            }), &["input"]),
+        }),
     ]
 }
 
@@ -3210,6 +3256,7 @@ pub fn call_tool(name: &str, args: &Value) -> Result<ToolOutput, RpcError> {
         "terrane_plugin_list" => tool_plugin_list(&args).map_err(map_err),
         "terrane_plugin_validate" => tool_plugin_validate(&args).map_err(map_err),
         "terrane_plugin_run" => tool_plugin_run(&args).map_err(map_err),
+        "terrane_migrate" => tool_migrate(&args).map_err(map_err),
         "terrane_info" => tool_info(&args).map_err(map_err),
         "terrane_set_meta" => tool_set_meta(&args).map_err(map_err),
         "terrane_maps" => tool_maps(&args).map_err(map_err),
@@ -3314,7 +3361,7 @@ pub fn handle_request(req: &Value) -> Option<Value> {
                 "protocolVersion": PROTOCOL_VERSION,
                 "capabilities": { "tools": { "listChanged": false } },
                 "serverInfo": { "name": "terrane", "version": VERSION },
-                "instructions": "Terrane terrain studio. Use terrane_prompt_propose to preview a text-to-terrain plan and terrane_prompt_apply to build and save it; both use offline keyword rules by default and call a local OpenAI-compatible model only when model_endpoint is explicitly given (loopback http:// only, no API keys or environment variables). Other tools: terrane_generate, terrane_erode, terrane_thermal, terrane_info, terrane_set_meta, terrane_maps, terrane_export, terrane_render, terrane_process, terrane_plugin_list, terrane_plugin_validate, terrane_plugin_run, terrane_graph_validate, terrane_graph_run, terrane_brush, terrane_mask_generate, terrane_mask_op, terrane_mask_paint, terrane_splat_assign, terrane_splat_paint, terrane_splat_export, terrane_texture_import, terrane_texture_list, terrane_albedo_layer, terrane_albedo_list, terrane_albedo_roughness, terrane_albedo_normal, terrane_albedo_clear, terrane_bake, terrane_river_carve, terrane_river_list, terrane_river_remove, terrane_road_carve, terrane_road_list, terrane_road_remove, terrane_object_add, terrane_object_list, terrane_object_move, terrane_object_remove, terrane_tile_build, terrane_tile_split, terrane_tile_combine and terrane_tile_render. terrane_export also writes uncompressed EXR (exr16/exr32), TIFF (tiff16/tiff32) and GeoTIFF-style georeferenced TIFF (geotiff16/geotiff32). All paths are on the local machine. Renders are offscreen and work on llvmpipe."
+                "instructions": "Terrane terrain studio. Use terrane_prompt_propose to preview a text-to-terrain plan and terrane_prompt_apply to build and save it; both use offline keyword rules by default and call a local OpenAI-compatible model only when model_endpoint is explicitly given (loopback http:// only, no API keys or environment variables). Other tools: terrane_generate, terrane_erode, terrane_thermal, terrane_migrate, terrane_info, terrane_set_meta, terrane_maps, terrane_export, terrane_render, terrane_process, terrane_plugin_list, terrane_plugin_validate, terrane_plugin_run, terrane_graph_validate, terrane_graph_run, terrane_brush, terrane_mask_generate, terrane_mask_op, terrane_mask_paint, terrane_splat_assign, terrane_splat_paint, terrane_splat_export, terrane_texture_import, terrane_texture_list, terrane_albedo_layer, terrane_albedo_list, terrane_albedo_roughness, terrane_albedo_normal, terrane_albedo_clear, terrane_bake, terrane_river_carve, terrane_river_list, terrane_river_remove, terrane_road_carve, terrane_road_list, terrane_road_remove, terrane_object_add, terrane_object_list, terrane_object_move, terrane_object_remove, terrane_tile_build, terrane_tile_split, terrane_tile_combine and terrane_tile_render. terrane_export also writes uncompressed EXR (exr16/exr32), TIFF (tiff16/tiff32) and GeoTIFF-style georeferenced TIFF (geotiff16/geotiff32). All paths are on the local machine. Renders are offscreen and work on llvmpipe."
             }),
         )),
         "ping" => Some(rpc_result(id, json!({}))),

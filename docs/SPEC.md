@@ -1,6 +1,6 @@
-# Terrane specification (v0.8.0)
+# Terrane specification (v1.0.0)
 
-This document describes what Terrane 0.8.0 stores, computes and guarantees. It
+This document describes what Terrane 1.0.0 stores, computes and guarantees. It
 matches the code in `crates/terrane-core`, `crates/terrane-render`,
 `crates/terrane-cli`, `crates/terrane-mcp` and `crates/terrane-app`.
 
@@ -28,14 +28,14 @@ y / (height - 1) * world_size_m)`.
 Erosion maps (`Maps`) are optional per-cell `f32` arrays with the same shape:
 `erosion`, `deposition`, `flow` and `wetness`, each in `[0, 1]`.
 
-## 2. `.terrane` file format, versions 1 to 5
+## 2. `.terrane` file format, versions 1 to 6 (project schema v2)
 
 All integers are little-endian. Layout:
 
 | Offset | Size | Content |
 | --- | --- | --- |
 | 0 | 8 | Magic `TERRANE\0` |
-| 8 | 4 | `u32` format version (`1` to `5`) |
+| 8 | 4 | `u32` envelope version (`1` to `6`) |
 | 12 | 4 | `u32` header length in bytes |
 | 16 | N | UTF-8 JSON header |
 | 16+N | P | `f32` payload, channels in header order, then raw texture RGBA8 bytes in `textures` order |
@@ -50,17 +50,22 @@ keeps the v3 float32 channels and appends raw RGBA8 bytes for each texture in
 `textures` order after them, with optional `textures` and `albedo` header
 fields (section 2.4). Version 5 (0.5.0) keeps the v4 payload and adds optional
 `rivers`, `roads` and `objects` arrays to the JSON header (sections 2.5 and
-2.6). Readers accept versions 1 to 5; writers always write version 5. A
-version 1, 2, 3 or 4 file opens unchanged and is rewritten as version 5 on the
-next save (new fields are empty). Version 6 and newer are rejected with a
-clear "newer" error; version 0 and older are rejected as "older".
+2.6). Version 6 (1.0.0) is the stable **project format v2**: same payload and
+fields as v5 plus `schema_version: 2` in the header, strict schema validation,
+and preservation of unknown additive top-level header fields. Readers accept
+envelopes 1 to 6; writers always write envelope 6 / schema v2. A v1-v5 file
+opens unchanged and is rewritten as envelope 6 / schema v2 on the next save,
+or immediately with `terrane migrate` / `terrane_migrate`. Version 7 and newer
+are rejected with a clear "newer" error; version 0 and older are rejected as
+"older". [FORMAT.md](FORMAT.md) is the complete project schema v2 reference.
 
-Header JSON for version 5 with a graph, masks, a splat map, one texture and an
-albedo layer:
+Header JSON for schema v2 (envelope 6) with a graph, masks, a splat map, one
+texture and an albedo layer:
 
 ```json
 {
   "format": "terrane",
+  "schema_version": 2,
   "width": 1024,
   "height": 1024,
   "channels": ["height", "erosion", "deposition", "flow", "wetness"],
@@ -94,6 +99,9 @@ Example channel list for that header: `["height", "erosion", "deposition",
 "flow", "wetness", "mask:ridge", "mask:valley", "splat:grass",
 "splat:rock"]`, followed by `256 * 256 * 4` bytes of RGBA8 pixels for `rock`.
 
+- `schema_version` is required in envelope 6 and must be `2`; envelopes 1-5
+  must not contain it. Unknown top-level header fields are ignored and
+  preserved when the project is rewritten.
 - `channels` starts with `height`, then either no erosion maps or all four in
   the order `erosion`, `deposition`, `flow`, `wetness`, then zero or more
   `mask:<name>` channels in `masks` order, then zero or more
@@ -204,6 +212,9 @@ Node kinds and ports:
 | `type` | Parameters | Inputs | Outputs |
 | --- | --- | --- | --- |
 | `generator` | `generator`: any generator object from section 3 (with its seed) | `mask` (mask_field, optional) | `height` (heightfield) |
+| `tile` | `generator`: any generator object from section 3; `cols`, `rows`: integers `1..=16` (default `2` when omitted). Output equals the full-world generator: the grid dimensions must divide evenly into the tile counts and each tile must be at least 16x16 | none | `height` (heightfield) |
+| `process` | `params`: `ProcessParams` tagged by `operator` (section 10.1) | `height` (heightfield), `mask` (mask_field, optional) | `height` (heightfield) |
+| `plugin` | `plugin`: path to a `.wasm`/`.wat` file; `params`: `PluginParams` (section 10.2) | `height` (heightfield), `mask` (mask_field, optional) | `height` (heightfield) |
 | `scalar` | `value` (finite number) | none | `value` (scalar) |
 | `mask` | `value` (number in `0..=1`) | none | `value` (mask) |
 | `operation` | `op`: any operation object from section 3 (`add`, `multiply`, `blend`, `min`, `max`, `clamp`, `curve`, `levels`, `invert`, `autolevel`) | `height` (heightfield), `mask` (mask_field, optional) plus, by op: `add`/`multiply` add `layer` (heightfield) and `scale` (scalar); `blend` adds `layer` (heightfield) and `amount` (mask); `min`/`max` add `layer` (heightfield); `clamp` adds `min` (mask) and `max` (mask) | `height` (heightfield) |
@@ -236,7 +247,12 @@ Evaluation (`NodeGraph::run`):
    node's producer become the project maps. `thermal` runs
    `erode_thermal_masked`; with `strata: N` it builds hardness with
    `strata_hardness(seed + 41, N)`, matching `terrane thermal --strata N`.
-   `mask_generator` evaluates its generator (section 2.3); `mask_operation`
+   A `tile` node builds a `Pipeline` from its generator, calls
+   `Pipeline::tiled_heightfield` for every tile in row-major order and stitches
+   the tiles with `tile::combine_heightfield_tiles`; without `AutoLevel` the
+   result is bit-identical to `Pipeline::run` on the full grid. `process` and
+   `plugin` run through `ProcessParams::apply_masked` and `apply_plugin`
+   (section 10). `mask_generator` evaluates its generator (section 2.3); `mask_operation`
    applies its mask op to `a` (and `b` for `combine`). A generator node with a
    `mask` input blends its result as `0.5 + (h - 0.5) * m`; an operation node
    with a `mask` input blends `before + (after - before) * m`. Painted mask
@@ -449,7 +465,7 @@ proposal built from a text description. It stores `text`, `seed`, `source`
 (`offline` or `model`), optional `model` and loopback `endpoint`, a plain
 `disclosure` sentence, matched `keywords`, `preset`, `meta`, a typed `graph`,
 `rivers`, `roads`, `objects`, `materials`, mask-weighted `splats`,
-`albedo_layers` and human-readable `steps`. Format stays v5; a plan is not a
+`albedo_layers` and human-readable `steps`. Format stays project schema v2; a plan is not a
 project file and adds no `.terrane` fields.
 
 Offline rules are deterministic whole-word matches over a fixed vocabulary.
@@ -507,11 +523,12 @@ Default pixel size is `world_size_m / width` (X) and `world_size_m / height`
 BigTIFF, tiled EXR, compression and arbitrary EPSG codes are not.
 
 A tile set is a folder with `tiles.json` (`format: "terrane-tiles"`,
-`version: 1`) and tile `.terrane` v5 files named `<prefix>_r<row>_c<col>.terrane`.
+`version: 1`) and tile files in the current project format (envelope 6 /
+schema v2) named `<prefix>_r<row>_c<col>.terrane`.
 The manifest stores `cols`, `rows`, `tile_width`, `tile_height`, `world_width`,
 `world_height`, `meta` and a row-major `tiles` list with `row`, `col`, `file`,
 `width`, `height` and `has_maps`. Total world width and height are capped at
-8192 samples so a set can always be combined into one v5 project; each tile is
+8192 samples so a set can always be combined into one project schema v2 file; each tile is
 at least 16x16. `Pipeline::tiled_heightfield` evaluates the generator and
 operations at global world coordinates. Without `AutoLevel` the combined tiles
 are bit-identical to `Pipeline::run` on the full world. `AutoLevel` computes
@@ -526,7 +543,7 @@ not split. `tile render` writes `render-manifest.json` (`format:
 "terrane-tile-renders"`, `version: 1`), skips existing PNGs unless `force` is
 set, uses `jobs` OS threads (1..=64) each with its own wgpu instance, scales
 each tile's `world_size_m` by `tile_width / world_width` for rendering, and can
-stitch a mosaic PNG. Format stays v5.
+stitch a mosaic PNG. The project format stays schema v2.
 
 ## 3. Generators
 
@@ -761,21 +778,25 @@ lavapipe (`llvmpipe (LLVM 20.1.2, 256 bits)`, Vulkan) with no display.
 
 ## 8. CLI, MCP and batches
 
-The CLI (`terrane`) has 24 top-level commands: `new`, `gen`, `erode`, `thermal`,
-`info`, `maps`, `export`, `render`, `set-meta`, `graph` (with subcommands
-`validate` and `run`), `brush`, `mask` (with `generate`, `op`, `paint`,
-`export`, `list`), `splat` (with `assign`, `paint`, `export`, `list`),
+The CLI (`terrane`) has 27 top-level commands: `new`, `gen`, `erode`, `thermal`,
+`info`, `migrate`, `maps`, `export`, `render`, `set-meta`, `graph` (with
+subcommands `validate` and `run`), `brush`, `mask` (with `generate`, `op`,
+`paint`, `export`, `list`), `splat` (with `assign`, `paint`, `export`, `list`),
 `texture` (with `import`, `list`), `albedo` (with `layer`, `list`, `roughness`,
 `normal`, `clear`), `river` (with `carve`, `list`, `remove`), `road` (with
 `carve`, `list`, `remove`), `object` (with `add`, `list`, `move`, `remove`),
 `bake`, `batch`, `mcp`, `prompt`, `tile` (with `build`, `split`, `combine`,
-`render`) and `presets`. See [CLI.md](CLI.md), [PROMPT.md](PROMPT.md) and
-[INTERCHANGE.md](INTERCHANGE.md).
+`render`), `process` (with `fluvial`, `coastal`, `wind`, `glacial`, `snow`,
+`debris`), `plugin` (with `list`, `validate`, `run`) and `presets`. See
+[CLI.md](CLI.md), [PROMPT.md](PROMPT.md) and [INTERCHANGE.md](INTERCHANGE.md).
 
 `terrane graph validate (--file graph.json | --in project.terrane)` prints a
 validation report; it exits 1 and lists every error when the graph is invalid.
 `terrane graph run` evaluates a graph from a JSON file or from a project's
-embedded graph and saves a `.terrane` v5 project with the graph embedded.
+embedded graph and saves a project schema v2 file with the graph embedded.
+`terrane migrate --in FILE [--out FILE] [--json]` reads envelope 1-6, validates
+it and writes envelope 6 / schema v2; without `--out` it atomically replaces
+the input and reports whether migration was needed.
 `terrane brush` applies one dab to a project and saves it, keeping any embedded
 graph, masks, splat, texture, albedo, river, road and object data. `terrane
 mask` and `terrane splat` edit project masks and splat weights; `terrane
@@ -793,7 +814,8 @@ for GeoTIFF); `terrane tile build|split|combine|render` builds, splits, combines
 and renders tile sets.
 `gen --mask-png PATH`, `erode --mask NAME_OR_PNG` and
 `thermal --mask NAME_OR_PNG` apply mask inputs. `info --json` reports
-`format_version` (5), `masks`, `splat`, `textures`, `albedo` (`layers`,
+`format_version` (6), `schema_version` (2, or `null` for an older file),
+`masks`, `splat`, `textures`, `albedo` (`layers`,
 `roughness`, `normal`), `rivers`, `roads` and `objects` summaries and a `graph`
 summary (`nodes`, `connections`, `output`, `evaluated_nodes`, `node_types`)
 when present.
@@ -804,9 +826,9 @@ underscores (`--max-vertices` becomes `max_vertices`, `--out-dir` becomes
 `out_dir`). `batch` and `mcp` cannot be nested.
 
 The MCP server (`terrane mcp` or `terrane-mcp`) speaks newline-delimited
-JSON-RPC 2.0 over stdio with protocol version `2024-11-05`. It has 46 tools:
+JSON-RPC 2.0 over stdio with protocol version `2024-11-05`. It has 47 tools:
 `terrane_list_presets`, `terrane_generate`, `terrane_erode`, `terrane_thermal`,
-`terrane_info`, `terrane_set_meta`, `terrane_maps`, `terrane_export`,
+`terrane_info`, `terrane_migrate`, `terrane_set_meta`, `terrane_maps`, `terrane_export`,
 `terrane_render`, `terrane_graph_validate`, `terrane_graph_run`, `terrane_brush`,
 `terrane_mask_generate`, `terrane_mask_op`, `terrane_mask_paint`,
 `terrane_splat_assign`, `terrane_splat_paint`, `terrane_splat_export`,
@@ -817,13 +839,16 @@ JSON-RPC 2.0 over stdio with protocol version `2024-11-05`. It has 46 tools:
 `terrane_road_remove`, `terrane_object_add`, `terrane_object_list`,
 `terrane_object_move`, `terrane_object_remove`, `terrane_bake`,
 `terrane_prompt_propose` (preview only, no writes), `terrane_prompt_apply`,
-`terrane_tile_build`, `terrane_tile_split`, `terrane_tile_combine` and
-`terrane_tile_render`. See [MCP.md](MCP.md).
+`terrane_tile_build`, `terrane_tile_split`, `terrane_tile_combine`,
+`terrane_tile_render`, `terrane_process`, `terrane_plugin_list`,
+`terrane_plugin_validate` and `terrane_plugin_run`. See [MCP.md](MCP.md).
 
 ## 8.1 Editor application (`terrane-app`)
 
-`terrane-app` is a native winit 0.30 + wgpu 0.20 desktop editor and is part of
-the workspace only; it adds no UI logic to the other crates.
+`terrane-app` is a native winit 0.30 + wgpu 0.20 desktop editor. It is built
+and shipped in the Linux, macOS and Windows release archives alongside
+`terrane` and `terrane-mcp`, and adds no UI logic to the other crates. Window
+interaction was tested under Xvfb only, not on a real display or hardware GPU.
 
 - **Layout**: 48 px top bar, left tool/parameter panel (up to 292 px), terrain
   viewport with compact `MASKS / SPLATS` and `COLOUR / TEXTURE` panels, and right node graph panel
@@ -839,13 +864,16 @@ the workspace only; it adds no UI logic to the other crates.
   weighted material preview colours; Texture view shows the baked albedo colour
   map; water is hidden in overlay views. Terrain and Shaded views use baked
   material channels when the project has them. One drag is one undo step.
-- **Node graph**: generator, scalar, mask, operation, erosion, thermal,
-  mask_generator, mask_operation and output nodes drawn with typed port dots
-  and bezier links. Add from the palette, drag to move, click an input/output
-  port to connect (type-checked), right-click a link to disconnect, delete
-  removes a node, and parameter rows cycle or step values and re-evaluate.
-  Undo/redo covers graph edits, node moves, brush, mask and splat edits and
-  Clear.
+- **Node graph**: generator, tile, scalar, mask, operation, erosion, thermal,
+  process, plugin, mask_generator, mask_operation and output nodes drawn with
+  typed port dots and bezier links. Add from the 11-entry palette (Generator,
+  Operation, Erosion, Thermal, Process, Plugin, Tile, Output, Scalar, Mask,
+  Evaluate), drag to move, click an input/output port to connect
+  (type-checked), right-click a link to disconnect, delete removes a node, and
+  parameter rows cycle or step values and re-evaluate. Process rows edit
+  operator/iterations/amount; Plugin rows edit seed/strength/frequency; Tile
+  rows cycle the generator and edit cols/rows. Undo/redo covers graph edits,
+  node moves, brush, mask and splat edits and Clear.
 - **Masks and splats**: the panel shows and cycles the view mode, active mask
   and active material; it can assign the active material from the active mask,
   create noise/height masks, invert or blur a mask, and add mask generator or
@@ -864,11 +892,16 @@ the workspace only; it adds no UI logic to the other crates.
 - **Views**: keys/buttons cycle Terrain, Mask, Splat, Texture, River, Road and
   Objects views; River and Road views show carved corridors (stored mask or a
   non-destructive carve preview), Objects view shows footprint overlays.
-- **Project**: open/save `.terrane` v5 with graph, masks, splat, textures,
-  albedo, rivers, roads and objects embedded. Version 1 to 4 files open with
-  their data intact and rewrite as v5; v1 gets a minimal starter graph. Save
-  validates the project first. Clear fills the active heightfield with 0.5 and
-  clears maps (undoable).
+- **Project**: open/save `.terrane` project schema v2 (envelope 6) with graph,
+  masks, splat, textures, albedo, rivers, roads and objects embedded. Version
+  1 to 5 files open with their data intact and are rewritten as schema v2 on
+  the next save; v1 gets a minimal starter graph. Save validates the project
+  first. Clear fills the active heightfield with 0.5 and clears maps
+  (undoable). Top-bar **Render** writes a 1280x800 PNG through
+  `terrane_render::render_to_png` with baked material and placed objects;
+  **Export** writes an OBJ through `terrane_core::mesh` with a 750,000-vertex
+  budget. Both open a path prompt and report success or failure in the status
+  line.
 - **Colour and textures**: the `COLOUR / TEXTURE` panel adds colour layers
   (cycling palette), cycles layer, blend mode and active layer texture,
   adjusts opacity and roughness base, toggles and removes layers, and adds a
@@ -880,10 +913,13 @@ the workspace only; it adds no UI logic to the other crates.
   steps up to a mid resolution and then to full resolution over a few frames.
   `--bench-preview` measures the same offscreen path.
 - **Headless modes**: `--snapshot PATH` renders the whole UI offscreen to PNG
-  with wgpu (works with llvmpipe, no display); `--bench-preview` measures
-  interactive, mid and full preview frames plus mask and splat painting;
-  `--smoke --frames N` opens the real window, renders frames, applies a brush
-  dab and an undo, checks them, and prints a JSON result before exiting.
+  with wgpu (works with llvmpipe, no display); `--render-out PATH` and
+  `--export-obj PATH` (with `--max-vertices N`) run the editor's render/export
+  methods without a window and print a JSON summary; `--bench-preview`
+  measures interactive, mid and full preview frames plus mask and splat
+  painting; `--smoke --frames N` opens the real window, renders frames,
+  applies a brush dab and an undo, checks them, and prints a JSON result before
+  exiting.
   `--view terrain|mask|splat|texture|river|road|objects`, `--mask-name NAME`,
   `--material NAME`, `--colour-layer NAME`, `--objects-panel` and `--tool`
   (including `river`, `road`, `object`) choose the snapshot state.
@@ -891,7 +927,7 @@ the workspace only; it adds no UI logic to the other crates.
   the Prompt panel; `--prompt TEXT` also proposes a plan (offline by default),
   with `--prompt-seed N` and optional explicit loopback
   `--prompt-model-endpoint URL` / `--prompt-model NAME`. `--version` prints
-  `terrane-app 0.8.0`.
+  `terrane-app 1.0.0`.
 - **Prompt panel**: the top-bar `Prompt` button opens a panel in the left
   area. Type a description, use seed `-`/`+` or Enter/Propose to build a
   proposal without changing the document. The panel shows source, disclosure,
@@ -899,9 +935,12 @@ the workspace only; it adds no UI logic to the other crates.
   undo step (redo works); Edit (new seed) proposes again with the next seed;
   Reject/Esc clears the proposal. Model endpoints are explicit, loopback-only
   and never read from the environment.
-- **Undo/redo**: snapshot-based, capped at 32 steps, shared by graph, brush,
-  mask, splat, prompt apply, carving and object edits; one
-  `begin_drag`/`end_drag` records at most one step.
+- **Undo/redo**: snapshot-based, shared by graph, brush, mask, splat, prompt
+  apply, carving and object edits; one `begin_drag`/`end_drag` records at most
+  one step. The stack keeps at most 32 steps and fewer on large grids so the
+  estimated heightfield/mask/splat snapshot bytes stay near a 256 MiB budget
+  (about 12 steps at 1024x1024, 3 at 2048x2048 and 1 at 4096x4096 with no
+  masks or splat).
 
 ## 9. Determinism and errors
 
@@ -921,10 +960,13 @@ the workspace only; it adds no UI logic to the other crates.
   `file format error: ...`, `PNG error: ...` and a specific message for missing
   erosion maps. CLI errors exit with status 1 and print to stderr.
 
-## 10. Extended processes, plugins and compatibility (v0.8.0)
+## 10. Extended processes, plugins, tiles and compatibility (v0.8.0 to v1.0.0)
 
-The `.terrane` format remains **v5**; nothing in this section changes the file
-payload or header channels. Details and limits are in `docs/EROSION.md`,
+The `.terrane` payload and header channels are unchanged from v5; project
+schema v2 (envelope 6) adds `schema_version: 2` to the header and the strict
+validation, additive-field and migration rules in section 2 and
+[FORMAT.md](FORMAT.md). Process, plugin and tile nodes store their parameters
+in the graph header. Details and limits are in `docs/EROSION.md`,
 `docs/PLUGINS.md` and `docs/COMPATIBILITY.md`.
 
 ### 10.1 Process node kind
@@ -968,7 +1010,8 @@ heightfield unchanged.
 The public `terrane-core` items documented here are stable or grow additively
 in minor releases; enums that may gain variants are `NodeKind`,
 `ProcessParams`, `Op`, `Generator`, `MapKind` and `RasterFormat`. `.terrane`
-v1 to v5 load and v5 is written; any future format must read all older
-versions. CLI commands, flags and documented JSON fields are kept within a
-minor series, and MCP tool names, required arguments and documented result
-fields are kept. The full policy is in `docs/COMPATIBILITY.md`.
+v1 to v6 all load and envelope 6 / project schema v2 is written; project
+format v2 is promised stable for 1.x releases. CLI commands, flags and
+documented JSON fields are kept within the 1.x series, and MCP tool names,
+required arguments and documented result fields are kept. The full policy is
+in `docs/COMPATIBILITY.md`.

@@ -10,12 +10,13 @@ use crate::erosion::{
     erode_hydraulic_masked, erode_thermal_masked, strata_hardness, ErosionParams, ThermalParams,
 };
 use crate::erosion_extra::ProcessParams;
-use crate::generator::{apply_op, Generator, Op, OpInputs};
+use crate::generator::{apply_op, Generator, Op, OpInputs, Pipeline};
 use crate::heightfield::{Heightfield, Meta};
 use crate::mask::{
     apply_mask_op_sized, blend_generated_with_mask, MaskGenerator, MaskLayer, MaskOp,
 };
 use crate::plugin::{apply_plugin, PluginParams};
+use crate::tile::combine_heightfield_tiles;
 use crate::{Result, TerraneError};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
@@ -64,6 +65,13 @@ impl Port {
     }
 }
 
+fn default_tile_cols() -> u32 {
+    2
+}
+fn default_tile_rows() -> u32 {
+    2
+}
+
 /// Kind of a graph node and its parameters.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -72,6 +80,19 @@ pub enum NodeKind {
     Generator {
         /// Generator and its parameters (including its seed).
         generator: Generator,
+    },
+    /// Tiled world generator: evaluates a generator in a cols x rows tile grid
+    /// using the global-coordinate tile evaluator and stitches the tiles back
+    /// into one heightfield, so it matches a full-world run bit for bit.
+    Tile {
+        /// Base generator (including its seed).
+        generator: Generator,
+        /// Number of tile columns (1..=16).
+        #[serde(default = "default_tile_cols")]
+        cols: u32,
+        /// Number of tile rows (1..=16).
+        #[serde(default = "default_tile_rows")]
+        rows: u32,
     },
     /// Constant scalar value; outputs a scalar.
     Scalar {
@@ -136,6 +157,7 @@ impl NodeKind {
     pub fn type_name(&self) -> &'static str {
         match self {
             NodeKind::Generator { .. } => "generator",
+            NodeKind::Tile { .. } => "tile",
             NodeKind::Scalar { .. } => "scalar",
             NodeKind::Mask { .. } => "mask",
             NodeKind::Operation { .. } => "operation",
@@ -153,6 +175,7 @@ impl NodeKind {
     pub fn inputs(&self) -> Vec<Port> {
         match self {
             NodeKind::Generator { .. } => vec![Port::new("mask", PortType::MaskField)],
+            NodeKind::Tile { .. } => Vec::new(),
             NodeKind::Scalar { .. } | NodeKind::Mask { .. } => Vec::new(),
             NodeKind::MaskGenerator { generator } => {
                 if generator.needs_height() {
@@ -206,6 +229,7 @@ impl NodeKind {
     pub fn outputs(&self) -> Vec<Port> {
         match self {
             NodeKind::Generator { .. }
+            | NodeKind::Tile { .. }
             | NodeKind::Operation { .. }
             | NodeKind::Erosion { .. }
             | NodeKind::Thermal { .. }
@@ -224,6 +248,19 @@ impl NodeKind {
     pub fn validate(&self) -> Result<()> {
         match self {
             NodeKind::Generator { generator } => generator.validate(),
+            NodeKind::Tile {
+                generator,
+                cols,
+                rows,
+            } => {
+                generator.validate()?;
+                if *cols == 0 || *cols > 16 || *rows == 0 || *rows > 16 {
+                    return Err(TerraneError::Invalid(format!(
+                        "graph: tile cols and rows must be between 1 and 16, got {cols}x{rows}"
+                    )));
+                }
+                Ok(())
+            }
             NodeKind::Scalar { value } => {
                 if !value.is_finite() {
                     return Err(TerraneError::Invalid(
@@ -705,6 +742,48 @@ impl NodeGraph {
                     }
                     EvalValue::Height(hf)
                 }
+                NodeKind::Tile {
+                    generator,
+                    cols,
+                    rows,
+                } => {
+                    let (cols, rows) = (*cols as usize, *rows as usize);
+                    if widths_ok(width, cols) && widths_ok(height, rows) {
+                        let tw = width / cols;
+                        let th = height / rows;
+                        if tw >= 16 && th >= 16 {
+                            let pipeline = Pipeline {
+                                generator: generator.clone(),
+                                operations: Vec::new(),
+                            };
+                            let mut tiles = Vec::with_capacity(cols * rows);
+                            for row in 0..rows {
+                                for col in 0..cols {
+                                    tiles.push(pipeline.tiled_heightfield(
+                                        width,
+                                        height,
+                                        col * tw,
+                                        row * th,
+                                        tw,
+                                        th,
+                                        meta.clone(),
+                                    )?);
+                                }
+                            }
+                            return_combine(&tiles, cols, rows, &node.id)?
+                        } else {
+                            return Err(TerraneError::Invalid(format!(
+                                "graph: node '{}': tile grid {cols}x{rows} gives tiles smaller than 16x16 for a {width}x{height} grid",
+                                node.id
+                            )));
+                        }
+                    } else {
+                        return Err(TerraneError::Invalid(format!(
+                            "graph: node '{}': a {width}x{height} grid does not divide evenly into {cols}x{rows} tiles",
+                            node.id
+                        )));
+                    }
+                }
                 NodeKind::Scalar { value } => EvalValue::Scalar(*value),
                 NodeKind::Mask { value } => EvalValue::Mask(*value),
                 NodeKind::Operation { op } => {
@@ -838,4 +917,14 @@ impl NodeGraph {
             order: order.iter().map(|&i| self.nodes[i].id.clone()).collect(),
         })
     }
+}
+
+fn widths_ok(total: usize, parts: usize) -> bool {
+    parts >= 1 && total % parts == 0
+}
+
+fn return_combine(tiles: &[Heightfield], cols: usize, rows: usize, id: &str) -> Result<EvalValue> {
+    let hf = combine_heightfield_tiles(tiles, cols, rows)
+        .map_err(|e| TerraneError::Invalid(format!("graph: node '{id}': {e}")))?;
+    Ok(EvalValue::Height(hf))
 }

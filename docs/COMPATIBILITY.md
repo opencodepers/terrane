@@ -1,7 +1,7 @@
 # Compatibility and stability policy
 
 This document states what Terrane guarantees between releases, starting with
-0.8.0. It applies to the Rust crates, the `.terrane` file format, the CLI and
+1.0.0. It applies to the Rust crates, the `.terrane` file format, the CLI and
 the MCP server.
 
 ## Versioning
@@ -11,14 +11,14 @@ all five crates (`terrane-core`, `terrane-render`, `terrane-cli`,
 `terrane-mcp`, `terrane-app`). All crates share one version and are released
 together.
 
-- **0.x releases (current):** minor versions may add features and may make
-  breaking changes to Rust APIs when needed, but every breaking change is
-  listed in `docs/CHANGELOG.md` with the reason and migration. Patch releases
-  fix bugs and do not break documented behavior.
-- **1.0.0 and later:** the public Rust API of `terrane-core` follows semver.
-  Breaking changes require a major version. Additive changes (new types,
-  functions, enum variants on non-exhaustive enums, new CLI flags, new MCP
-  tools) are minor versions.
+- **0.x releases (historical, 0.1.0 to 0.8.0):** minor versions could break
+  Rust APIs when listed in `docs/CHANGELOG.md`. No more 0.x releases are
+  planned.
+- **1.0.0 and later (current):** the public Rust API of the five crates
+  follows semver. Breaking changes require a major version. Additive changes
+  (new types, functions, enum variants, new CLI flags, new MCP tools, new
+  project header fields) are minor versions. The pre-1.0 API-break allowance
+  no longer applies.
 
 ## Stability markers on public APIs
 
@@ -31,7 +31,8 @@ Public items in `terrane-core` fall into three groups:
 - **Stable with additive growth:** enums that may gain variants in a minor
   release (`NodeKind`, `ProcessParams`, `Op`, `Generator`, `MapKind`,
   `RasterFormat`). Downstream code should include a wildcard arm. Adding a
-  variant is not treated as a breaking change before 1.0.0.
+  variant is treated as an additive minor change; removing or renaming a
+  variant requires a major release.
 - **Internal / not yet stable:** modules marked `#[doc(hidden)]`, test helpers
   and the exact JSON field layout of diagnostic reports beyond the fields
   documented in `docs/SPEC.md`, `docs/CLI.md` and `docs/MCP.md`.
@@ -42,31 +43,46 @@ Consumers should ignore unknown fields.
 
 ## `.terrane` format compatibility promise
 
-- The current format is **v5**. Terrane 0.8.0 reads v1, v2, v3, v4 and v5 and
-  writes v5. The v5 payload (height, four erosion maps, masks, splat,
-  textures, albedo, rivers, roads, objects and the optional graph header) is
-  unchanged from 0.7.0.
-- Any future format change (for example the planned v2 stable format at
-  v1.0.0) must keep reading every older version and document the migration.
-  A file written by an older Terrane must never fail to load in a newer
-  Terrane.
-- A file written by a newer Terrane may be rejected by an older Terrane with a
-  clear "unknown version" error; older builds are not expected to read newer
-  formats.
-- The new process operators and plugin nodes add no payload channels. They
-  store their parameters in the existing graph header, so v5 files remain
-  readable by 0.7.0 as long as they do not contain the new node kinds (0.7.0
-  rejects unknown graph node types with a clear error).
-- Tile sets use a separate `terrane-tiles` v1 manifest, not a project format
-  change.
+- The stable project format is **v2**: envelope version **6** with
+  `schema_version: 2` in the JSON header. Terrane 1.0.0 reads envelopes **1 to
+  6** and writes envelope 6 / project schema v2. The documented JSON schema is
+  [FORMAT.md](FORMAT.md).
+- **Stability promise:** Terrane 1.0.x and all later 1.x releases read and
+  write project schema v2. An existing v2 file must never fail to load in a
+  later 1.x release. A future schema version (v3) or envelope 7 would be a new
+  documented version that still reads v1-v6 and states its migration in
+  `docs/CHANGELOG.md`; writing a new schema would happen only in a new minor
+  or major release with explicit migration notes.
+- **Older files never break:** v1 (0.1), v2 (0.2), v3 (0.3), v4 (0.4) and v5
+  (0.5-0.8) files load with all their data intact. They migrate one-way to
+  envelope 6 / schema v2 automatically on the next save or immediately with
+  `terrane migrate` / `terrane_migrate`. Terrane 1.0.0 does not write v1-v5
+  files. Saved fixtures for v1-v5 are kept in
+  `crates/terrane-core/tests/fixtures/` and tested on every run.
+- **Additive fields:** unknown top-level header fields in a v2 file are
+  accepted and preserved on load/save/migrate. This lets a newer v2 writer
+  add optional metadata without breaking 1.0.0. Unknown channel names,
+  unknown graph node types and fields that change existing payload semantics
+  are not additive; they are rejected with clear errors until a newer schema
+  version is defined.
+- **Strict validation:** magic, envelope version, header length, JSON syntax,
+  schema version, grid size, channel list and order, finite values, graph
+  validity, masks/splat/texture/albedo/river/road/object metadata, payload
+  length, trailing bytes and CRC32 are all validated. Envelope-6 files missing
+  `schema_version` or carrying a different schema version are rejected.
+- Tile sets use a separate `terrane-tiles` v1 manifest and tile files in the
+  current project format; `render-manifest.json` is a separate
+  `terrane-tile-renders` v1 manifest. Neither changes the project schema.
+- The process, plugin and tile node kinds store their parameters in the graph
+  header and add no payload channels; they remain valid in project schema v2.
 
 ## CLI backward compatibility
 
-- Existing top-level commands and flags keep their names and meanings within a
-  minor series. New commands (`process`, `plugin`) and new flags are additive.
+- Existing top-level commands and flags keep their names and meanings within
+  the 1.x series. New commands (`process`, `plugin`, `migrate`) and new flags
+  are additive. 1.0.0 has 27 top-level commands.
 - Removing or renaming a command or flag, or changing the meaning of an
-  existing flag, requires a minor release before 1.0.0 and a major release
-  after 1.0.0, and is listed in the changelog.
+  existing flag, requires a major release and is listed in the changelog.
 - Human-readable output may change wording; `--json` output keeps documented
   fields and may add fields.
 - Exit codes: 0 on success, non-zero on error. Invalid input prints a clear
@@ -75,8 +91,8 @@ Consumers should ignore unknown fields.
 ## MCP backward compatibility
 
 - Existing tool names, required arguments and documented result fields are
-  kept within a minor series. New tools and new optional arguments are
-  additive (0.8.0 adds 4 tools, 46 total).
+  kept within the 1.x series. New tools and new optional arguments are
+  additive (1.0.0 adds `terrane_migrate`, 47 tools total).
 - Unknown arguments are rejected or ignored as documented per tool; consumers
   should ignore unknown result fields.
 - The JSON-RPC protocol version (`2024-11-05`) and stdio transport stay
@@ -96,5 +112,8 @@ Consumers should ignore unknown fields.
 - Performance numbers are measurements on one named VM, not guarantees.
 - The exact set of generated showcase renders and benchmark scripts may change.
 - Internal module layout and private functions are not stable.
-- Pre-1.0 Rust API breaks are possible in minor releases; they are always
-  documented in the changelog.
+- Rust API breaks are not expected in 1.x; if one is unavoidable it requires
+  a major version and is documented in the changelog.
+- Packaging formulas, manifests and GPU measurements are not verified on
+  hardware or operating systems the project has not run them on; the README
+  and PERFORMANCE.md state exactly what was measured and where.

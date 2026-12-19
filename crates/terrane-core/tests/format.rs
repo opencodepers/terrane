@@ -134,9 +134,9 @@ fn rejects_older_version_with_clear_message() {
 #[test]
 fn rejects_newer_version_with_clear_message() {
     let mut b = bytes_of(&sample(16, 16, false));
-    b[8..12].copy_from_slice(&6u32.to_le_bytes());
+    b[8..12].copy_from_slice(&7u32.to_le_bytes());
     let err = parse(&b).unwrap_err();
-    assert!(err.to_string().contains("version 6"));
+    assert!(err.to_string().contains("version 7"));
     assert!(err.to_string().contains("newer"));
 }
 
@@ -176,7 +176,7 @@ fn rejects_malformed_json_header() {
 
 #[test]
 fn rejects_unknown_channel() {
-    let header = r#"{"format":"terrane","width":16,"height":16,"channels":["height","bogus"],"meta":{"name":"x","world_size_m":1.0,"height_scale_m":1.0,"sea_level_m":0.0,"seed":1}}"#;
+    let header = r#"{"format":"terrane","schema_version":2,"width":16,"height":16,"channels":["height","bogus"],"meta":{"name":"x","world_size_m":1.0,"height_scale_m":1.0,"sea_level_m":0.0,"seed":1}}"#;
     let mut b = Vec::new();
     push_header(&mut b, header, FORMAT_VERSION);
     b.extend_from_slice(&vec![0u8; 16 * 16 * 4 * 2 + 4]);
@@ -186,7 +186,7 @@ fn rejects_unknown_channel() {
 
 #[test]
 fn rejects_partial_maps_channel_set() {
-    let header = r#"{"format":"terrane","width":16,"height":16,"channels":["height","erosion"],"meta":{"name":"x","world_size_m":1.0,"height_scale_m":1.0,"sea_level_m":0.0,"seed":1}}"#;
+    let header = r#"{"format":"terrane","schema_version":2,"width":16,"height":16,"channels":["height","erosion"],"meta":{"name":"x","world_size_m":1.0,"height_scale_m":1.0,"sea_level_m":0.0,"seed":1}}"#;
     let mut b = Vec::new();
     push_header(&mut b, header, FORMAT_VERSION);
     b.extend_from_slice(&vec![0u8; 16 * 16 * 4 * 2 + 4]);
@@ -196,7 +196,7 @@ fn rejects_partial_maps_channel_set() {
 
 #[test]
 fn rejects_header_without_height_first() {
-    let header = r#"{"format":"terrane","width":16,"height":16,"channels":["erosion"],"meta":{"name":"x","world_size_m":1.0,"height_scale_m":1.0,"sea_level_m":0.0,"seed":1}}"#;
+    let header = r#"{"format":"terrane","schema_version":2,"width":16,"height":16,"channels":["erosion"],"meta":{"name":"x","world_size_m":1.0,"height_scale_m":1.0,"sea_level_m":0.0,"seed":1}}"#;
     let mut b = Vec::new();
     push_header(&mut b, header, FORMAT_VERSION);
     b.extend_from_slice(&vec![0u8; 16 * 16 * 4 + 4]);
@@ -206,7 +206,7 @@ fn rejects_header_without_height_first() {
 
 #[test]
 fn rejects_duplicate_channel() {
-    let header = r#"{"format":"terrane","width":16,"height":16,"channels":["height","height"],"meta":{"name":"x","world_size_m":1.0,"height_scale_m":1.0,"sea_level_m":0.0,"seed":1}}"#;
+    let header = r#"{"format":"terrane","schema_version":2,"width":16,"height":16,"channels":["height","height"],"meta":{"name":"x","world_size_m":1.0,"height_scale_m":1.0,"sea_level_m":0.0,"seed":1}}"#;
     let mut b = Vec::new();
     push_header(&mut b, header, FORMAT_VERSION);
     b.extend_from_slice(&vec![0u8; 16 * 16 * 4 * 2 + 4]);
@@ -226,7 +226,7 @@ fn rejects_wrong_header_format_field() {
 
 #[test]
 fn accepts_valid_handcrafted_file() {
-    let header = r#"{"format":"terrane","width":16,"height":16,"channels":["height"],"meta":{"name":"hand","world_size_m":10.0,"height_scale_m":5.0,"sea_level_m":0.0,"seed":7}}"#;
+    let header = r#"{"format":"terrane","schema_version":2,"width":16,"height":16,"channels":["height"],"meta":{"name":"hand","world_size_m":10.0,"height_scale_m":5.0,"sea_level_m":0.0,"seed":7}}"#;
     let mut b = Vec::new();
     push_header(&mut b, header, FORMAT_VERSION);
     for i in 0..256u32 {
@@ -257,7 +257,7 @@ fn load_missing_file_is_io_error() {
 
 #[test]
 fn rejects_non_finite_payload_values() {
-    let header = r#"{"format":"terrane","width":16,"height":16,"channels":["height"],"meta":{"name":"nan","world_size_m":10.0,"height_scale_m":5.0,"sea_level_m":0.0,"seed":7}}"#;
+    let header = r#"{"format":"terrane","schema_version":2,"width":16,"height":16,"channels":["height"],"meta":{"name":"nan","world_size_m":10.0,"height_scale_m":5.0,"sea_level_m":0.0,"seed":7}}"#;
     let mut b = Vec::new();
     push_header(&mut b, header, FORMAT_VERSION);
     b.extend_from_slice(&f32::NAN.to_le_bytes());

@@ -558,7 +558,7 @@ fn plugin_rejects_bad_and_hostile_modules() {
 }
 
 #[test]
-fn plugin_runs_inside_a_node_graph_and_roundtrips_v5() {
+fn plugin_runs_inside_a_node_graph_and_roundtrips_v6() {
     let path = plugin_path();
     let plugin_str = path.display().to_string();
     let params = PluginParams {
@@ -617,7 +617,7 @@ fn plugin_runs_inside_a_node_graph_and_roundtrips_v5() {
     let err = broken.run(32, 32, meta()).unwrap_err().to_string();
     assert!(err.contains("plugin1"), "{err}");
 
-    // Save and load the project; format stays v5 and the plugin node survives.
+    // Save and load the project; format stays envelope 6 / schema v2 and the plugin node survives.
     let mut project = Project::new(out.heightfield.clone());
     project.graph = Some(graph);
     let dir = tempdir().unwrap();
@@ -628,13 +628,13 @@ fn plugin_runs_inside_a_node_graph_and_roundtrips_v5() {
     assert_eq!(loaded.heightfield, out.heightfield);
     let header = terrane_core::format::read_header(&file).unwrap();
     assert_eq!(header.0, FORMAT_VERSION);
-    assert_eq!(header.0, 5);
+    assert_eq!(header.0, 6);
     let rerun = loaded.graph.as_ref().unwrap().run(32, 32, meta()).unwrap();
     assert_eq!(rerun.heightfield.data, out.heightfield.data);
 }
 
 #[test]
-fn process_node_in_graph_runs_and_roundtrips_v5() {
+fn process_node_in_graph_runs_and_roundtrips_v6() {
     for op in [
         ProcessParams::Fluvial(quick_fluvial()),
         ProcessParams::Coastal(quick_coastal()),
@@ -690,7 +690,7 @@ fn process_node_in_graph_runs_and_roundtrips_v5() {
         let loaded = load_project(&file).unwrap();
         assert_eq!(loaded.graph, project.graph);
         assert_eq!(loaded.heightfield, out.heightfield);
-        assert_eq!(terrane_core::format::read_header(&file).unwrap().0, 5);
+        assert_eq!(terrane_core::format::read_header(&file).unwrap().0, 6);
     }
 }
 

@@ -299,7 +299,7 @@ fn objects_roundtrip_in_v5_project() {
     let path = dir.path().join("obj.terrane");
     save_project(&path, &project).unwrap();
     let (version, header) = terrane_core::format::read_header(&path).unwrap();
-    assert_eq!(version, 5);
+    assert_eq!(version, 6);
     assert_eq!(header["objects"][0]["name"], "shrine");
     assert_eq!(header["objects"][0]["kind"]["type"], "obj");
     let loaded = load_project(&path).unwrap();

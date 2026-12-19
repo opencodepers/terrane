@@ -48,7 +48,7 @@ fn gpu_available() -> bool {
 fn version_prints_crate_version() {
     let out = run_ok(&["--version"]);
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("0.8.0"), "version output: {text}");
+    assert!(text.contains("1.0.0"), "version output: {text}");
     assert!(text.contains("terrane"));
 }
 
@@ -57,9 +57,9 @@ fn help_lists_all_commands() {
     let out = run_ok(&["--help"]);
     let text = String::from_utf8_lossy(&out.stdout);
     for cmd in [
-        "new", "gen", "erode", "thermal", "info", "maps", "export", "render", "set-meta", "graph",
-        "brush", "mask", "splat", "texture", "albedo", "bake", "batch", "mcp", "presets", "prompt",
-        "river", "road", "object", "tile", "process", "plugin",
+        "new", "gen", "erode", "thermal", "info", "migrate", "maps", "export", "render",
+        "set-meta", "graph", "brush", "mask", "splat", "texture", "albedo", "bake", "batch", "mcp",
+        "presets", "prompt", "river", "road", "object", "tile", "process", "plugin",
     ] {
         assert!(text.contains(cmd), "help is missing command {cmd}");
     }
@@ -862,7 +862,8 @@ fn graph_validate_run_and_embed_roundtrip() {
     assert_eq!(ran["graph"]["order"], serde_json::json!(["gen", "out"]));
 
     let info = run_json(&["info", "--in", &s(&project), "--json"]);
-    assert_eq!(info["format_version"], 5);
+    assert_eq!(info["format_version"], 6);
+    assert_eq!(info["schema_version"], 2);
     assert_eq!(info["graph"]["nodes"], 2);
     assert_eq!(info["graph"]["connections"], 1);
     assert_eq!(info["graph"]["output"], "out");
@@ -1033,7 +1034,7 @@ fn brush_cli_tools_are_deterministic_and_keep_graph() {
     assert!(v["brush"]["max_delta"].as_f64().unwrap() > 0.2);
     assert_eq!(v["graph_embedded"], true);
     let after = run_json(&["info", "--in", &s(&raised), "--json"]);
-    assert_eq!(after["format_version"], 5);
+    assert_eq!(after["format_version"], 6);
     assert!(after["graph"]["nodes"].as_u64().unwrap() == 2);
     assert!(after["max"].as_f64().unwrap() > before["max"].as_f64().unwrap());
 
@@ -1297,7 +1298,7 @@ fn mask_generators_operations_paint_and_export() {
     assert_eq!(reader.info().width, 48);
 
     let info = run_json(&["info", "--in", &s(&project), "--json"]);
-    assert_eq!(info["format_version"], 5);
+    assert_eq!(info["format_version"], 6);
     assert_eq!(info["masks"].as_array().unwrap().len(), 14);
 
     // Unknown generator, op and mask are clean errors.
@@ -1441,7 +1442,7 @@ fn splat_assign_paint_list_and_export_pngs() {
 
     let info = run_json(&["info", "--in", &s(&project), "--json"]);
     assert_eq!(info["splat"]["materials"].as_array().unwrap().len(), 3);
-    assert_eq!(info["format_version"], 5);
+    assert_eq!(info["format_version"], 6);
 
     let bad = run(&[
         "splat",
@@ -1664,7 +1665,7 @@ fn v2_project_opens_and_rewrites_as_v3() {
     ]);
     assert_eq!(painted["masks"], 1);
     let info = run_json(&["info", "--in", &s(&out), "--json"]);
-    assert_eq!(info["format_version"], 5);
+    assert_eq!(info["format_version"], 6);
     assert_eq!(info["width"], 16);
     assert_eq!(info["min"], 0.0);
     assert!((info["max"].as_f64().unwrap() - 0.255).abs() < 1e-5);
@@ -1692,7 +1693,7 @@ fn batch_runs_mask_and_splat_jobs() {
     assert_eq!(v["count"], 7);
     assert_eq!(v["jobs"][1]["result"]["name"], "slope");
     assert_eq!(v["jobs"][2]["result"]["op"], "invert");
-    assert_eq!(v["jobs"][6]["result"]["format_version"], 5);
+    assert_eq!(v["jobs"][6]["result"]["format_version"], 6);
     assert_eq!(v["jobs"][6]["result"]["masks"].as_array().unwrap().len(), 2);
     assert!(out_dir.join("p-rock.png").exists());
     assert!(out_dir.join("p-grass.png").exists());
@@ -2356,14 +2357,14 @@ fn albedo_channels_clear_bake_and_export_options() {
 
     // Info reports textures and albedo.
     let info = run_json(&["info", "--in", &s(&project), "--json"]);
-    assert_eq!(info["format_version"], 5);
+    assert_eq!(info["format_version"], 6);
     assert_eq!(info["textures"].as_array().unwrap().len(), 3);
     assert_eq!(info["albedo"]["layers"][0]["name"], "rock");
     assert_eq!(info["albedo"]["roughness"]["texture"]["texture"], "rough");
     assert_eq!(info["albedo"]["normal"]["strength"], 1.5);
     let text = run_ok(&["info", "--in", &s(&project)]);
     let text = String::from_utf8_lossy(&text.stdout);
-    assert!(text.contains(".terrane v5"));
+    assert!(text.contains(".terrane v6"));
     assert!(text.contains("Textures:"));
     assert!(text.contains("Albedo:"));
 
@@ -2447,7 +2448,7 @@ fn batch_runs_texture_albedo_and_bake_jobs() {
     assert_eq!(v["jobs"][8]["result"]["layers"], 2);
     assert_eq!(v["jobs"][10]["result"]["count"], 2);
     assert_eq!(v["jobs"][11]["result"]["removed"], 2);
-    assert_eq!(v["jobs"][12]["result"]["format_version"], 5);
+    assert_eq!(v["jobs"][12]["result"]["format_version"], 6);
     assert!(png_sig(&bake_png));
     assert!(png_sig(&bake_n));
     assert!(maps_dir.join("albedo.png").exists());
@@ -2464,11 +2465,20 @@ fn v3_project_opens_and_rewrites_as_v4_with_textures() {
     run_ok(&["gen", "--out", &s(&project), "--size", "32", "--seed", "8"]);
     // The v4 file has no textures/albedo, so changing the version and CRC
     // yields a valid v3 file with the same payload.
-    let mut bytes = fs::read(&project).unwrap();
-    bytes[8..12].copy_from_slice(&3u32.to_le_bytes());
-    let end = bytes.len() - 4;
-    let crc = crc32(&bytes[..end]);
-    bytes[end..].copy_from_slice(&crc.to_le_bytes());
+    let orig = fs::read(&project).unwrap();
+    let header_len = u32::from_le_bytes(orig[12..16].try_into().unwrap()) as usize;
+    let mut header: Value = serde_json::from_slice(&orig[16..16 + header_len]).unwrap();
+    header.as_object_mut().unwrap().remove("schema_version");
+    let new_header = serde_json::to_vec(&header).unwrap();
+    let payload_start = 16 + header_len;
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&orig[..8]);
+    bytes.extend_from_slice(&3u32.to_le_bytes());
+    bytes.extend_from_slice(&(new_header.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&new_header);
+    bytes.extend_from_slice(&orig[payload_start..orig.len() - 4]);
+    let crc = crc32(&bytes);
+    bytes.extend_from_slice(&crc.to_le_bytes());
     fs::write(&project, &bytes).unwrap();
 
     let before = run_json(&["info", "--in", &s(&project), "--json"]);
@@ -2499,7 +2509,7 @@ fn v3_project_opens_and_rewrites_as_v4_with_textures() {
         "rock",
     ]);
     let after = run_json(&["info", "--in", &s(&project), "--json"]);
-    assert_eq!(after["format_version"], 5);
+    assert_eq!(after["format_version"], 6);
     assert_eq!(after["textures"][0]["name"], "rock");
     assert_eq!(after["albedo"]["layers"][0]["name"], "surface");
     let baked = run_json(&[
@@ -2553,7 +2563,7 @@ fn river_carve_list_replace_and_remove_with_mask() {
     assert!(v["report"]["mean_cut_m"].as_f64().unwrap() > 1.0);
 
     let info = run_json(&["info", "--in", &s(&file), "--json"]);
-    assert_eq!(info["format_version"], 5);
+    assert_eq!(info["format_version"], 6);
     assert_eq!(info["rivers"].as_array().unwrap().len(), 1);
     assert_eq!(info["rivers"][0]["name"], "main");
     assert_eq!(info["masks"].as_array().unwrap().len(), 1);
@@ -2765,7 +2775,7 @@ fn road_carve_cut_fill_both_list_and_remove() {
     assert!(v["report"]["max_fill_m"].as_f64().unwrap() > 0.0);
 
     let info = run_json(&["info", "--in", &s(&both), "--json"]);
-    assert_eq!(info["format_version"], 5);
+    assert_eq!(info["format_version"], 6);
     assert_eq!(info["roads"].as_array().unwrap().len(), 1);
     assert_eq!(info["roads"][0]["name"], "pass");
     assert_eq!(info["roads"][0]["mode"], "both");
@@ -2931,7 +2941,7 @@ fn object_add_kinds_list_move_remove_and_errors() {
     assert_eq!(names, vec!["crate", "tower", "spire", "tetra"]);
 
     let info = run_json(&["info", "--in", &s(&file), "--json"]);
-    assert_eq!(info["format_version"], 5);
+    assert_eq!(info["format_version"], 6);
     assert_eq!(info["objects"].as_array().unwrap().len(), 4);
     assert_eq!(info["objects"][3]["kind"]["triangles"], 4);
 
@@ -3202,13 +3212,13 @@ fn info_text_and_json_report_empty_v5_lists() {
     let file = dir.path().join("empty.terrane");
     run_json(&["new", "--out", &s(&file), "--size", "32", "--json"]);
     let info = run_json(&["info", "--in", &s(&file), "--json"]);
-    assert_eq!(info["format_version"], 5);
+    assert_eq!(info["format_version"], 6);
     assert_eq!(info["rivers"].as_array().unwrap().len(), 0);
     assert_eq!(info["roads"].as_array().unwrap().len(), 0);
     assert_eq!(info["objects"].as_array().unwrap().len(), 0);
     let out = run_ok(&["info", "--in", &s(&file)]);
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("Format:     .terrane v5"), "{text}");
+    assert!(text.contains("Format:     .terrane v6"), "{text}");
     assert!(text.contains("Rivers:     none"), "{text}");
     assert!(text.contains("Roads:      none"), "{text}");
     assert!(text.contains("Objects:    none"), "{text}");
@@ -3243,7 +3253,7 @@ fn batch_runs_river_road_and_object_jobs() {
     assert_eq!(v["jobs"][3]["result"]["command"], "object add");
     assert_eq!(v["jobs"][5]["result"]["command"], "object move");
     let info = &v["jobs"][6]["result"];
-    assert_eq!(info["format_version"], 5);
+    assert_eq!(info["format_version"], 6);
     assert_eq!(info["rivers"].as_array().unwrap().len(), 1);
     assert_eq!(info["roads"].as_array().unwrap().len(), 1);
     assert_eq!(info["objects"].as_array().unwrap().len(), 2);
@@ -3396,7 +3406,7 @@ fn prompt_apply_builds_valid_project_and_is_deterministic() {
     assert_eq!(p.albedo.layers.len(), 3);
 
     let info = run_json(&["info", "--in", &s(&f1), "--json"]);
-    assert_eq!(info["format_version"], 5);
+    assert_eq!(info["format_version"], 6);
     assert_eq!(info["rivers"].as_array().unwrap().len(), 1);
     assert_eq!(info["meta"]["seed"], 7);
 }
@@ -3543,7 +3553,7 @@ fn batch_runs_prompt_preview_and_apply_jobs() {
     assert_eq!(applied["preset"], "rolling-road");
     assert_eq!(applied["output"], s(&project));
     let info = &v["jobs"][2]["result"];
-    assert_eq!(info["format_version"], 5);
+    assert_eq!(info["format_version"], 6);
     assert_eq!(info["roads"].as_array().unwrap().len(), 1);
     assert_eq!(info["meta"]["seed"], 3);
     assert!(project.exists());
@@ -3604,7 +3614,7 @@ fn tile_build_split_combine_cli_roundtrip() {
     assert_eq!(cv["height"], 64);
     assert_eq!(cv["has_maps"], false);
     let info = run_json(&["info", "--in", &s(&combined), "--json"]);
-    assert_eq!(info["format_version"], 5);
+    assert_eq!(info["format_version"], 6);
     assert_eq!(info["width"], 64);
     assert_eq!(info["height"], 64);
 
@@ -4005,7 +4015,7 @@ fn process_cli_runs_all_operators_deterministically() {
         assert_eq!(v["process"]["operator"], op, "{op}: {v}");
         assert!(out.exists());
         let info = run_json(&["info", "--in", &s(&out), "--json"]);
-        assert_eq!(info["format_version"], 5);
+        assert_eq!(info["format_version"], 6);
         assert_eq!(info["maps"]["erosion"], true);
     }
     // Same seed and input give byte-identical output.
@@ -4099,7 +4109,7 @@ fn plugin_cli_lists_validates_runs_and_rejects_hostile_modules() {
     assert_eq!(v["plugin"]["plugin"], "terrain_terrace");
     assert!(v["plugin"]["fuel_used"].as_u64().unwrap() > 0);
     let info = run_json(&["info", "--in", &s(&out), "--json"]);
-    assert_eq!(info["format_version"], 5);
+    assert_eq!(info["format_version"], 6);
     // A module missing required exports is rejected.
     let missing = dir.path().join("missing.wat");
     fs::write(
@@ -4131,4 +4141,53 @@ fn plugin_cli_lists_validates_runs_and_rejects_hostile_modules() {
         "stderr: {err}"
     );
     assert!(!dir.path().join("hostile.terrane").exists());
+}
+
+#[test]
+fn migrate_upgrades_v1_v5_fixtures_to_schema_v2_and_reports_schema() {
+    let dir = tempdir().unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../terrane-core/tests/fixtures");
+    for version in 1..=5u32 {
+        let src = fixtures.join(format!("v{version}.terrane"));
+        let copy = dir.path().join(format!("legacy-v{version}.terrane"));
+        fs::copy(&src, &copy).unwrap();
+        let before = run_json(&["info", "--in", &s(&copy), "--json"]);
+        assert_eq!(before["format_version"], version);
+        assert!(before["schema_version"].is_null(), "v{version}");
+        let report = run_json(&["migrate", "--in", &s(&copy), "--json"]);
+        assert_eq!(report["migration"]["from_version"], version);
+        assert!(report["migration"]["from_schema"].is_null());
+        assert_eq!(report["migration"]["to_version"], 6);
+        assert_eq!(report["migration"]["to_schema"], 2);
+        assert_eq!(report["migration"]["migrated"], true);
+        assert_eq!(report["migration"]["preserved_extra_fields"], 0);
+        let after = run_json(&["info", "--in", &s(&copy), "--json"]);
+        assert_eq!(after["format_version"], 6);
+        assert_eq!(after["schema_version"], 2);
+        assert_eq!(after["width"], before["width"]);
+        assert_eq!(after["height"], before["height"]);
+        assert_eq!(after["meta"], before["meta"]);
+        assert_eq!(after["masks"], before["masks"]);
+        // A second migration is a no-op report; --out writes a separate file.
+        let out = dir.path().join(format!("copy-v{version}.terrane"));
+        let second = run_json(&["migrate", "--in", &s(&copy), "--out", &s(&out), "--json"]);
+        assert_eq!(second["migration"]["migrated"], false);
+        assert_eq!(second["migration"]["from_version"], 6);
+        assert_eq!(second["migration"]["from_schema"], 2);
+        assert_eq!(
+            run_json(&["info", "--in", &s(&out), "--json"])["schema_version"],
+            2
+        );
+    }
+    // Plain text output for a migrated file states both versions.
+    let text = run_ok(&["info", "--in", &s(&dir.path().join("legacy-v2.terrane"))]);
+    let text = String::from_utf8_lossy(&text.stdout);
+    assert!(text.contains(".terrane v6 (project schema v2)"), "{text}");
+    let migrated = run_ok(&[
+        "migrate",
+        "--in",
+        &s(&dir.path().join("legacy-v2.terrane")),
+        "--json",
+    ]);
+    assert!(String::from_utf8_lossy(&migrated.stdout).contains("preserved_extra_fields"));
 }

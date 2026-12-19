@@ -15,6 +15,7 @@ Commands:
   erode     Run hydraulic erosion on a .terrane file
   thermal   Run thermal erosion (talus relaxation)
   info      Print information about a .terrane file
+  migrate   Migrate a .terrane file (v1-v5) to the stable project schema v2
   maps      Write 2D map PNGs for a .terrane file
   export    Export PNG, RAW, OBJ, STL, EXR, TIFF or GeoTIFF
   render    Render a .terrane file offscreen with wgpu
@@ -38,10 +39,12 @@ Commands:
   tile      Build, split, combine and render tiled terrain sets (build, split, combine, render)
 ```
 
-There are 24 top-level commands; `graph`, `mask`, `splat`, `texture`,
-`albedo`, `river`, `road`, `object` and `tile` have subcommands. Files are
-written in the `.terrane` v5 format; v1 to v4 files still load and rewrite as
-v5.
+There are 27 top-level commands; `graph`, `mask`, `splat`, `texture`,
+`albedo`, `river`, `road`, `object`, `tile`, `process` and `plugin` have
+subcommands. Files are written in the stable `.terrane` project schema v2
+(envelope version 6 with `schema_version: 2`); v1 to v5 files still load and
+are rewritten as schema v2 on save or with `terrane migrate`. See
+[FORMAT.md](FORMAT.md) for the JSON schema.
 
 ## Common conventions
 
@@ -52,7 +55,8 @@ v5.
 - Metadata flags where accepted: `--name`, `--world-size` (metres),
   `--height-scale` (metres), `--sea-level` (metres), `--seed`.
 - `--json` prints machine-readable output for every command except `mcp`.
-- Output from `render --json` includes `adapter`, `backend` and `elapsed_ms`.
+- Output from `render --json` includes `adapter`, `backend`, `driver`,
+  `driver_info` and `elapsed_ms`.
 
 ## new
 
@@ -140,14 +144,33 @@ Print grid size, metadata, height range, statistics and stored maps.
 terrane info --in hills.terrane --json
 ```
 
-Flags: `--in` (required), `--json`. The JSON includes `format_version` (`5`
-for files written by this build; older v1 to v4 files load and rewrite as v5),
-`masks`, `splat` material summaries, `textures` (name, kind, width, height),
-`albedo` (`layers`, `roughness`, `normal`), `rivers`, `roads` and `objects`
-summaries and, when the project embeds a node graph, `graph` with `nodes`,
-`connections`, `output`, `evaluated_nodes` and `node_types` counts. Plain text
-output prints the format version, mask/splat/texture/albedo, river, road,
+Flags: `--in` (required), `--json`. The JSON includes `format_version` (`6`
+for files written by this build; older v1 to v5 files load and rewrite as
+schema v2), `schema_version` (`2`, or `null` for an older file not yet
+migrated), `masks`, `splat` material summaries, `textures` (name, kind, width,
+height), `albedo` (`layers`, `roughness`, `normal`), `rivers`, `roads` and
+`objects` summaries and, when the project embeds a node graph, `graph` with
+`nodes`, `connections`, `output`, `evaluated_nodes` and `node_types` counts
+(including `tile`, `process` and `plugin`). Plain text output prints the
+format version and schema version, mask/splat/texture/albedo, river, road,
 object and graph summaries.
+
+## migrate
+
+Migrate a `.terrane` file from envelope 1-5 to the stable project schema v2
+(envelope 6). The migration is one-way and uses the same strict validation as
+a normal load; unknown additive top-level v2 header fields are preserved.
+
+```bash
+terrane migrate --in old.terrane --out migrated.terrane --json
+terrane migrate --in old.terrane --json          # atomically replace old.terrane
+```
+
+Flags: `--in` (required), `--out` (optional; defaults to in-place rewrite via a
+sibling temporary file and rename), `--json`. The JSON result has `input`,
+`output` and `migration` (`from_version`, `from_schema`, `to_version` = 6,
+`to_schema` = 2, `migrated`, `preserved_extra_fields`). Running it on a current
+schema v2 file is safe and reports `migrated: false`.
 
 ## graph validate
 
@@ -166,8 +189,8 @@ section 2.1 for the schema. An invalid graph prints the report and exits 1.
 
 ## graph run
 
-Evaluate a node graph with `terrane-core` and save a `.terrane` v5 project with
-the graph embedded in the header.
+Evaluate a node graph with `terrane-core` and save a project schema v2 file
+with the graph embedded in the header.
 
 ```bash
 terrane graph run --file graph.json --out alpine.terrane --size 512 \
@@ -259,7 +282,7 @@ terrane splat list --in hills.terrane --json
 ## texture
 
 Import PNG images into a project and list the stored textures. Textures are
-stored as RGBA8 inside the `.terrane` v5 file and keep the project
+stored as RGBA8 inside the project schema v2 file and keep the project
 deterministic.
 
 ```bash
@@ -583,7 +606,8 @@ model weights in the release VM.
 ## tile
 
 Build, split, combine and render tiled terrain sets. A tile set is a folder with
-`tiles.json` (`format: "terrane-tiles"`, `version: 1`) and tile `.terrane` v5
+`tiles.json` (`format: "terrane-tiles"`, `version: 1`) and tile `.terrane`
+project schema v2
 files. See [INTERCHANGE.md](INTERCHANGE.md) for the manifest and limits.
 
 ```bash
@@ -624,7 +648,7 @@ objects are not split.
 
 Flags: `--in-dir` (required), `--out` (required), `--json`. Validates the
 manifest, tile sizes and map presence, stitches row-major and saves a
-`.terrane` v5 project.
+project schema v2 file.
 
 ### tile render
 

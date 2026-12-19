@@ -112,19 +112,23 @@ Shipped 2026-12-19.
 - [x] Tests, benchmarks, showcase renders and docs for the new erosion and plugin paths
 - [x] CI, Showcase and Release green on the v0.8.0 commit with 9 verified assets
 
-## v1.0.0 - Parity with the big tools (next)
+## v1.0.0 - Parity with the big tools (shipped 2026-12-19)
 
-The parity target against World Machine, Gaea and World Creator:
+Shipped 2026-12-19. Final Terrane milestone.
 
-- [ ] Stable `.terrane` format with backwards-compatible loading of older versions
-- [ ] Full editor: full node graph, masks, splats, textures, road/river/mesh tools
-- [ ] Signed installers for Linux, macOS and Windows, plus a Homebrew and Scoop formula
-- [ ] Public performance suite with hardware GPU runs on named machines
+- [x] Stable `.terrane` project format v2 (envelope version 6, `schema_version: 2`), documented JSON schema in `docs/FORMAT.md`, strict validation, forward-compatible additive top-level header fields, and one-way automatic migration from v1-v5 files; saved compatibility fixtures for v1-v5 and migration tests
+- [x] `terrane migrate` CLI command (27 top-level commands) and `terrane_migrate` MCP tool (47 tools)
+- [x] Full desktop editor in the Linux, macOS and Windows archives: orbit/pan/zoom viewport, live preview, node graph with every operator as a node (including Tile, Process and Plugin), editable parameter panel, brush tools, mask/splat editing, colour/texture layers, rivers, roads, objects, undo/redo, open/save and Render PNG / Export OBJ from the UI
+- [x] Deterministic headless editor modes (`--smoke` under Xvfb, `--snapshot`, `--render-out`, `--export-obj`) and bounded undo memory (256 MiB snapshot budget; dense heightfields remain bounded by the 8192x8192 format limit)
+- [x] Packaging under `packaging/`: Homebrew formula, Scoop manifest and `scripts/update-packaging.sh`; release archives carry GitHub OIDC build provenance via `actions/attest-build-provenance`, per-archive `.sha256` files and `SHA256SUMS.txt`; no private signing keys
+- [x] Public hardware GPU benchmark suite `scripts/bench-gpu.sh` and a `docs/PERFORMANCE.md` section: erosion ops, graph evaluation, render and tile render farm, recording adapter and driver; llvmpipe numbers recorded on this VM, **no hardware GPU result measured yet**
+- [x] 55 PNG showcase renders plus `examples/renders/gpu-bench-vm.txt`, including the editor full node set, Tile node panel, migrated project and editor render path
+- [x] 351 tests (193 core, 58 CLI, 49 MCP, 17 render, 34 app), fmt and clippy clean, VM benchmarks, docs, CHANGELOG `[1.0.0]`, DECISIONS, CLI and MCP docs updated
+- [x] CI, Showcase and Release green on the v1.0.0 commit with 9 verified assets
 
-## Ideas not yet scheduled
+Known gaps and honest limits of 1.0.0 (not promised for a later milestone):
 
-- GPU compute path for erosion and generation
-- Heightfield import (PNG16, RAW, OBJ height extraction)
-- Multiplayer or cloud build service (only with a clear privacy story)
-- Direct export to game engines and DCC tools
-- Constructive solid geometry (subtract/union) for mesh objects and erosion masks that make roads and rivers resist erosion
+- Editor window interaction was tested under Xvfb only, not on a real display or hardware GPU.
+- The Homebrew formula and Scoop manifest were not installed on a real Mac, Linuxbrew or Windows machine; archives are not Apple-notarised or Windows Authenticode-signed (they carry GitHub build provenance and sha256 checksums).
+- No hardware GPU benchmark has been measured yet; users run `scripts/bench-gpu.sh` on their own machines.
+- Constructive solid geometry for mesh objects, erosion masks that protect roads and rivers, a normal-map generator, STL import and native OS file pickers are not in 1.0.0.

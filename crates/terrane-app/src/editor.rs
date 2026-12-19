@@ -370,6 +370,24 @@ pub struct Editor {
 }
 
 const MAX_UNDO: usize = 32;
+/// Soft cap for heightfield undo snapshots (bytes). Each snapshot is roughly
+/// height + four erosion maps + masks + splat weights; on large grids the
+/// stack keeps fewer steps so undo memory stays bounded near this budget.
+const UNDO_MEMORY_BUDGET: usize = 256 * 1024 * 1024;
+fn undo_limit(hf: &Heightfield, masks: &[MaskLayer], splat: Option<&SplatMap>) -> usize {
+    let cells = hf.width.saturating_mul(hf.height);
+    let mut floats = cells.saturating_mul(5);
+    for m in masks {
+        floats = floats.saturating_add(m.data.len());
+    }
+    if let Some(s) = splat {
+        for w in &s.weights {
+            floats = floats.saturating_add(w.len());
+        }
+    }
+    let bytes = floats.saturating_mul(4).max(1);
+    (UNDO_MEMORY_BUDGET / bytes).clamp(1, MAX_UNDO)
+}
 
 impl Editor {
     /// Create the default demo project: an alpine-style node graph evaluated
@@ -611,7 +629,7 @@ impl Editor {
     }
 
     /// Save the project (heightfield, graph, masks, splat, textures, albedo,
-    /// rivers, roads and objects) as `.terrane` v5.
+    /// rivers, roads and objects) as `.terrane` project schema v2.
     pub fn save(&mut self, path: &Path) -> Result<(), String> {
         let project = Project {
             heightfield: self.heightfield.clone(),
@@ -623,12 +641,69 @@ impl Editor {
             rivers: self.rivers.clone(),
             roads: self.roads.clone(),
             objects: self.objects.clone(),
+            extra_header: Default::default(),
         };
         format::save_project(path, &project).map_err(|e| e.to_string())?;
         self.file_path = Some(path.to_path_buf());
         self.dirty = false;
         self.status = format!("Saved {}", path.display());
         Ok(())
+    }
+
+    /// Render the current heightfield (with baked material and placed objects)
+    /// to a PNG file from the editor UI. Deterministic for a given project,
+    /// size and renderer; uses whichever wgpu adapter is available.
+    pub fn render_png(&self, path: &Path, width: u32, height: u32) -> Result<(), String> {
+        let has_albedo = !self.albedo.layers.is_empty();
+        let has_roughness = self.albedo.roughness.texture.is_some()
+            || (self.albedo.roughness.base - 0.55).abs() > 1e-6;
+        let has_normal = self.albedo.normal.texture.is_some();
+        let material = if has_albedo || has_roughness || has_normal {
+            let baked = bake_color(
+                &self.heightfield,
+                &self.masks,
+                self.splat.as_ref(),
+                &self.textures,
+                &self.albedo,
+            )
+            .map_err(|e| e.to_string())?;
+            Some(
+                MaterialMaps::from_baked(&baked, has_albedo, has_roughness, has_normal)
+                    .map_err(|e| e.to_string())?,
+            )
+        } else {
+            None
+        };
+        let objects = terrane_render::objects_from_meshes(&self.heightfield, &self.objects)
+            .map_err(|e| e.to_string())?;
+        let opts = terrane_render::RenderOptions {
+            width,
+            height,
+            material,
+            objects,
+            ..terrane_render::RenderOptions::default()
+        };
+        terrane_render::render_to_png(&self.heightfield, &opts, path)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    /// Export the current terrain (and placed objects) as a Wavefront OBJ file
+    /// from the editor UI. `max_vertices` bounds the mesh size so memory stays
+    /// bounded on large heightfields.
+    pub fn export_obj_file(&self, path: &Path, max_vertices: usize) -> Result<(), String> {
+        let stride = terrane_core::mesh::mesh_stride(
+            self.heightfield.width,
+            self.heightfield.height,
+            max_vertices.max(16),
+        );
+        if self.objects.is_empty() {
+            terrane_core::mesh::export_obj(&self.heightfield, path, stride)
+                .map_err(|e| e.to_string())
+        } else {
+            terrane_core::mesh::export_obj_scene(&self.heightfield, &self.objects, path, stride)
+                .map_err(|e| e.to_string())
+        }
     }
 
     /// Evaluate the node graph and replace the active heightfield.
@@ -705,7 +780,8 @@ impl Editor {
 
     fn record(&mut self) {
         self.undo_stack.push(self.snapshot());
-        if self.undo_stack.len() > MAX_UNDO {
+        let limit = undo_limit(&self.heightfield, &self.masks, self.splat.as_ref());
+        while self.undo_stack.len() > limit {
             self.undo_stack.remove(0);
         }
         self.redo_stack.clear();
@@ -734,7 +810,8 @@ impl Editor {
             {
                 let masks_changed = before.masks != self.masks;
                 self.undo_stack.push(before);
-                if self.undo_stack.len() > MAX_UNDO {
+                let limit = undo_limit(&self.heightfield, &self.masks, self.splat.as_ref());
+                while self.undo_stack.len() > limit {
                     self.undo_stack.remove(0);
                 }
                 self.redo_stack.clear();
@@ -787,6 +864,7 @@ impl Editor {
         self.record();
         let prefix = match &kind {
             NodeKind::Generator { .. } => "gen",
+            NodeKind::Tile { .. } => "tile",
             NodeKind::Scalar { .. } => "scl",
             NodeKind::Mask { .. } => "msk",
             NodeKind::Operation { .. } => "op",
@@ -2344,6 +2422,26 @@ pub fn palette_kind(kind: &str, seed: u64) -> NodeKind {
         "generator" => NodeKind::Generator {
             generator: fbm(seed),
         },
+        "tile" => NodeKind::Tile {
+            generator: fbm(seed),
+            cols: 2,
+            rows: 2,
+        },
+        "process" => NodeKind::Process {
+            params: terrane_core::erosion_extra::ProcessParams::Fluvial(
+                terrane_core::erosion_extra::FluvialParams {
+                    seed,
+                    ..Default::default()
+                },
+            ),
+        },
+        "plugin" => NodeKind::Plugin {
+            plugin: "examples/plugins/terrain_terrace.wasm".to_string(),
+            params: terrane_core::plugin::PluginParams {
+                seed,
+                ..Default::default()
+            },
+        },
         "operation" => NodeKind::Operation {
             op: Op::Blend {
                 layer: Operand::Constant { value: 0.5 },
@@ -2566,6 +2664,7 @@ mod tests {
                 rivers: Vec::new(),
                 roads: Vec::new(),
                 objects: Vec::new(),
+                extra_header: Default::default(),
             },
             None,
         );
@@ -2805,6 +2904,7 @@ mod tests {
                 rivers: Vec::new(),
                 roads: Vec::new(),
                 objects: Vec::new(),
+                extra_header: Default::default(),
             },
             None,
         );
@@ -2904,7 +3004,7 @@ mod tests {
         let v2 = dir.path().join("upgraded.terrane");
         opened.save(&v2).unwrap();
         let (version, header) = format::read_header(&v2).unwrap();
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
         assert!(header.get("graph").is_some());
         let reloaded = format::load_project(&v2).unwrap();
         assert_eq!(reloaded.heightfield.data, hf.data);
@@ -3134,6 +3234,7 @@ mod tests {
                 rivers: Vec::new(),
                 roads: Vec::new(),
                 objects: Vec::new(),
+                extra_header: Default::default(),
             },
             None,
         );
@@ -3290,6 +3391,7 @@ mod tests {
                 rivers: Vec::new(),
                 roads: Vec::new(),
                 objects: Vec::new(),
+                extra_header: Default::default(),
             },
             None,
         );
@@ -3318,7 +3420,7 @@ mod tests {
         let path = dir.path().join("v3.terrane");
         ed.save(&path).unwrap();
         let (version, header) = format::read_header(&path).unwrap();
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
         assert!(header["masks"].is_array());
         assert!(header["splat"]["materials"].is_array());
         let opened = format::load_project(&path).unwrap();
@@ -3358,7 +3460,7 @@ mod tests {
         let out = dir.path().join("v2-upgraded.terrane");
         up.save(&out).unwrap();
         let (version, _) = format::read_header(&out).unwrap();
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
         assert_eq!(format::load(&out).unwrap().data, hf.data);
     }
 
@@ -3501,6 +3603,7 @@ mod tests {
                 rivers: Vec::new(),
                 roads: Vec::new(),
                 objects: Vec::new(),
+                extra_header: Default::default(),
             },
             None,
         );
@@ -3546,7 +3649,7 @@ mod tests {
         let path = dir.path().join("textured.terrane");
         ed.save(&path).unwrap();
         let (version, header) = format::read_header(&path).unwrap();
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
         assert_eq!(header["textures"].as_array().unwrap().len(), 2);
         assert_eq!(header["albedo"]["layers"][0]["name"], "texture-1");
         let mut reopened = Editor::new_default_for_test();
@@ -3774,7 +3877,7 @@ mod tests {
         let path = dir.path().join("v5.terrane");
         ed.save(&path).unwrap();
         let (version, header) = format::read_header(&path).unwrap();
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
         assert_eq!(header["rivers"][0]["name"], "river");
         assert_eq!(header["roads"][0]["name"], "road");
         assert_eq!(header["objects"].as_array().unwrap().len(), 2);
@@ -3950,6 +4053,99 @@ mod tests {
         assert!(!ed.dirty);
     }
 
+    #[test]
+    fn palette_covers_process_plugin_and_tile_nodes() {
+        assert!(matches!(
+            palette_kind("process", 7),
+            NodeKind::Process { .. }
+        ));
+        match palette_kind("process", 7) {
+            NodeKind::Process { params } => {
+                assert_eq!(params.name(), "fluvial");
+                assert!(params.validate().is_ok());
+            }
+            _ => unreachable!(),
+        }
+        match palette_kind("plugin", 7) {
+            NodeKind::Plugin { plugin, params } => {
+                assert!(plugin.ends_with("terrain_terrace.wasm"));
+                assert_eq!(params.seed, 7);
+                assert!(params.validate().is_ok());
+            }
+            _ => panic!("plugin palette kind"),
+        }
+        match palette_kind("tile", 7) {
+            NodeKind::Tile {
+                generator,
+                cols,
+                rows,
+            } => {
+                assert_eq!(generator.kind(), "fbm");
+                assert_eq!((cols, rows), (2, 2));
+            }
+            _ => panic!("tile palette kind"),
+        }
+        let mut ed = Editor::new_default();
+        let id = ed.add_node(palette_kind("tile", 7));
+        assert!(ed.graph.node(&id).is_some());
+        assert_eq!(ed.selected_node.as_deref(), Some(id.as_str()));
+        assert_eq!(ed.graph.node(&id).unwrap().kind.type_name(), "tile");
+    }
+
+    #[test]
+    fn undo_memory_budget_limits_steps_on_large_grids() {
+        let mut hf = flat(16);
+        hf.width = 512;
+        hf.height = 512;
+        assert_eq!(undo_limit(&hf, &[], None), 32);
+        hf.width = 1024;
+        hf.height = 1024;
+        assert_eq!(undo_limit(&hf, &[], None), 12);
+        hf.width = 2048;
+        hf.height = 2048;
+        assert_eq!(undo_limit(&hf, &[], None), 3);
+        hf.width = 4096;
+        hf.height = 4096;
+        assert_eq!(undo_limit(&hf, &[], None), 1);
+        // Masks count toward the snapshot size and can only lower the limit.
+        hf.width = 1024;
+        hf.height = 1024;
+        let masks = vec![MaskLayer::filled("m", 1024, 1024, 0.5)];
+        let with_mask = undo_limit(&hf, &masks, None);
+        assert!(with_mask < 12, "with mask limit {with_mask}");
+    }
+
+    #[test]
+    fn editor_export_obj_is_deterministic_and_bounded() {
+        let dir = tempfile::tempdir().unwrap();
+        let ed = Editor::new_default_for_test();
+        let a = dir.path().join("a.obj");
+        let b = dir.path().join("b.obj");
+        ed.export_obj_file(&a, 16).unwrap();
+        ed.export_obj_file(&b, 16).unwrap();
+        let text = std::fs::read_to_string(&a).unwrap();
+        assert_eq!(text, std::fs::read_to_string(&b).unwrap());
+        assert!(text.lines().any(|l| l.starts_with("v ")), "{text:?}");
+        assert!(text.lines().any(|l| l.starts_with("f ")));
+        let vertices = text.lines().filter(|l| l.starts_with("v ")).count();
+        // max_vertices is the per-axis stride limit: 16 gives stride 5 on a
+        // 64x64 grid, so at most 17 x 17 exported terrain vertices.
+        assert!(vertices > 0 && vertices <= 17 * 17, "vertices {vertices}");
+    }
+
+    #[test]
+    fn editor_render_png_writes_a_png_and_is_deterministic() {
+        let dir = tempfile::tempdir().unwrap();
+        let ed = Editor::new_default_for_test();
+        let a = dir.path().join("a.png");
+        let b = dir.path().join("b.png");
+        ed.render_png(&a, 96, 72).unwrap();
+        ed.render_png(&b, 96, 72).unwrap();
+        let bytes = std::fs::read(&a).unwrap();
+        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+        assert_eq!(bytes, std::fs::read(&b).unwrap());
+    }
+
     impl Editor {
         fn new_default_for_test() -> Editor {
             Editor::from_project(
@@ -3963,6 +4159,7 @@ mod tests {
                     roads: Vec::new(),
                     objects: Vec::new(),
                     textures: Vec::new(),
+                    extra_header: Default::default(),
                 },
                 None,
             )

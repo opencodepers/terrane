@@ -452,6 +452,10 @@ pub struct RenderedImage {
     pub adapter: String,
     /// Backend name (`Vulkan`, `Gl`, ...).
     pub backend: String,
+    /// Driver name reported by wgpu (for example `llvmpipe` or `Mesa`).
+    pub driver: String,
+    /// Driver version or info string reported by wgpu.
+    pub driver_info: String,
 }
 
 impl RenderedImage {
@@ -679,6 +683,8 @@ pub fn render_heightfield(hf: &Heightfield, opts: &RenderOptions) -> Result<Rend
     let image_height = opts.height;
     let adapter_name = info.name.clone();
     let backend_name = format!("{:?}", info.backend);
+    let driver_name = info.driver.clone();
+    let driver_info = info.driver_info.clone();
 
     if opts.mode == RenderMode::Wireframe {
         let image = render_wireframe(
@@ -697,6 +703,8 @@ pub fn render_heightfield(hf: &Heightfield, opts: &RenderOptions) -> Result<Rend
             rgba: image,
             adapter: adapter_name,
             backend: backend_name,
+            driver: driver_name,
+            driver_info,
         });
     }
 
@@ -1225,6 +1233,8 @@ pub fn render_heightfield(hf: &Heightfield, opts: &RenderOptions) -> Result<Rend
         rgba,
         adapter: adapter_name,
         backend: backend_name,
+        driver: driver_name,
+        driver_info,
     })
 }
 

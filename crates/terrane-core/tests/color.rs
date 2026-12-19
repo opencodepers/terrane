@@ -538,7 +538,7 @@ fn v4_saves_textures_and_albedo_and_rewrites_old_versions() {
     let path = dir.path().join("v4.terrane");
     format::save_project(&path, &project).unwrap();
     let (version, header) = format::read_header(&path).unwrap();
-    assert_eq!(version, 5);
+    assert_eq!(version, 6);
     assert_eq!(header["textures"][0]["name"], "tile");
     assert_eq!(header["textures"][0]["kind"], "albedo");
     assert_eq!(header["albedo"]["layers"][0]["name"], "tile");
@@ -552,6 +552,7 @@ fn v4_saves_textures_and_albedo_and_rewrites_old_versions() {
     let mut hv: serde_json::Value = serde_json::from_slice(&bytes[16..16 + header_len]).unwrap();
     hv.as_object_mut().unwrap().remove("textures");
     hv.as_object_mut().unwrap().remove("albedo");
+    hv.as_object_mut().unwrap().remove("schema_version");
     let new_header = serde_json::to_vec(&hv).unwrap();
     let payload_start = 16 + header_len;
     let tex_bytes = project.textures[0].pixels.len();
@@ -574,7 +575,7 @@ fn v4_saves_textures_and_albedo_and_rewrites_old_versions() {
     let rewritten = dir.path().join("rewritten.terrane");
     format::save_project(&rewritten, &old).unwrap();
     let (v, hdr) = format::read_header(&rewritten).unwrap();
-    assert_eq!(v, 5);
+    assert_eq!(v, 6);
     assert!(hdr.get("textures").is_none());
     assert!(hdr.get("albedo").is_none());
     assert_eq!(format::load_project(&rewritten).unwrap(), old);

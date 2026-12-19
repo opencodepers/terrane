@@ -501,15 +501,22 @@ fn v2_files_open_without_masks_and_rewrite_as_v3_with_masks_and_splat() {
     let dir = tempfile::tempdir().unwrap();
     let v3_path = dir.path().join("tmp.terrane");
     format::save_with_graph(&v3_path, &h2, None).unwrap();
-    let mut bytes = std::fs::read(&v3_path).unwrap();
-    bytes[8..12].copy_from_slice(&2u32.to_le_bytes());
-    let end = bytes.len() - 4;
-    let crc = crc32fast::hash(&bytes[..end]);
-    bytes[end..].copy_from_slice(&crc.to_le_bytes());
-    let header_len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
-    let header: serde_json::Value = serde_json::from_slice(&bytes[16..16 + header_len]).unwrap();
+    let orig = std::fs::read(&v3_path).unwrap();
+    let header_len = u32::from_le_bytes(orig[12..16].try_into().unwrap()) as usize;
+    let mut header: serde_json::Value = serde_json::from_slice(&orig[16..16 + header_len]).unwrap();
     assert!(header.get("masks").is_none());
     assert!(header.get("splat").is_none());
+    header.as_object_mut().unwrap().remove("schema_version");
+    let new_header = serde_json::to_vec(&header).unwrap();
+    let payload_start = 16 + header_len;
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&orig[..8]);
+    bytes.extend_from_slice(&2u32.to_le_bytes());
+    bytes.extend_from_slice(&(new_header.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&new_header);
+    bytes.extend_from_slice(&orig[payload_start..orig.len() - 4]);
+    let crc = crc32fast::hash(&bytes);
+    bytes.extend_from_slice(&crc.to_le_bytes());
     let v2_path = dir.path().join("old-v2.terrane");
     std::fs::write(&v2_path, &bytes).unwrap();
 
@@ -521,7 +528,7 @@ fn v2_files_open_without_masks_and_rewrite_as_v3_with_masks_and_splat() {
     let plain_out = dir.path().join("plain-v3.terrane");
     format::save_project(&plain_out, &project).unwrap();
     let (version, header) = format::read_header(&plain_out).unwrap();
-    assert_eq!(version, 5);
+    assert_eq!(version, 6);
     assert!(header.get("masks").is_none());
     assert!(header.get("splat").is_none());
     assert_eq!(format::load_project(&plain_out).unwrap(), project);
@@ -540,7 +547,7 @@ fn v2_files_open_without_masks_and_rewrite_as_v3_with_masks_and_splat() {
     let out = dir.path().join("new-v3.terrane");
     format::save_project(&out, &project).unwrap();
     let (version, header) = format::read_header(&out).unwrap();
-    assert_eq!(version, 5);
+    assert_eq!(version, 6);
     assert_eq!(header["masks"], serde_json::json!(["ridge", "valley"]));
     assert_eq!(
         header["splat"]["materials"],

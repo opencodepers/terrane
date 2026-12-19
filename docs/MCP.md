@@ -4,7 +4,7 @@ Terrane includes a Model Context Protocol server so AI clients and editors can
 drive terrain generation, erosion, node graphs, brush edits, masks, splats,
 textures, the albedo layer stack, colour-map baking, river and road carving,
 mesh objects, prompt-to-heightmap plans, interchange exports, tiled builds and
-rendering without the CLI. There are 46 tools.
+rendering without the CLI. There are 47 tools.
 
 Start it with either binary:
 
@@ -18,7 +18,7 @@ Both speak **newline-delimited JSON-RPC 2.0 over stdio**: one JSON object per
 line on stdin, one JSON object per line on stdout. Nothing else is written to
 stdout. The protocol version reported by `initialize` is `2024-11-05`.
 
-- `initialize` returns server info (`terrane-mcp`, version `0.8.0`), protocol
+- `initialize` returns server info (`terrane-mcp`, version `1.0.0`), protocol
   version and capabilities (`tools` only).
 - `notifications/initialized` is accepted silently (no response for a
   notification without an `id`).
@@ -90,6 +90,15 @@ Run thermal erosion (talus relaxation) with optional hardness.
 | `rate` | number | Relaxation rate (default 0.5) |
 | `hardness_png` | string | Grayscale hardness PNG matching the grid |
 | `strata_layers` | integer | Procedural strata layers (1..512) |
+
+### terrane_migrate
+
+Migrate a `.terrane` envelope 1-6 file to the stable project schema v2
+(envelope 6). Arguments: `input` (required), `output` (optional; default
+replaces `input` atomically). Returns `input`, `output` and `migration`
+(`from_version`, `from_schema`, `to_version` = 6, `to_schema` = 2, `migrated`,
+`preserved_extra_fields`). Running it on a current v2 file is safe and reports
+`migrated: false`. Unknown additive top-level header fields are preserved.
 
 ### terrane_info
 
@@ -188,7 +197,7 @@ tool error. No source gives a tool error asking for `graph`, `graph_path` or
 
 ### terrane_graph_run
 
-Evaluate a node graph and save a `.terrane` v5 project with the graph embedded.
+Evaluate a node graph and save a project schema v2 file with the graph embedded.
 Takes `graph`, `graph_path` or `input` as above, plus:
 
 | Argument | Type | Meaning |
@@ -222,7 +231,7 @@ and `elapsed_ms`.
 ### terrane_mask_generate
 
 Generate a mask layer from the project terrain, noise or a stored painted mask
-and save it in the project (format v5; older v1 to v4 files are upgraded).
+and save it in the project (project schema v2 / envelope 6; older v1 to v5 files are upgraded).
 
 | Argument | Type | Meaning |
 | --- | --- | --- |
@@ -308,7 +317,7 @@ The result lists `files` (`<prefix>-<material>.png` for each plane and
 ### terrane_texture_import
 
 Import a PNG texture into the project as RGBA8 pixels. The PNG is decoded once
-and stored in the `.terrane` v5 payload, so no external file is needed later.
+and stored in the `.terrane` project schema v2 payload, so no external file is needed later.
 
 | Argument | Type | Meaning |
 | --- | --- | --- |
@@ -416,7 +425,7 @@ and `layers`. The project file is not modified.
 ### terrane_river_carve
 
 Carve a river channel into the project heightfield and store the river spec in
-`.terrane` v5. Rivers only cut: a flat-bottomed bed starts at the terrain height
+project schema v2. Rivers only cut: a flat-bottomed bed starts at the terrain height
 at the first point, drops downstream by `bed_slope` per metre, gets
 flow-aligned bed detail and blends out through smooth banks. Deterministic and
 repeatable. `input` and `output` follow the edit-tool convention (`output`
@@ -457,7 +466,7 @@ The result has `removed` and `river_count`.
 ### terrane_road_carve
 
 Carve a road along a polyline into the project heightfield and store the road
-spec in `.terrane` v5. Smooths the centreline profile along the path, lays a
+spec in project schema v2. Smooths the centreline profile along the path, lays a
 crowned road surface across `width`, blends shoulders and applies cut/fill side
 slopes limited by `max_cut_slope` and `max_fill_slope`. Deterministic and
 repeatable. `output` defaults to `input`.
@@ -495,7 +504,7 @@ The result has `removed` and `road_count`.
 
 ### terrane_object_add
 
-Place a mesh object on the terrain and store it in the `.terrane` v5 project.
+Place a mesh object on the terrain and store it in the `.terrane` project schema v2 file.
 Position is normalized `0..=1` tile coordinates; the base snaps to the terrain
 height at that position unless `snap_to_terrain` is `false`. Objects are drawn
 by `terrane_render` and included in OBJ/STL exports. `output` defaults to
@@ -569,13 +578,13 @@ endpoint reply always give the same plan.
 
 Build a prompt plan and apply it deterministically in one call: evaluate the
 node graph, carve rivers and roads, create the splat map and albedo layers,
-place mesh objects and save a `.terrane` v5 project with the graph embedded.
+place mesh objects and save a project schema v2 file with the graph embedded.
 It takes the same `text`, `seed`, `offline`, `model_endpoint` and `model`
 arguments as `terrane_prompt_propose`, plus:
 
 | Argument | Type | Meaning |
 | --- | --- | --- |
-| `out` | string, required | Output `.terrane` v5 path |
+| `out` | string, required | Output `.terrane` project schema v2 path |
 | `size`, `width`, `height` | integer | Grid dimensions (default 512) |
 
 The result includes `output`, `width`, `height`, `meta`, `disclosure`,
@@ -586,7 +595,7 @@ The result includes `output`, `width`, `height`, `meta`, `disclosure`,
 
 ### terrane_tile_build
 
-Build a seamless tile set from a generator pipeline: writes tile `.terrane` v5
+Build a seamless tile set from a generator pipeline: writes tile `.terrane` project schema v2
 files (heightfield only, no erosion) and `tiles.json`. Tiles are evaluated at
 global world coordinates so borders have no cracks; total world size is capped
 at 8192x8192 and peak memory is one tile. Arguments: `out_dir` (required),
@@ -598,7 +607,7 @@ Returns `out_dir`, `manifest`, `format`, `version`, `cols`, `rows`,
 
 ### terrane_tile_split
 
-Split a `.terrane` v5 project into a tile set folder with `tiles.json`.
+Split a `.terrane` project schema v2 file into a tile set folder with `tiles.json`.
 Arguments: `input`, `out_dir` (required), `cols` (default 2), `rows` (default
 2), `prefix` (default `tile`). Width and height must divide evenly by `cols`
 and `rows`; each tile must be at least 16x16. Heights and erosion maps are
@@ -608,7 +617,7 @@ and `tiles`.
 
 ### terrane_tile_combine
 
-Combine a tile set folder into one `.terrane` v5 project. Arguments:
+Combine a tile set folder into one project schema v2 file. Arguments:
 `input_dir`, `output` (required). Validates the manifest, tile sizes and map
 presence, stitches heights and maps row-major and returns the saved project
 report with `tile_count`, `world_width`, `world_height` and `has_maps`.
@@ -642,7 +651,7 @@ printf '%s\n' \
 
 ### terrane_process
 
-Run one of six extended deterministic processes on a `.terrane` v5 project.
+Run one of six extended deterministic processes on a `.terrane` project schema v2 file.
 Required arguments: `input`, `output`, `operator` (`fluvial`, `coastal`,
 `wind`, `glacial`, `snow`, `debris`). Optional: `mask` (stored mask layer
 name or grayscale PNG path), `seed` (default: project metadata seed),
@@ -655,7 +664,7 @@ flags in snake_case (`precipitation`, `erodibility`, `m`, `n`, `dt`,
 `initiation_angle_deg`, `deposition_angle_deg`, `yield_strength`, `flow_rate`,
 `entrainment`, `max_entrainment`). The result adds `process` (`operator`,
 `eroded_cells`, `deposited_cells`, `total_erosion`, `total_deposition`),
-`params` and `mask` to the usual project report. `.terrane` stays v5 and all
+`params` and `mask` to the usual project report. `.terrane` project schema v2 is kept and all
 four maps are stored. Unknown operators return a clear error. Parameters and
 limits are in [EROSION.md](EROSION.md).
 
@@ -673,7 +682,7 @@ Returns the plugin info; an invalid plugin returns `isError: true` with
 
 ### terrane_plugin_run
 
-Run a plugin on a `.terrane` v5 heightfield. Required: `plugin`, `input`,
+Run a plugin on a `.terrane` project schema v2 heightfield. Required: `plugin`, `input`,
 `output`. Optional: `seed` (default: project metadata seed), `strength`
 (1.0), `frequency` (0.05), `aux_a` (0.0), `aux_b` (0.0). Returns `plugin`
 (`plugin`, `width`, `height`, `fuel_used`, `fuel_limit`, `mean_abs_change`)
@@ -693,14 +702,14 @@ before doing work. Examples of error text returned with `isError: true`:
 - `file format error: CRC32 checksum mismatch ...`
 - `map 'flow' is not available: run hydraulic erosion first ...`
 
-The protocol test suite (`crates/terrane-mcp/tests/protocol.rs`, 48 tests)
-covers initialization, ping, tool listing and schemas for all 46 tools, every
+The protocol test suite (`crates/terrane-mcp/tests/protocol.rs`, 49 tests)
+covers initialization, ping, tool listing and schemas for all 47 tools, every
 tool's happy path, graph validation and execution, brush edits, mask, splat,
 texture and albedo tools, river and road carving with masks, mesh object add,
 list, move, remove, OBJ import and scene export, deterministic colour-map
 bake, prompt propose/apply offline rules, mock local model replies, loopback
-rejection, default-off network checks, deterministic apply, v2/v3 to v5
-project upgrades, bad arguments, unknown tools and methods, parse errors and
+rejection, default-off network checks, deterministic apply, v2/v3/v4/v5 to schema v2
+project upgrades and migration and bad arguments, unknown tools and methods, parse errors and
 notifications. Limits: the MCP server does not expose the interactive editor
 or EXR/TIFF textures; material channels reach rendered images through the
 bake and the renderer, and renders on this VM use llvmpipe. The model path was

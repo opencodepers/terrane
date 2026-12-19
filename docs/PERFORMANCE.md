@@ -504,3 +504,52 @@ plugin run writes height only (4,194,491 bytes). The plugin runs in the
 `wasmi` interpreter on the CPU; no GPU is involved. These are software
 numbers for one VM class, not hardware GPU timings.
 
+
+
+## Public hardware GPU performance suite
+
+`scripts/bench-gpu.sh` is the public benchmark for users to run on their own
+machine. It needs a built release CLI:
+
+```bash
+cargo build --release --locked -p terrane-cli
+scripts/bench-gpu.sh                    # 1024x1024 CPU/graph grid, default workloads
+scripts/bench-gpu.sh --size 2048 --out gpu-bench.txt
+```
+
+The script runs hydraulic erosion (alpine preset), thermal erosion with
+strata, the fluvial and debris process operators, a five-node graph evaluation
+(fBm -> hydraulic -> fluvial -> thermal), one 1280x800 colour render and a 2x2
+tile render farm (720x450 per tile, 2 jobs). It records the wgpu adapter,
+backend and driver reported by Terrane, as well as the host OS, CPU and RAM,
+and prints a markdown table. `TERRANE_BIN` selects another binary; `KEEP=1`
+keeps the temporary work folder. Only the render and tile-farm rows use wgpu;
+erosion, process and graph evaluation are CPU workloads. The JSON `driver` and
+`driver_info` fields come from the wgpu adapter info and are also printed by
+`terrane render --json`.
+
+**No hardware GPU result has been measured yet.** This repository was built on
+a VM with no GPU, so the only recorded run uses Mesa llvmpipe (software Vulkan
+on the CPU). Hardware GPU numbers must be produced by users running the script
+on their own hardware; do not treat the table below as a hardware GPU result.
+
+VM: **Freebuff cloud VM `tl9amwnysw` - 2 vCPU AMD Ryzen 7 3800X, 3.8 GiB RAM,
+Linux x86_64, no GPU**. Command: `scripts/bench-gpu.sh --size 1024 --out
+examples/renders/gpu-bench-vm.txt` (single runs in one session on a shared VM,
+not averages). Recorded output:
+
+| Workload | Grid / output | Time | Adapter / notes |
+| --- | --- | --- | --- |
+| Host | - | - | OS: Linux 7.0.0-38-generic x86_64; CPU: AMD Ryzen 7 3800X 8-Core Processor; RAM: 3.8 GiB |
+| Graphics adapter | - | - | llvmpipe (LLVM 20.1.2, 256 bits) [Vulkan], driver llvmpipe Mesa 25.2.8-0ubuntu0.24.04.5 (LLVM 20.1.2) |
+| Hydraulic erosion (preset alpine) | 1024x1024 | 15300.8 ms | CPU; load + save included |
+| Thermal erosion (40 iterations, strata 9) | 1024x1024 | 1211.4 ms | CPU; load + save included |
+| Process: fluvial erosion (16 iterations) | 1024x1024 | 3587.8 ms | CPU; load + save included |
+| Process: debris flow (8 iterations) | 1024x1024 | 1285.8 ms | CPU; load + save included |
+| Node graph evaluation (fBm -> hydraulic -> fluvial -> thermal) | 1024x1024 | 17727.6 ms | CPU; 5 nodes; includes save |
+| Offscreen render (colour, 1280x800) | 1280x800 | 1107.8 ms | wgpu: llvmpipe (LLVM 20.1.2, 256 bits) [Vulkan], driver llvmpipe |
+| Tile render farm (2x2 tiles, 720x450, 2 jobs) | 2x2 tiles | 1194.9 ms | wgpu: llvmpipe (LLVM 20.1.2, 256 bits) [Vulkan]; 4 tiles rendered |
+
+The adapter is `llvmpipe (LLVM 20.1.2, 256 bits)`, backend Vulkan, driver
+llvmpipe, Mesa 25.2.8-0ubuntu0.24.04.5. These are software-rasteriser numbers
+for one VM class, not hardware GPU timings.

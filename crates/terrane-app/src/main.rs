@@ -1,7 +1,8 @@
 //! Terrane editor: native window (winit + wgpu), orbit camera, live terrain
 //! preview, node graph editor, mask, splat and colour/texture editing, brush
-//! tools, river/road carving, mesh objects, undo/redo and `.terrane` v5 projects. Also provides offscreen
-//! snapshot and preview benchmark modes.
+//! tools, river/road carving, mesh objects, undo/redo, render/export and
+//! `.terrane` project schema v2 files. Also provides offscreen snapshot,
+//! preview benchmark and headless render/export modes.
 
 mod editor;
 mod font;
@@ -15,6 +16,10 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use terrane_core::erosion_extra::{
+    CoastalParams, DebrisParams, FluvialParams, GlacialParams, ProcessParams, SnowParams,
+    WindParams,
+};
 use terrane_core::generator::{Generator, Op};
 use terrane_core::graph::{Endpoint, Node, NodeKind, PortType};
 use terrane_core::mask::{MaskGenerator, MaskOp};
@@ -147,11 +152,14 @@ fn slider_rects(l: &Layout) -> (Rect, Rect) {
     )
 }
 
-const ADD_NAMES: [&str; 8] = [
+const ADD_NAMES: [&str; 11] = [
     "generator",
     "operation",
     "erosion",
     "thermal",
+    "process",
+    "plugin",
+    "tile",
     "output",
     "scalar",
     "mask",
@@ -443,7 +451,7 @@ fn objects_action_label(action: ObjectsAction, editor: &Editor) -> String {
 }
 
 fn selected_y(l: &Layout) -> f32 {
-    l.left.y + 484.0
+    l.left.y + 536.0
 }
 
 const PROMPT_TEXT_Y: f32 = 24.0;
@@ -763,9 +771,11 @@ enum TopAction {
     Mode,
     Eval,
     Prompt,
+    Render,
+    Export,
 }
 
-const TOP_ACTIONS: [TopAction; 9] = [
+const TOP_ACTIONS: [TopAction; 11] = [
     TopAction::New,
     TopAction::Open,
     TopAction::Save,
@@ -775,11 +785,28 @@ const TOP_ACTIONS: [TopAction; 9] = [
     TopAction::Mode,
     TopAction::Eval,
     TopAction::Prompt,
+    TopAction::Render,
+    TopAction::Export,
 ];
 
-fn top_rects() -> Vec<(TopAction, Rect)> {
-    let widths = [50.0, 54.0, 54.0, 58.0, 54.0, 54.0, 72.0, 50.0, 64.0];
-    let mut x = 140.0;
+fn top_rects(width: f32) -> Vec<(TopAction, Rect)> {
+    // Compact widths keep all 11 actions clear of the file info at 960 px;
+    // wider windows use the roomier set.
+    let (widths, mut x) = if width < 1100.0 {
+        (
+            vec![
+                40.0, 44.0, 44.0, 48.0, 42.0, 42.0, 60.0, 40.0, 56.0, 58.0, 56.0,
+            ],
+            116.0,
+        )
+    } else {
+        (
+            vec![
+                60.0, 64.0, 64.0, 68.0, 64.0, 64.0, 84.0, 58.0, 74.0, 72.0, 72.0,
+            ],
+            140.0,
+        )
+    };
     let mut out = Vec::new();
     for (action, w) in TOP_ACTIONS.iter().zip(widths) {
         out.push((
@@ -813,6 +840,8 @@ fn top_label(action: TopAction, editor: &Editor) -> &'static str {
         }
         TopAction::Eval => "Eval",
         TopAction::Prompt => "Prompt",
+        TopAction::Render => "Render",
+        TopAction::Export => "Export",
     }
 }
 
@@ -824,6 +853,14 @@ enum SliderKind {
 
 #[derive(Clone, Debug, PartialEq)]
 enum ParamAction {
+    CycleProcess,
+    ProcessIterations,
+    ProcessAmount,
+    PluginStrength,
+    PluginFrequency,
+    PluginSeed,
+    TileCols,
+    TileRows,
     CycleGenerator,
     CycleOp,
     GenSeed,
@@ -1312,12 +1349,52 @@ fn param_rows(editor: &Editor, l: &Layout) -> Vec<ParamRow> {
             }
         }
         NodeKind::Process { params } => {
-            items.push(("operator".into(), params.name().to_string(), None));
+            items.push((
+                "operator".into(),
+                params.name().to_string(),
+                Some(ParamAction::CycleProcess),
+            ));
+            items.push((
+                "iterations".into(),
+                process_iterations(params).to_string(),
+                Some(ParamAction::ProcessIterations),
+            ));
+            items.push((
+                "amount".into(),
+                format!("{:.3}", process_amount(params)),
+                Some(ParamAction::ProcessAmount),
+            ));
         }
         NodeKind::Plugin { plugin, params } => {
             items.push(("plugin".into(), plugin.clone(), None));
-            items.push(("strength".into(), format!("{:.2}", params.strength), None));
-            items.push(("frequency".into(), format!("{:.3}", params.frequency), None));
+            items.push((
+                "seed".into(),
+                params.seed.to_string(),
+                Some(ParamAction::PluginSeed),
+            ));
+            items.push((
+                "strength".into(),
+                format!("{:.2}", params.strength),
+                Some(ParamAction::PluginStrength),
+            ));
+            items.push((
+                "frequency".into(),
+                format!("{:.3}", params.frequency),
+                Some(ParamAction::PluginFrequency),
+            ));
+        }
+        NodeKind::Tile {
+            generator,
+            cols,
+            rows,
+        } => {
+            items.push((
+                "generator".into(),
+                generator.kind().to_string(),
+                Some(ParamAction::CycleGenerator),
+            ));
+            items.push(("cols".into(), cols.to_string(), Some(ParamAction::TileCols)));
+            items.push(("rows".into(), rows.to_string(), Some(ParamAction::TileRows)));
         }
         NodeKind::Output => {}
     }
@@ -1633,14 +1710,114 @@ fn adjust_param(editor: &mut Editor, action: &ParamAction, dir: f32) {
                 *op = cycle_mask_op(op);
             }
         }
+        (NodeKind::Tile { cols, .. }, ParamAction::TileCols) => {
+            *cols = (*cols as i32 + step as i32).clamp(1, 16) as u32;
+        }
+        (NodeKind::Tile { rows, .. }, ParamAction::TileRows) => {
+            *rows = (*rows as i32 + step as i32).clamp(1, 16) as u32;
+        }
+        (NodeKind::Process { params }, ParamAction::CycleProcess) => {
+            if step < 0.0 {
+                for _ in 0..6 {
+                    *params = cycle_process(params);
+                }
+            } else {
+                *params = cycle_process(params);
+            }
+        }
+        (NodeKind::Process { params }, ParamAction::ProcessIterations) => {
+            let n = process_iterations(params);
+            let next = (n as i64 + step as i64 * 2).clamp(1, 200) as u32;
+            set_process_iterations(params, next);
+        }
+        (NodeKind::Process { params }, ParamAction::ProcessAmount) => {
+            adjust_process_amount(params, step);
+        }
+        (NodeKind::Plugin { params, .. }, ParamAction::PluginSeed) => {
+            if step < 0.0 {
+                params.seed = params.seed.saturating_sub(1);
+            } else {
+                params.seed = params.seed.wrapping_add(1);
+            }
+        }
+        (NodeKind::Plugin { params, .. }, ParamAction::PluginStrength) => {
+            params.strength = (params.strength + step * 0.05).clamp(0.0, 4.0);
+        }
+        (NodeKind::Plugin { params, .. }, ParamAction::PluginFrequency) => {
+            params.frequency = (params.frequency + step * 0.01).clamp(0.001, 1.0);
+        }
         _ => {}
     }
     let _ = editor.set_node_kind(&id, kind);
 }
 
+fn cycle_process(params: &ProcessParams) -> ProcessParams {
+    match params {
+        ProcessParams::Fluvial(_) => ProcessParams::Coastal(CoastalParams::default()),
+        ProcessParams::Coastal(_) => ProcessParams::Wind(WindParams::default()),
+        ProcessParams::Wind(_) => ProcessParams::Glacial(GlacialParams::default()),
+        ProcessParams::Glacial(_) => ProcessParams::Snow(SnowParams::default()),
+        ProcessParams::Snow(_) => ProcessParams::Debris(DebrisParams::default()),
+        ProcessParams::Debris(_) => ProcessParams::Fluvial(FluvialParams::default()),
+    }
+}
+
+fn process_iterations(params: &ProcessParams) -> u32 {
+    match params {
+        ProcessParams::Fluvial(p) => p.iterations,
+        ProcessParams::Coastal(p) => p.iterations,
+        ProcessParams::Wind(p) => p.iterations,
+        ProcessParams::Glacial(p) => p.iterations,
+        ProcessParams::Snow(p) => p.iterations,
+        ProcessParams::Debris(p) => p.iterations,
+    }
+}
+
+fn set_process_iterations(params: &mut ProcessParams, value: u32) {
+    match params {
+        ProcessParams::Fluvial(p) => p.iterations = value,
+        ProcessParams::Coastal(p) => p.iterations = value,
+        ProcessParams::Wind(p) => p.iterations = value,
+        ProcessParams::Glacial(p) => p.iterations = value,
+        ProcessParams::Snow(p) => p.iterations = value,
+        ProcessParams::Debris(p) => p.iterations = value,
+    }
+}
+
+fn process_amount(params: &ProcessParams) -> f32 {
+    match params {
+        ProcessParams::Fluvial(p) => p.precipitation,
+        ProcessParams::Coastal(p) => p.wave_power,
+        ProcessParams::Wind(p) => p.strength,
+        ProcessParams::Glacial(p) => p.abrasion_rate,
+        ProcessParams::Snow(p) => p.snowfall,
+        ProcessParams::Debris(p) => p.entrainment,
+    }
+}
+
+fn adjust_process_amount(params: &mut ProcessParams, step: f32) {
+    let scale = match params {
+        ProcessParams::Fluvial(_) | ProcessParams::Coastal(_) | ProcessParams::Wind(_) => 0.05,
+        ProcessParams::Glacial(_) | ProcessParams::Snow(_) | ProcessParams::Debris(_) => 0.01,
+    };
+    match params {
+        ProcessParams::Fluvial(p) => {
+            p.precipitation = (p.precipitation + step * scale).clamp(0.05, 4.0)
+        }
+        ProcessParams::Coastal(p) => p.wave_power = (p.wave_power + step * scale).clamp(0.05, 4.0),
+        ProcessParams::Wind(p) => p.strength = (p.strength + step * scale).clamp(0.01, 2.0),
+        ProcessParams::Glacial(p) => {
+            p.abrasion_rate = (p.abrasion_rate + step * scale).clamp(0.01, 4.0)
+        }
+        ProcessParams::Snow(p) => p.snowfall = (p.snowfall + step * scale).clamp(0.0, 0.5),
+        ProcessParams::Debris(p) => p.entrainment = (p.entrainment + step * scale).clamp(0.0, 1.0),
+    }
+}
+
 fn node_title(kind: &NodeKind) -> &'static str {
     match kind {
         NodeKind::Generator { .. } => "Generator",
+        NodeKind::Tile { .. } => "Tile",
         NodeKind::Scalar { .. } => "Scalar",
         NodeKind::Mask { .. } => "Mask",
         NodeKind::Operation { .. } => "Operation",
@@ -1780,6 +1957,8 @@ enum ModalKind {
     Open,
     Save,
     ImportObj,
+    Render,
+    Export,
 }
 
 #[derive(Clone, Debug)]
@@ -1817,7 +1996,7 @@ enum Hit {
 }
 
 fn hit_test(editor: &Editor, l: &Layout, pan: (f32, f32), x: f32, y: f32) -> Hit {
-    for (action, r) in top_rects() {
+    for (action, r) in top_rects(l.w) {
         if r.contains(x, y) {
             return Hit::Top(action);
         }
@@ -2204,7 +2383,7 @@ fn draw_ui(
         1.0 * s,
         shallow,
     );
-    for (action, r) in top_rects() {
+    for (action, r) in top_rects(l.w) {
         let rr = r.scaled(s);
         let active = (matches!(action, TopAction::Mode) && editor.shaded)
             || (matches!(action, TopAction::Prompt) && editor.prompt_panel_visible());
@@ -2549,6 +2728,9 @@ fn draw_ui(
                 "operation" => "Operation",
                 "erosion" => "Erosion",
                 "thermal" => "Thermal",
+                "process" => "Process",
+                "plugin" => "Plugin",
+                "tile" => "Tile",
                 "output" => "Output",
                 "scalar" => "Scalar",
                 "mask" => "Mask",
@@ -2566,7 +2748,7 @@ fn draw_ui(
         }
         ui.text(
             12.0 * s,
-            (l.left.y + 460.0) * s,
+            (l.left.y + 512.0) * s,
             "SELECTED NODE",
             2.0 * s,
             shallow,
@@ -2853,6 +3035,8 @@ fn draw_ui(
             ModalKind::Open => "Open project",
             ModalKind::Save => "Save project",
             ModalKind::ImportObj => "Import OBJ (path)",
+            ModalKind::Render => "Render PNG (path)",
+            ModalKind::Export => "Export OBJ (path)",
         };
         ui.text((bx + 20.0) * s, (by + 16.0) * s, title, 2.0 * s, snow);
         let field = Rect {
@@ -3383,6 +3567,9 @@ struct Args {
     width: u32,
     height: u32,
     snapshot: Option<PathBuf>,
+    render_out: Option<PathBuf>,
+    export_obj: Option<PathBuf>,
+    max_vertices: usize,
     bench_preview: bool,
     frames: u32,
     smoke: bool,
@@ -3409,6 +3596,9 @@ fn parse_args() -> Result<Args, String> {
         width: DEFAULT_W,
         height: DEFAULT_H,
         snapshot: None,
+        render_out: None,
+        export_obj: None,
+        max_vertices: 750_000,
         bench_preview: false,
         frames: 6,
         smoke: false,
@@ -3450,6 +3640,19 @@ fn parse_args() -> Result<Args, String> {
             }
             "--snapshot" => {
                 args.snapshot = Some(PathBuf::from(it.next().ok_or("--snapshot needs a path")?))
+            }
+            "--render-out" => {
+                args.render_out = Some(PathBuf::from(it.next().ok_or("--render-out needs a path")?))
+            }
+            "--export-obj" => {
+                args.export_obj = Some(PathBuf::from(it.next().ok_or("--export-obj needs a path")?))
+            }
+            "--max-vertices" => {
+                args.max_vertices = it
+                    .next()
+                    .ok_or("--max-vertices needs a number")?
+                    .parse()
+                    .map_err(|_| "--max-vertices must be a positive integer")?
             }
             "--bench-preview" => args.bench_preview = true,
             "--frames" => {
@@ -3585,6 +3788,45 @@ fn load_editor_for(args: &Args) -> Result<Editor, String> {
         editor.show_prompt_panel = true;
     }
     Ok(editor)
+}
+
+/// Headless editor render/export: loads the project (and evaluates its graph),
+/// writes a PNG with the editor render path and/or a bounded OBJ mesh, prints a
+/// JSON summary and exits without opening a window.
+fn run_headless_io(args: &Args) -> Result<(), String> {
+    let editor = load_editor_for(args)?;
+    let mut out = json!({
+        "mode": "headless-io",
+        "nodes": editor.graph.nodes.len(),
+        "connections": editor.graph.connections.len(),
+        "grid": [editor.heightfield.width, editor.heightfield.height],
+    });
+    if let Some(path) = &args.render_out {
+        let started = Instant::now();
+        editor.render_png(path, args.width, args.height)?;
+        out["render"] = json!({
+            "output": path.display().to_string(),
+            "width": args.width,
+            "height": args.height,
+            "elapsed_ms": started.elapsed().as_secs_f64() * 1000.0,
+        });
+    }
+    if let Some(path) = &args.export_obj {
+        let started = Instant::now();
+        editor.export_obj_file(path, args.max_vertices)?;
+        let bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+        out["export"] = json!({
+            "output": path.display().to_string(),
+            "max_vertices": args.max_vertices,
+            "bytes": bytes,
+            "elapsed_ms": started.elapsed().as_secs_f64() * 1000.0,
+        });
+    }
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?
+    );
+    Ok(())
 }
 
 fn run_snapshot(args: &Args, out: &Path) -> Result<(), String> {
@@ -4017,6 +4259,14 @@ impl WindowState {
                     self.editor.status = format!("Import failed: {e}");
                 }
             }
+            ModalKind::Render => match self.editor.render_png(&path, 1280, 800) {
+                Ok(()) => self.editor.status = format!("Rendered {}", path.display()),
+                Err(e) => self.editor.status = format!("Render failed: {e}"),
+            },
+            ModalKind::Export => match self.editor.export_obj_file(&path, 750_000) {
+                Ok(()) => self.editor.status = format!("Exported {}", path.display()),
+                Err(e) => self.editor.status = format!("Export failed: {e}"),
+            },
         }
         self.mark_interacting();
     }
@@ -4086,6 +4336,30 @@ impl WindowState {
                     self.editor.status = "Prompt panel closed".to_string();
                 }
                 self.mark_interacting();
+            }
+            TopAction::Render => {
+                let text = self
+                    .editor
+                    .file_path
+                    .as_ref()
+                    .map(|p| p.with_extension("png").display().to_string())
+                    .unwrap_or_else(|| "render.png".to_string());
+                self.modal = Some(Modal {
+                    kind: ModalKind::Render,
+                    text,
+                });
+            }
+            TopAction::Export => {
+                let text = self
+                    .editor
+                    .file_path
+                    .as_ref()
+                    .map(|p| p.with_extension("obj").display().to_string())
+                    .unwrap_or_else(|| "terrain.obj".to_string());
+                self.modal = Some(Modal {
+                    kind: ModalKind::Export,
+                    text,
+                });
             }
         }
     }
@@ -5143,7 +5417,10 @@ fn print_help() {
     println!(
         "terrane-app {APP_VERSION} - Terrane interactive editor and node graph\n\n\
 Usage:\n  terrane-app [options]\n\n\
-Options:\n  --open PATH          Open a .terrane project at startup\n  --width N            Window or snapshot width (default {DEFAULT_W})\n  --height N           Window or snapshot height (default {DEFAULT_H})\n  --backend NAME       auto, vulkan or gl (default auto)\n  --snapshot PATH      Render the editor UI offscreen to a PNG and exit\n  --select ID          Select a graph node in snapshot mode\n  --tool NAME          orbit, raise, lower, smooth, flatten, mask, splat, river, road or object\n  --view NAME          terrain, mask, splat, texture, river, road or objects viewport view\n  --mask-name NAME     Active mask layer for mask view and painting\n  --material NAME      Active splat material for assignment and painting\n  --colour-layer NAME  Active albedo layer in the Colour panel (Texture view)\n  --objects-panel      Show the Objects panel in the left panel (snapshot or window)\n  --prompt-panel       Show the Prompt panel in the left panel (snapshot or window)\n  --prompt TEXT        Type TEXT in the Prompt panel and propose a plan (offline by default)\n  --prompt-seed N      Seed for the Prompt proposal (default 7)\n  --prompt-model-endpoint URL  Explicit loopback OpenAI-compatible endpoint for the Prompt panel\n  --prompt-model NAME  Model name sent to the Prompt endpoint (default local-model)\n  --bench-preview      Benchmark the offscreen preview path and exit\n  --frames N           Frame count for --smoke or --bench-preview\n  --smoke              Open the window, render a few frames, test brush/undo, exit\n  --version            Print the version\n  --help               Print this help\n\n\
+Options:\n  --open PATH          Open a .terrane project at startup\n  --width N            Window or snapshot width (default {DEFAULT_W})\n  --height N           Window or snapshot height (default {DEFAULT_H})\n  --backend NAME       auto, vulkan or gl (default auto)\n  --snapshot PATH      Render the editor UI offscreen to a PNG and exit
+  --render-out PATH    Headless: render the project terrain to a PNG and exit (size from --width/--height)
+  --export-obj PATH    Headless: export the project terrain (and objects) as OBJ and exit
+  --max-vertices N     Vertex budget for --export-obj (default 750000)\n  --select ID          Select a graph node in snapshot mode\n  --tool NAME          orbit, raise, lower, smooth, flatten, mask, splat, river, road or object\n  --view NAME          terrain, mask, splat, texture, river, road or objects viewport view\n  --mask-name NAME     Active mask layer for mask view and painting\n  --material NAME      Active splat material for assignment and painting\n  --colour-layer NAME  Active albedo layer in the Colour panel (Texture view)\n  --objects-panel      Show the Objects panel in the left panel (snapshot or window)\n  --prompt-panel       Show the Prompt panel in the left panel (snapshot or window)\n  --prompt TEXT        Type TEXT in the Prompt panel and propose a plan (offline by default)\n  --prompt-seed N      Seed for the Prompt proposal (default 7)\n  --prompt-model-endpoint URL  Explicit loopback OpenAI-compatible endpoint for the Prompt panel\n  --prompt-model NAME  Model name sent to the Prompt endpoint (default local-model)\n  --bench-preview      Benchmark the offscreen preview path and exit\n  --frames N           Frame count for --smoke or --bench-preview\n  --smoke              Open the window, render a few frames, test brush/undo, exit\n  --version            Print the version\n  --help               Print this help\n\n\
 Controls:\n  Right-drag orbit, Shift+right-drag pan, wheel zoom, 1-7 tools, V cycles view\n  Left-drag paints height, mask or splat with the active brush, or orbits with Orbit\n  Graph: drag nodes, drag from a port to a port to connect, right-click a link to delete\n  Ctrl+Z undo, Ctrl+Shift+Z / Ctrl+Y redo, Ctrl+S save, Ctrl+O open, Ctrl+N new\n  G evaluate graph, M colour/shaded, R reset camera, Delete removes selected node"
     );
 }
@@ -5162,6 +5439,13 @@ fn main() {
     }
     if args.help {
         print_help();
+        return;
+    }
+    if args.render_out.is_some() || args.export_obj.is_some() {
+        if let Err(e) = run_headless_io(&args) {
+            eprintln!("error: {e}");
+            std::process::exit(1);
+        }
         return;
     }
     if let Some(out) = &args.snapshot {
@@ -5297,6 +5581,9 @@ mod tests {
             width: 960,
             height: 640,
             snapshot: None,
+            render_out: None,
+            export_obj: None,
+            max_vertices: 750_000,
             bench_preview: false,
             frames: 1,
             smoke: false,
@@ -5357,6 +5644,9 @@ mod tests {
             width: 960,
             height: 640,
             snapshot: None,
+            render_out: None,
+            export_obj: None,
+            max_vertices: 750_000,
             bench_preview: false,
             frames: 1,
             smoke: false,
@@ -5400,6 +5690,9 @@ mod tests {
             width: 1440,
             height: 900,
             snapshot: None,
+            render_out: None,
+            export_obj: None,
+            max_vertices: 750_000,
             bench_preview: false,
             frames: 1,
             smoke: false,
@@ -5462,7 +5755,7 @@ mod tests {
         for (w, h) in [(MIN_W, MIN_H), (DEFAULT_W as f32, DEFAULT_H as f32)] {
             let l = layout(w, h);
             let info_x = w - 250.0;
-            for (action, r) in top_rects() {
+            for (action, r) in top_rects(w) {
                 assert!(
                     r.x >= l.top.x && r.right() <= l.top.right(),
                     "top action {action:?} out of top bar"
@@ -5528,6 +5821,101 @@ mod tests {
                     a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom();
                 assert!(!overlap, "nodes {i} and {j} overlap at min size");
             }
+        }
+    }
+
+    #[test]
+    fn full_node_palette_fits_at_min_width_and_above_selection_panel() {
+        let l = layout(MIN_W, MIN_H);
+        let adds = add_rects(&l);
+        assert_eq!(adds.len(), 11);
+        for (name, r) in &adds {
+            assert!(r.right() <= l.left.right() - 6.0 + 0.01, "{name}");
+            assert!(r.bottom() < selected_y(&l) - 20.0, "{name}");
+            assert!(l.left.contains(r.x, r.y), "{name}");
+        }
+        for expected in ["process", "plugin", "tile"] {
+            assert!(adds.iter().any(|(n, _)| *n == expected), "{expected}");
+        }
+        let tops = top_rects(MIN_W);
+        assert_eq!(tops.len(), 11);
+        let last = tops.last().unwrap().1;
+        assert!(
+            last.right() <= MIN_W - 8.0,
+            "last top button ends at {}",
+            last.right()
+        );
+        assert!(tops.iter().any(|(a, _)| *a == TopAction::Render));
+        assert!(tops.iter().any(|(a, _)| *a == TopAction::Export));
+        assert_eq!(
+            top_label(TopAction::Render, &Editor::new_default()),
+            "Render"
+        );
+        assert_eq!(
+            top_label(TopAction::Export, &Editor::new_default()),
+            "Export"
+        );
+    }
+
+    #[test]
+    fn process_plugin_and_tile_params_are_editable_from_the_panel() {
+        let mut ed = Editor::new_default();
+        let l = layout(1440.0, 900.0);
+        let pid = ed.add_node(palette_kind("process", 7));
+        ed.selected_node = Some(pid.clone());
+        let labels: Vec<String> = param_rows(&ed, &l).into_iter().map(|r| r.label).collect();
+        assert_eq!(labels, vec!["operator", "iterations", "amount"]);
+        adjust_param(&mut ed, &ParamAction::CycleProcess, 1.0);
+        match &ed.graph.node(&pid).unwrap().kind {
+            NodeKind::Process { params } => assert_eq!(params.name(), "coastal"),
+            _ => panic!("process node"),
+        }
+        let before = process_iterations(match &ed.graph.node(&pid).unwrap().kind {
+            NodeKind::Process { params } => params,
+            _ => unreachable!(),
+        });
+        adjust_param(&mut ed, &ParamAction::ProcessIterations, 1.0);
+        let after = process_iterations(match &ed.graph.node(&pid).unwrap().kind {
+            NodeKind::Process { params } => params,
+            _ => unreachable!(),
+        });
+        assert_eq!(after, before + 2);
+        let before = process_amount(match &ed.graph.node(&pid).unwrap().kind {
+            NodeKind::Process { params } => params,
+            _ => unreachable!(),
+        });
+        adjust_param(&mut ed, &ParamAction::ProcessAmount, 1.0);
+        let after = process_amount(match &ed.graph.node(&pid).unwrap().kind {
+            NodeKind::Process { params } => params,
+            _ => unreachable!(),
+        });
+        assert!(after > before);
+
+        let plug = ed.add_node(palette_kind("plugin", 7));
+        ed.selected_node = Some(plug.clone());
+        let labels: Vec<String> = param_rows(&ed, &l).into_iter().map(|r| r.label).collect();
+        assert_eq!(labels, vec!["plugin", "seed", "strength", "frequency"]);
+        adjust_param(&mut ed, &ParamAction::PluginStrength, 1.0);
+        adjust_param(&mut ed, &ParamAction::PluginFrequency, -1.0);
+        adjust_param(&mut ed, &ParamAction::PluginSeed, 1.0);
+        match &ed.graph.node(&plug).unwrap().kind {
+            NodeKind::Plugin { params, .. } => {
+                assert!(params.strength > 1.0);
+                assert!(params.frequency < 0.05);
+                assert_eq!(params.seed, 8);
+            }
+            _ => unreachable!(),
+        }
+
+        let tile = ed.add_node(palette_kind("tile", 7));
+        ed.selected_node = Some(tile.clone());
+        let labels: Vec<String> = param_rows(&ed, &l).into_iter().map(|r| r.label).collect();
+        assert_eq!(labels, vec!["generator", "cols", "rows"]);
+        adjust_param(&mut ed, &ParamAction::TileCols, 1.0);
+        adjust_param(&mut ed, &ParamAction::TileRows, -1.0);
+        match &ed.graph.node(&tile).unwrap().kind {
+            NodeKind::Tile { cols, rows, .. } => assert_eq!((*cols, *rows), (3, 1)),
+            _ => unreachable!(),
         }
     }
 

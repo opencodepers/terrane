@@ -302,7 +302,7 @@ fn project_roundtrips_rivers_roads_and_objects_as_v5() {
     let path = dir.path().join("v5.terrane");
     save_project(&path, &project).unwrap();
     let (version, header) = terrane_core::format::read_header(&path).unwrap();
-    assert_eq!(version, 5);
+    assert_eq!(version, 6);
     assert_eq!(header["rivers"][0]["name"], "river");
     assert_eq!(header["roads"][0]["mode"], "fill");
     let loaded = load_project(&path).unwrap();
@@ -315,6 +315,7 @@ fn project_roundtrips_rivers_roads_and_objects_as_v5() {
     let header_len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
     let mut hv: serde_json::Value = serde_json::from_slice(&bytes[16..16 + header_len]).unwrap();
     hv.as_object_mut().unwrap().remove("roads");
+    hv.as_object_mut().unwrap().remove("schema_version");
     let nh = serde_json::to_vec(&hv).unwrap();
     let payload_start = 16 + header_len;
     let mut out = Vec::new();

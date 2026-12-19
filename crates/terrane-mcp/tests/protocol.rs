@@ -61,7 +61,7 @@ fn ping_returns_empty_object() {
 fn tools_list_contains_all_tools_with_schemas() {
     let resp = handle_request(&rpc("tools/list", json!({}))).unwrap();
     let tools = resp["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 46);
+    assert_eq!(tools.len(), 47);
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     for expected in [
         "terrane_list_presets",
@@ -530,7 +530,7 @@ fn binary_session_over_stdio() {
     assert_eq!(lines.len(), 4, "notification must not get a response");
     assert_eq!(lines[0]["id"], 1);
     assert_eq!(lines[1]["id"], 2);
-    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 46);
+    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 47);
     assert_eq!(lines[2]["result"]["isError"], false);
     assert_eq!(lines[3]["result"]["isError"], false);
     assert!(out_file.exists());
@@ -618,7 +618,8 @@ fn graph_run_tool_saves_project_and_validate_reads_it() {
     assert_eq!(v["graph"]["order"], json!(["gen", "out"]));
 
     let info = tool_json("terrane_info", json!({"input": out}));
-    assert_eq!(info["format_version"], 5);
+    assert_eq!(info["format_version"], 6);
+    assert_eq!(info["schema_version"], 2);
     assert_eq!(info["graph"]["nodes"], 2);
     assert_eq!(info["graph"]["output"], "out");
 
@@ -665,7 +666,7 @@ fn brush_tool_modifies_heightfield_and_keeps_embedded_graph() {
     assert!(v["brush"]["max_delta"].as_f64().unwrap() > 0.2);
     assert_eq!(v["graph_embedded"], true);
     let after = tool_json("terrane_info", json!({"input": brushed}));
-    assert_eq!(after["format_version"], 5);
+    assert_eq!(after["format_version"], 6);
     assert_eq!(after["graph"]["nodes"], 2);
     assert!(after["max"].as_f64().unwrap() > before["max"].as_f64().unwrap());
 
@@ -817,7 +818,7 @@ fn mask_tools_generate_operations_and_paint() {
     }
 
     let info = tool_json("terrane_info", json!({"input": project}));
-    assert_eq!(info["format_version"], 5);
+    assert_eq!(info["format_version"], 6);
     let masks = info["masks"].as_array().unwrap();
     assert_eq!(masks.len(), 10);
     assert!(masks.iter().any(|m| m == "painted"));
@@ -994,7 +995,7 @@ fn mask_and_splat_tools_upgrade_v2_projects_and_preserve_heightfield() {
     );
     assert_eq!(v["width"], 32);
     let info = tool_json("terrane_info", json!({"input": out}));
-    assert_eq!(info["format_version"], 5);
+    assert_eq!(info["format_version"], 6);
     assert_eq!(info["masks"], json!(["slope"]));
     assert_eq!(info["mean"], info_before["mean"]);
     assert_eq!(info["min"], info_before["min"]);
@@ -1140,7 +1141,7 @@ fn texture_and_albedo_tools_bake_colour_maps_deterministically() {
     assert_eq!(v["normal"]["texture"]["texture"], "rock-normal");
 
     let info = tool_json("terrane_info", json!({"input": project}));
-    assert_eq!(info["format_version"], 5);
+    assert_eq!(info["format_version"], 6);
     assert_eq!(info["textures"].as_array().unwrap().len(), 3);
     assert_eq!(info["albedo"]["layer_count"], 6);
     assert!((info["albedo"]["roughness"]["base"].as_f64().unwrap() - 0.45).abs() < 1e-5);
@@ -1329,11 +1330,20 @@ fn v3_projects_open_and_rewrite_as_v4_through_albedo_tools() {
         "terrane_generate",
         json!({"out": fresh, "size": 32, "seed": 2}),
     );
-    let mut bytes = std::fs::read(&fresh).unwrap();
-    let end = bytes.len() - 4;
-    bytes[8..12].copy_from_slice(&3u32.to_le_bytes());
-    let crc = crc32_ieee(&bytes[..end]);
-    bytes[end..].copy_from_slice(&crc.to_le_bytes());
+    let orig = std::fs::read(&fresh).unwrap();
+    let header_len = u32::from_le_bytes(orig[12..16].try_into().unwrap()) as usize;
+    let mut header: serde_json::Value = serde_json::from_slice(&orig[16..16 + header_len]).unwrap();
+    header.as_object_mut().unwrap().remove("schema_version");
+    let new_header = serde_json::to_vec(&header).unwrap();
+    let payload_start = 16 + header_len;
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&orig[..8]);
+    bytes.extend_from_slice(&3u32.to_le_bytes());
+    bytes.extend_from_slice(&(new_header.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&new_header);
+    bytes.extend_from_slice(&orig[payload_start..orig.len() - 4]);
+    let crc = crc32_ieee(&bytes);
+    bytes.extend_from_slice(&crc.to_le_bytes());
     let v3 = dir.path().join("old-v3.terrane");
     std::fs::write(&v3, &bytes).unwrap();
 
@@ -1350,7 +1360,7 @@ fn v3_projects_open_and_rewrite_as_v4_through_albedo_tools() {
         json!({"project": v3, "out": out, "png": png, "name": "c", "kind": "albedo"}),
     );
     let after = tool_json("terrane_info", json!({"input": out}));
-    assert_eq!(after["format_version"], 5);
+    assert_eq!(after["format_version"], 6);
     assert_eq!(after["width"], 32);
     assert_eq!(after["mean"], before["mean"]);
     assert_eq!(after["min"], before["min"]);
@@ -1389,7 +1399,7 @@ fn river_tools_carve_list_remove_and_are_deterministic() {
     assert!(v["report"]["max_cut_m"].as_f64().unwrap() > 0.0);
 
     let info = tool_json("terrane_info", json!({"input": input}));
-    assert_eq!(info["format_version"], 5);
+    assert_eq!(info["format_version"], 6);
     assert_eq!(info["river_count"], 1);
     assert_eq!(info["rivers"][0]["name"], "main");
     assert!((info["rivers"][0]["points"][0][0].as_f64().unwrap() - 0.1).abs() < 1e-5);
@@ -1486,7 +1496,7 @@ fn road_tools_carve_modes_list_and_remove() {
     assert!(cut["report"]["cut_cells"].as_u64().unwrap() > 5);
     assert_eq!(cut["road_count"], 1);
     let info = tool_json("terrane_info", json!({"input": input}));
-    assert_eq!(info["format_version"], 5);
+    assert_eq!(info["format_version"], 6);
     assert_eq!(info["road_count"], 1);
     assert_eq!(info["roads"][0]["name"], "cut-only");
     assert_eq!(info["roads"][0]["mode"], "cut");
@@ -1596,7 +1606,7 @@ fn object_tools_add_list_move_remove_and_export_scene() {
         .collect();
     assert_eq!(names, vec!["crate", "tower", "peak", "tetra"]);
     let info = tool_json("terrane_info", json!({"input": input}));
-    assert_eq!(info["format_version"], 5);
+    assert_eq!(info["format_version"], 6);
     assert_eq!(info["object_count"], 4);
     assert_eq!(info["objects"][3]["kind"]["type"], "obj");
 
@@ -2044,7 +2054,7 @@ fn tile_build_split_combine_tools_roundtrip() {
     assert_eq!(c["tile_count"], 4);
     assert_eq!(c["has_maps"], false);
     let info = tool_json("terrane_info", json!({"input": combined}));
-    assert_eq!(info["format_version"], 5);
+    assert_eq!(info["format_version"], 6);
     assert_eq!(info["width"], 64);
     assert_eq!(info["meta"]["name"], "mcp tiles");
 
@@ -2166,7 +2176,7 @@ fn process_tool_runs_all_operators_and_rejects_bad_operator() {
         assert_eq!(v["has_erosion_maps"], true);
         assert!(out.exists());
         let info = tool_json("terrane_info", json!({"input": out}));
-        assert_eq!(info["format_version"], 5);
+        assert_eq!(info["format_version"], 6);
     }
     let bad = tool_call(
         "terrane_process",
@@ -2209,7 +2219,7 @@ fn plugin_tools_list_validate_run_and_reject_hostile_modules() {
     assert_eq!(v["plugin"]["plugin"], "terrain_terrace");
     assert!(v["plugin"]["fuel_used"].as_u64().unwrap() > 0);
     let info = tool_json("terrane_info", json!({"input": out}));
-    assert_eq!(info["format_version"], 5);
+    assert_eq!(info["format_version"], 6);
     let missing = dir.path().join("missing.wat");
     std::fs::write(
         &missing,
@@ -2235,4 +2245,48 @@ fn plugin_tools_list_validate_run_and_reject_hostile_modules() {
         "error: {err}"
     );
     assert!(!dir.path().join("hostile.terrane").exists());
+}
+
+#[test]
+fn migrate_tool_upgrades_legacy_fixture_and_info_reports_schema() {
+    let dir = tempdir().unwrap();
+    let src =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../terrane-core/tests/fixtures/v4.terrane");
+    let copy = dir.path().join("legacy-v4.terrane");
+    std::fs::copy(&src, &copy).unwrap();
+    let before = tool_json("terrane_info", json!({"input": copy}));
+    assert_eq!(before["format_version"], 4);
+    assert!(before["schema_version"].is_null());
+    assert_eq!(before["masks"], json!(["ridge"]));
+
+    let out = dir.path().join("migrated-v4.terrane");
+    let report = tool_json("terrane_migrate", json!({"input": copy, "output": out}));
+    assert_eq!(report["migration"]["from_version"], 4);
+    assert!(report["migration"]["from_schema"].is_null());
+    assert_eq!(report["migration"]["to_version"], 6);
+    assert_eq!(report["migration"]["to_schema"], 2);
+    assert_eq!(report["migration"]["migrated"], true);
+    let after = tool_json("terrane_info", json!({"input": out}));
+    assert_eq!(after["format_version"], 6);
+    assert_eq!(after["schema_version"], 2);
+    assert_eq!(after["width"], before["width"]);
+    assert_eq!(after["masks"], before["masks"]);
+    assert_eq!(after["graph"], before["graph"]);
+
+    // In-place migration keeps the input path and a second run reports a no-op.
+    let in_place = tool_json("terrane_migrate", json!({"input": out}));
+    assert_eq!(in_place["migration"]["migrated"], false);
+    assert_eq!(in_place["migration"]["from_schema"], 2);
+    let again = tool_json("terrane_info", json!({"input": out}));
+    assert_eq!(again["schema_version"], 2);
+
+    // Validation errors surface as tool errors with the format message.
+    let bad = dir.path().join("bad.terrane");
+    std::fs::write(&bad, b"not a terrane file").unwrap();
+    let err = tool_call("terrane_migrate", json!({"input": bad}));
+    assert_eq!(err["isError"], true);
+    assert!(err["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("bad magic"));
 }

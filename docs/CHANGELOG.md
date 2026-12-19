@@ -5,6 +5,111 @@ All notable changes to Terrane are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 Terrane uses [Semantic Versioning](https://semver.org/).
 
+## [1.0.0] - 2026-12-19
+
+Ninth release, the final Terrane milestone: **Parity with the big tools**.
+
+### Added
+
+- **Stable project format v2**: `.terrane` envelope version 6 with
+  `schema_version: 2` is the stable project format. `docs/FORMAT.md` documents
+  the JSON header schema, binary layout, channel order, validation rules and
+  migration. Unknown additive top-level header fields are ignored on load and
+  preserved on save; unknown channels, unknown graph node types and schema
+  mismatches are rejected strictly. Malformed JSON, bad magic, truncation,
+  trailing bytes, CRC mismatch, non-finite values and invalid graph/metadata
+  all fail with a `file format error:` message.
+- **One-way automatic migration from v1-v5**: old projects still open with all
+  data intact and are rewritten as envelope 6 / schema v2 on the next save.
+  `terrane migrate --in FILE [--out FILE] [--json]` performs the upgrade
+  directly (atomic in-place replace when `--out` is omitted); MCP
+  `terrane_migrate` returns a report with `from_version`, `from_schema`,
+  `to_version`, `to_schema`, `migrated` and `preserved_extra_fields`.
+  `terrane info` and `terrane_info` report `format_version: 6` and
+  `schema_version: 2`; the CLI has **27 top-level commands** and MCP has
+  **47 tools**.
+- **Compatibility fixtures**: saved v1, v2, v3, v4 and v5 projects in
+  `crates/terrane-core/tests/fixtures/` (`v1.terrane` to `v5.terrane`, plus the
+  larger `v5-alpine.terrane`), with tests that load each file, verify its data,
+  migrate it to v2 and re-check the bytes and header.
+- **Full desktop editor in release archives**: Linux, macOS and Windows
+  archives now include `terrane-app` with the CLI, MCP server, LICENSE and
+  README. The editor adds a **Tile** graph node (global-coordinate tiled
+  evaluator stitched into one heightfield, bit-identical to the full-world
+  generator), Process, Plugin and Tile palette entries (Generator, Operation,
+  Erosion, Thermal, Process, Plugin, Tile, Output, Scalar, Mask, Evaluate),
+  editable Process/Plugin/Tile parameter rows, and **Render** / **Export**
+  top-bar actions that render a 1280x800 PNG or export a bounded OBJ from the
+  UI. Headless modes `--render-out PATH`, `--export-obj PATH` and
+  `--max-vertices N` drive the same editor render/export methods without a
+  window.
+- **Bounded editor memory**: undo snapshots now obey a 256 MiB budget (at most
+  32 steps, fewer on large grids; masks and splat planes count toward the
+  snapshot size), and headless OBJ export honours the `--max-vertices` stride limit.
+- **Packaging**: `packaging/homebrew/terrane.rb` (Homebrew for macOS arm64 and
+  Linux x86_64), `packaging/scoop/terrane.json` (Scoop for Windows x86_64) and
+  `scripts/update-packaging.sh VERSION [DIST_DIR]` to update versions, URLs and
+  real archive sha256 hashes from a local `dist/` or the published release.
+  Archive layout includes `terrane-app`; README documents direct archive,
+  Homebrew and Scoop installs. `release.yml` requests `id-token: write` and
+  `attestations: write` and runs GitHub's `actions/attest-build-provenance@v2`
+  for every platform archive and the source archive using GitHub OIDC, with no
+  private key or signing secret.
+- **Public hardware GPU performance suite**: `scripts/bench-gpu.sh` runs
+  hydraulic erosion, thermal erosion, fluvial and debris processes,
+  node graph evaluation, a colour render and a 2x2 tile render farm, records
+  the wgpu adapter/backend/driver, and prints a markdown table. The new
+  `docs/PERFORMANCE.md` section documents usage and records the VM run
+  (llvmpipe software Vulkan only; **no hardware GPU result has been measured
+  yet**). `RenderedImage` and CLI/MCP render JSON now report `driver` and
+  `driver_info` alongside `adapter` and `backend`.
+- **Docs and showcase**: new `docs/FORMAT.md`; README, SPEC, COMPATIBILITY,
+  DECISIONS, CLI, MCP, PERFORMANCE, CONTRIBUTING and ROADMAP updated for 1.0.0.
+  Five new showcase PNGs (`editor-full-node-set.png`, `editor-tile-node.png`,
+  `migrated-project.png`, `editor-rendered-export.png`, `tile-node-render.png`;
+  **55 PNGs total**) and the recorded `examples/renders/gpu-bench-vm.txt` with
+  `scripts/build-showcase.sh` extended to 38 steps.
+
+### Changed
+
+- Version 1.0.0 across the five workspace crates; Rust API stability follows
+  semver from 1.0.0 as described in `docs/COMPATIBILITY.md` (the old pre-1.0
+  API-break allowance no longer applies).
+- `.terrane` writes move from envelope 5 to envelope 6 / project schema v2.
+  Envelopes 1-5 still load; the old files are upgraded on save or with
+  `terrane migrate`. Project format v2 is promised stable for 1.x releases.
+- CLI and MCP render JSON add `driver` and `driver_info`; `info` adds
+  `schema_version` and a `tile` node count.
+- Release archives now contain three binaries (`terrane`, `terrane-mcp`,
+  `terrane-app`); release smoke tests check the extra binary on Linux, macOS
+  and Windows archives.
+
+### Limits (honest)
+
+- **Editor testing**: the editor window was built and tested under Xvfb only
+  (`--smoke` plus offscreen snapshots/renders), not on a real display or a
+  hardware GPU; manual desktop use on macOS and Windows is unverified.
+- **Packaging testing**: the Homebrew formula and Scoop manifest were not
+  installed on a real Mac, Linuxbrew or Windows machine here. Archives are not
+  Apple-notarised or Windows Authenticode-signed; they carry GitHub build
+  provenance attestations and sha256 checksums. No separate tap/bucket
+  repositories are created.
+- **GPU numbers**: no hardware GPU result has been measured yet. This VM has
+  llvmpipe only; the suite table recorded here is a CPU software-rasteriser
+  result. Hardware GPU numbers must come from users running
+  `scripts/bench-gpu.sh` on their own hardware.
+- **Not in 1.0.0**: constructive solid geometry (union/subtract) for mesh
+  objects, erosion masks that protect roads and rivers, a normal-map
+  generator, STL import and native OS file pickers. The editor still imports
+  textures/OBJ by path and uses path prompts for Open/Save/Render/Export;
+  graph parameter rows do not scroll at the 960x640 minimum.
+- **Carried over from 0.8.0**: extended erosion operators are deterministic
+  approximations, not research-grade geophysical models; plugins run in the
+  `wasmi` interpreter sandbox (not a formally verified security boundary); the
+  prompt local-model path was only tested against mock loopback servers;
+  cross-platform bit-identity is not claimed; 8192x8192 is accepted by the
+  format but was not benchmarked in the editor.
+
 ## [0.8.0] - 2026-12-19
 
 Eighth release: **Wider erosion, plugins and stability**. This completes the

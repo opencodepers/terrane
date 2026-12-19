@@ -1,8 +1,14 @@
-//! Native `.terrane` file format, version 5.
+//! Native `.terrane` file format, envelope version 6, project schema v2.
+//!
+//! Project format v2 is the stable format promised from Terrane 1.0.0. The
+//! binary envelope version is the on-disk container version (currently 6);
+//! `schema_version` in the JSON header is the project schema version (2). The
+//! JSON schema is documented in `docs/FORMAT.md`.
 //!
 //! Layout (little endian):
 //! - 8 bytes magic `TERRANE\0`
-//! - u32 version (`5`; versions `1` to `4` still load and rewrite as `5`)
+//! - u32 envelope version (`6`; versions `1` to `5` still load and rewrite as
+//!   envelope 6 / project schema v2)
 //! - u32 header length in bytes
 //! - UTF-8 JSON header, optionally with an embedded node graph, mask names,
 //!   splat material names, texture metadata and albedo layer config
@@ -19,7 +25,10 @@
 //! optional `rivers`, `roads` and `objects` (placed mesh objects, with OBJ
 //! meshes embedded) to the header with no payload change. Files without v4/v5
 //! data are byte-compatible with older payload layouts apart from the version
-//! number.
+//! number. Envelope version 6 marks project schema v2: it adds
+//! `schema_version: 2` to the header, validates it strictly, ignores and
+//! preserves unknown additive top-level header fields, and rewrites older
+//! files as schema v2 on the next save.
 
 use crate::carve::{validate_rivers, validate_roads, RiverSpec, RoadSpec};
 use crate::color::{AlbedoConfig, Texture, TextureKind};
@@ -37,9 +46,11 @@ use std::path::Path;
 /// File magic.
 pub const MAGIC: &[u8; 8] = b"TERRANE\0";
 /// Format version written by this build.
-pub const FORMAT_VERSION: u32 = 5;
+pub const FORMAT_VERSION: u32 = 6;
+/// Project schema version written by this build (stable v2 format).
+pub const SCHEMA_VERSION: u32 = 2;
 /// Format versions this build can read.
-pub const SUPPORTED_VERSIONS: [u32; 5] = [1, 2, 3, 4, 5];
+pub const SUPPORTED_VERSIONS: [u32; 6] = [1, 2, 3, 4, 5, 6];
 /// Extension used by Terrane files.
 pub const EXTENSION: &str = "terrane";
 
@@ -66,6 +77,9 @@ fn albedo_is_empty(config: &AlbedoConfig) -> bool {
 #[derive(Serialize, Deserialize, Debug)]
 struct FileHeader {
     format: String,
+    /// Project schema version (`2` for stable v2). Absent in v1-v5 files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    schema_version: Option<u32>,
     width: usize,
     height: usize,
     channels: Vec<String>,
@@ -86,6 +100,10 @@ struct FileHeader {
     roads: Vec<RoadSpec>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     objects: Vec<MeshObject>,
+    /// Unknown additive top-level header fields from newer v2 writers; kept on
+    /// rewrite so a round trip through an older reader does not drop them.
+    #[serde(flatten)]
+    extra: serde_json::Map<String, serde_json::Value>,
 }
 
 /// A `.terrane` project: a heightfield, optional node graph, editable masks,
@@ -110,6 +128,8 @@ pub struct Project {
     pub roads: Vec<RoadSpec>,
     /// Placed mesh objects stored in the project.
     pub objects: Vec<MeshObject>,
+    /// Unknown additive header fields preserved across load and save.
+    pub extra_header: serde_json::Map<String, serde_json::Value>,
 }
 
 impl Project {
@@ -125,11 +145,12 @@ impl Project {
             rivers: Vec::new(),
             roads: Vec::new(),
             objects: Vec::new(),
+            extra_header: serde_json::Map::new(),
         }
     }
 }
 
-/// Save a heightfield to a `.terrane` v5 file (without a graph, masks, splat,
+/// Save a heightfield to a `.terrane` v2 schema (envelope 6) file (without a graph, masks, splat,
 /// textures, albedo layers, rivers, roads or objects).
 ///
 /// The write is buffered and writes one contiguous payload, so a 4096x4096
@@ -138,7 +159,7 @@ pub fn save(path: &Path, hf: &Heightfield) -> Result<()> {
     save_with_graph(path, hf, None)
 }
 
-/// Save a heightfield and optional node graph as a `.terrane` v5 project.
+/// Save a heightfield and optional node graph as a `.terrane` v2 project.
 pub fn save_with_graph(path: &Path, hf: &Heightfield, graph: Option<&NodeGraph>) -> Result<()> {
     let mut project = Project::new(hf.clone());
     project.graph = graph.cloned();
@@ -146,7 +167,7 @@ pub fn save_with_graph(path: &Path, hf: &Heightfield, graph: Option<&NodeGraph>)
 }
 
 /// Save a project (heightfield, graph, masks, splat map, textures, albedo,
-/// rivers, roads and objects) as `.terrane` v5.
+/// rivers, roads and objects) as `.terrane` project schema v2 (envelope 6).
 pub fn save_project(path: &Path, project: &Project) -> Result<()> {
     write_project(path, project)
 }
@@ -224,8 +245,12 @@ fn write_project(path: &Path, project: &Project) -> Result<()> {
             channels.push(format!("splat:{m}"));
         }
     }
+    if let Some(g) = &project.graph {
+        g.validate()?;
+    }
     let header = FileHeader {
         format: "terrane".to_string(),
+        schema_version: Some(SCHEMA_VERSION),
         width: hf.width,
         height: hf.height,
         channels,
@@ -240,6 +265,7 @@ fn write_project(path: &Path, project: &Project) -> Result<()> {
         rivers: project.rivers.clone(),
         roads: project.roads.clone(),
         objects: project.objects.clone(),
+        extra: project.extra_header.clone(),
     };
     let header_bytes = serde_json::to_vec(&header)
         .map_err(|e| TerraneError::Format(format!("cannot encode header: {e}")))?;
@@ -340,7 +366,7 @@ pub fn parse_project(bytes: &[u8]) -> Result<Project> {
             "this is an older or unknown Terrane version"
         };
         return Err(TerraneError::Format(format!(
-            "unsupported Terrane file version {version} (this build reads versions 1, 2, 3, 4 and 5; {hint})"
+            "unsupported Terrane file version {version} (this build reads versions 1, 2, 3, 4, 5 and 6; {hint})"
         )));
     }
     let header_len = u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]) as usize;
@@ -362,6 +388,25 @@ pub fn parse_project(bytes: &[u8]) -> Result<Project> {
             "unexpected header format '{}' (expected 'terrane')",
             header.format
         )));
+    }
+    match (version, header.schema_version) {
+        (6, Some(v)) if v == SCHEMA_VERSION => {}
+        (6, Some(v)) => {
+            return Err(TerraneError::Format(format!(
+                "unsupported project schema version {v} (this build reads schema version {SCHEMA_VERSION})"
+            )));
+        }
+        (6, None) => {
+            return Err(TerraneError::Format(format!(
+                "missing schema_version in envelope version 6 (expected {SCHEMA_VERSION})"
+            )));
+        }
+        (_, Some(v)) => {
+            return Err(TerraneError::Format(format!(
+                "schema_version {v} is not valid in envelope version {version} (only version 6 uses schema_version)"
+            )));
+        }
+        (_, None) => {}
     }
     if let Some(graph) = &header.graph {
         graph
@@ -672,6 +717,7 @@ pub fn parse_project(bytes: &[u8]) -> Result<Project> {
         rivers: header.rivers,
         roads: header.roads,
         objects: header.objects,
+        extra_header: header.extra,
     })
 }
 
@@ -698,4 +744,56 @@ pub fn read_header(path: &Path) -> Result<(u32, serde_json::Value)> {
         u32::from_le_bytes([prefix[8], prefix[9], prefix[10], prefix[11]]),
         value,
     ))
+}
+
+/// Result of migrating a `.terrane` file to the current stable format.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MigrationReport {
+    /// Envelope version read from the source file.
+    pub from_version: u32,
+    /// Project schema version read from the source file (if present).
+    pub from_schema: Option<u32>,
+    /// Envelope version written.
+    pub to_version: u32,
+    /// Project schema version written.
+    pub to_schema: u32,
+    /// True when the source was not already envelope 6 / schema v2.
+    pub migrated: bool,
+    /// Number of unknown additive header fields preserved.
+    pub preserved_extra_fields: usize,
+}
+
+/// Migrate a `.terrane` file to the current stable project format.
+///
+/// This is one-way: v1-v5 files are read with the same strict validation as a
+/// normal load, then written as envelope 6 / schema v2. With `out` omitted the
+/// source file is atomically replaced (written to a sibling temporary file and
+/// renamed). Already-current files are rewritten byte-for-byte in the current
+/// canonical encoding and reported as `migrated: false`.
+pub fn migrate_file(path: &Path, out: Option<&Path>) -> Result<MigrationReport> {
+    let (version, header) = read_header(path)?;
+    let from_schema = header
+        .get("schema_version")
+        .and_then(|v| v.as_u64())
+        .and_then(|v| u32::try_from(v).ok());
+    let project = load_project(path)?;
+    let dest = out.unwrap_or(path);
+    if out.is_none() {
+        let tmp = path.with_extension("terrane.migrating");
+        save_project(&tmp, &project)?;
+        std::fs::rename(&tmp, path).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            TerraneError::Io(e)
+        })?;
+    } else {
+        save_project(dest, &project)?;
+    }
+    Ok(MigrationReport {
+        from_version: version,
+        from_schema,
+        to_version: FORMAT_VERSION,
+        to_schema: SCHEMA_VERSION,
+        migrated: version != FORMAT_VERSION || from_schema != Some(SCHEMA_VERSION),
+        preserved_extra_fields: project.extra_header.len(),
+    })
 }

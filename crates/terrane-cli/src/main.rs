@@ -51,6 +51,8 @@ enum Command {
     Thermal(ThermalArgs),
     /// Print information about a .terrane file
     Info(InfoArgs),
+    /// Migrate a .terrane file (v1-v5) to the stable project schema v2
+    Migrate(MigrateArgs),
     /// Write 2D map PNGs for a .terrane file
     Maps(MapsArgs),
     /// Export PNG, RAW, OBJ or STL
@@ -341,6 +343,19 @@ struct InfoArgs {
     /// Input .terrane file
     #[arg(long = "in")]
     input: PathBuf,
+    /// Print JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct MigrateArgs {
+    /// Input .terrane file (v1-v6). Rewritten in place unless --out is given
+    #[arg(long = "in")]
+    input: PathBuf,
+    /// Write the migrated file here instead of replacing the input
+    #[arg(long)]
+    out: Option<PathBuf>,
     /// Print JSON
     #[arg(long)]
     json: bool,
@@ -2406,13 +2421,46 @@ fn cmd_thermal(args: ThermalArgs) -> Result<Value> {
     Ok(value)
 }
 
+fn cmd_migrate(args: MigrateArgs) -> Result<Value> {
+    let report = format::migrate_file(&args.input, args.out.as_deref())
+        .with_context(|| format!("cannot migrate {}", args.input.display()))?;
+    let output = args.out.clone().unwrap_or_else(|| args.input.clone());
+    let value = json!({
+        "input": args.input.display().to_string(),
+        "output": output.display().to_string(),
+        "migration": report,
+    });
+    if print_enabled() {
+        if args.json {
+            println!("{}", serde_json::to_string_pretty(&value)?);
+        } else if report.migrated {
+            println!(
+                "Migrated {} from .terrane v{} to v{} (project schema v{})",
+                output.display(),
+                report.from_version,
+                report.to_version,
+                report.to_schema
+            );
+        } else {
+            println!(
+                "{} is already .terrane v{} (project schema v{})",
+                output.display(),
+                report.to_version,
+                report.to_schema
+            );
+        }
+    }
+    Ok(value)
+}
+
 fn cmd_info(args: InfoArgs) -> Result<Value> {
     let project = format::load_project(&args.input)
         .with_context(|| format!("cannot load {}", args.input.display()))?;
     let hf = &project.heightfield;
     let stats = hf.stats();
     let size = std::fs::metadata(&args.input)?.len();
-    let (format_version, _) = format::read_header(&args.input)?;
+    let (format_version, header_value) = format::read_header(&args.input)?;
+    let schema_version = header_value.get("schema_version").and_then(|v| v.as_u64());
     let graph = project.graph.as_ref().map(|g| {
         json!({
             "nodes": g.nodes.len(),
@@ -2420,6 +2468,7 @@ fn cmd_info(args: InfoArgs) -> Result<Value> {
             "output": g.output_node().map(|n| n.id.clone()),
             "node_types": {
                 "generator": g.nodes.iter().filter(|n| matches!(n.kind, terrane_core::NodeKind::Generator { .. })).count(),
+                "tile": g.nodes.iter().filter(|n| matches!(n.kind, terrane_core::NodeKind::Tile { .. })).count(),
                 "operation": g.nodes.iter().filter(|n| matches!(n.kind, terrane_core::NodeKind::Operation { .. })).count(),
                 "erosion": g.nodes.iter().filter(|n| matches!(n.kind, terrane_core::NodeKind::Erosion { .. })).count(),
                 "thermal": g.nodes.iter().filter(|n| matches!(n.kind, terrane_core::NodeKind::Thermal { .. })).count(),
@@ -2436,6 +2485,7 @@ fn cmd_info(args: InfoArgs) -> Result<Value> {
     let value = json!({
         "input": args.input.display().to_string(),
         "format_version": format_version,
+        "schema_version": schema_version,
         "width": stats.width,
         "height": stats.height,
         "min": stats.min,
@@ -2476,7 +2526,12 @@ fn cmd_info(args: InfoArgs) -> Result<Value> {
         println!("{}", serde_json::to_string_pretty(&value)?);
     } else {
         println!("File:       {}", args.input.display());
-        println!("Format:     .terrane v{format_version}");
+        match schema_version {
+            Some(v) => println!("Format:     .terrane v{format_version} (project schema v{v})"),
+            None => println!(
+                "Format:     .terrane v{format_version} (older project; migrates to schema v2 on save)"
+            ),
+        }
         println!(
             "Size:       {} x {} ({} bytes)",
             stats.width, stats.height, size
@@ -4961,6 +5016,8 @@ fn cmd_render(args: RenderArgs) -> Result<Value> {
         "mode": format!("{:?}", opts.mode).to_lowercase(),
         "adapter": image.adapter,
         "backend": image.backend,
+        "driver": image.driver,
+        "driver_info": image.driver_info,
         "material": has_material,
         "objects": object_count,
         "elapsed_ms": elapsed,
@@ -4972,7 +5029,7 @@ fn cmd_render(args: RenderArgs) -> Result<Value> {
         println!("{}", serde_json::to_string_pretty(&value)?);
     } else {
         println!(
-            "Rendered {} -> {} ({}x{}, {:?}, {}) in {:.0} ms on {} [{}]",
+            "Rendered {} -> {} ({}x{}, {:?}, {}) in {:.0} ms on {} [{}] driver {} ({})",
             args.input.display(),
             args.out.display(),
             image.width,
@@ -4985,7 +5042,9 @@ fn cmd_render(args: RenderArgs) -> Result<Value> {
             },
             elapsed,
             image.adapter,
-            image.backend
+            image.backend,
+            image.driver,
+            image.driver_info
         );
     }
     Ok(value)
@@ -5890,6 +5949,7 @@ fn run(cli: Cli) -> Result<Option<Value>> {
         Command::Erode(a) => Ok(Some(cmd_erode(a)?)),
         Command::Thermal(a) => Ok(Some(cmd_thermal(a)?)),
         Command::Info(a) => Ok(Some(cmd_info(a)?)),
+        Command::Migrate(a) => Ok(Some(cmd_migrate(a)?)),
         Command::Maps(a) => Ok(Some(cmd_maps(a)?)),
         Command::Export(a) => Ok(Some(cmd_export(a)?)),
         Command::Render(a) => Ok(Some(cmd_render(a)?)),
