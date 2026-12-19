@@ -92,7 +92,7 @@ editor smoke test under Xvfb on `ubuntu-24.04`.
   render only; do not put UI logic in them. Graph evaluation must go through
   `terrane-core::graph` so the editor, CLI and MCP stay bit-for-bit identical.
 
-## Tests (296 tests in 0.6.0)
+## Tests (317 tests in 0.7.0)
 
 - Core tests live in `crates/terrane-core/tests/` and cover heightfields,
   file format v1 to v5 corruption and project round trips, texture import

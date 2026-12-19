@@ -165,3 +165,12 @@ The Prompt panel follows the same surfaces and typography.
 - **Proposal details** list the preset, seed, matched keywords, node and
   connection counts and every wrapped step. The `editor-prompt.png` showcase
   snapshot shows an unapplied offline mountain-and-river proposal.
+
+## Interchange and tiles (v0.7.0)
+
+Version 0.7.0 adds no new editor controls, so the editor look is unchanged
+from v0.6.0. The new showcase images follow the same Meridian palette:
+`tiled-world.png` and `tiled-mosaic.png` use the colour terrain palette with
+the sea plane, and `geotiff-map-preview.png` is the 8-bit shaded relief map of
+the tiled world. Raster exports and tile manifests are data files and carry no
+brand colours.

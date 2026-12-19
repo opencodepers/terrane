@@ -23,59 +23,59 @@ fi
 mkdir -p "$OUT"
 "$BIN" --version
 
-echo "[1/22] Alpine base terrain (1024x1024)"
+echo "[1/25] Alpine base terrain (1024x1024)"
 "$BIN" gen --out "$WORK/alpine-before.terrane" \
   --generator fbm --frequency 2.6 --octaves 8 --lacunarity 2.0 --gain 0.5 \
   --size 1024 --seed 7 --name alpine \
   --world-size 4096 --height-scale 1150 --sea-level 69 \
   --ops '[{"op":"blend","layer":{"kind":"generator","generator":{"type":"ridged","seed":38,"frequency":3.2,"octaves":8,"lacunarity":2.1,"gain":0.52,"offset":0.0}},"amount":0.42},{"op":"curve","points":[[0.0,0.0],[0.3,0.24],[0.55,0.58],[0.78,0.86],[1.0,1.0]]},{"op":"autolevel","low_percentile":0.5,"high_percentile":99.5}]'
 
-echo "[2/22] Erosion before render"
+echo "[2/25] Erosion before render"
 "$BIN" render --in "$WORK/alpine-before.terrane" --out "$OUT/erosion-before.png" \
   --mode colour --width 1280 --height 800 \
   --azimuth 205 --elevation 27 --zoom 1.04 \
   --sun-azimuth 295 --sun-altitude 26 --json
 
-echo "[3/22] Hydraulic and thermal erosion"
+echo "[3/25] Hydraulic and thermal erosion"
 cp "$WORK/alpine-before.terrane" "$WORK/alpine-after.terrane"
 "$BIN" erode --in "$WORK/alpine-after.terrane" --out "$WORK/alpine-after.terrane" \
   --preset alpine --seed 7 --json
 "$BIN" thermal --in "$WORK/alpine-after.terrane" --out "$WORK/alpine-after.terrane" \
   --talus 34 --iterations 24 --strata 9 --json
 
-echo "[4/22] Erosion after render (same camera)"
+echo "[4/25] Erosion after render (same camera)"
 "$BIN" render --in "$WORK/alpine-after.terrane" --out "$OUT/erosion-after.png" \
   --mode colour --width 1280 --height 800 \
   --azimuth 205 --elevation 27 --zoom 1.04 \
   --sun-azimuth 295 --sun-altitude 26 --json
 
-echo "[5/22] Island colour render"
+echo "[5/25] Island colour render"
 "$BIN" new --preset island --size 1024 --seed 7 --out "$WORK/island.terrane" --json
 "$BIN" render --in "$WORK/island.terrane" --out "$OUT/colour.png" \
   --mode colour --width 1440 --height 900 \
   --azimuth 208 --elevation 28 --zoom 1.42 \
   --sun-azimuth 290 --sun-altitude 27 --json
 
-echo "[6/22] Shaded relief render"
+echo "[6/25] Shaded relief render"
 "$BIN" render --in "$WORK/alpine-after.terrane" --out "$OUT/shaded.png" \
   --mode shaded --width 1280 --height 800 \
   --azimuth 225 --elevation 25 --zoom 1.25 \
   --target-x 0.52 --target-z 0.47 --sun-azimuth 300 --sun-altitude 25 --json
 
-echo "[7/22] Flow accumulation map"
+echo "[7/25] Flow accumulation map"
 "$BIN" new --preset island --size 768 --seed 7 --out "$WORK/island768.terrane" --json
 mkdir -p "$WORK/maps"
 "$BIN" maps --in "$WORK/island768.terrane" --out-dir "$WORK/maps" --maps flow --json
 cp "$WORK/maps/flow.png" "$OUT/flow.png"
 
-echo "[8/22] Close-up of eroded ridges"
+echo "[8/25] Close-up of eroded ridges"
 "$BIN" render --in "$WORK/alpine-after.terrane" --out "$OUT/ridges-closeup.png" \
   --mode colour --width 1280 --height 800 \
   --azimuth 232 --elevation 23 --zoom 2.7 \
   --target-x 0.55 --target-z 0.45 --target-height 0.62 \
   --sun-azimuth 298 --sun-altitude 24 --json
 
-echo "[9/22] Large overview, wireframe and masks/splats"
+echo "[9/25] Large overview, wireframe and masks/splats"
 "$BIN" render --in "$WORK/island.terrane" --out "$OUT/overview-large.png" \
   --mode colour --width 1600 --height 900 \
   --azimuth 190 --elevation 33 --zoom 1.24 \
@@ -85,7 +85,7 @@ echo "[9/22] Large overview, wireframe and masks/splats"
   --azimuth 210 --elevation 30 --zoom 1.05 --wire-stride 4 \
   --sun-azimuth 295 --sun-altitude 28 --json
 
-echo "[10/22] Mask previews and splat-weighted terrain data"
+echo "[10/25] Mask previews and splat-weighted terrain data"
 "$BIN" mask generate --in "$WORK/alpine-after.terrane" --name slope --kind slope --min-deg 5 --max-deg 55 --json >/dev/null
 "$BIN" mask generate --in "$WORK/alpine-after.terrane" --name flow --kind flow --json >/dev/null
 "$BIN" mask generate --in "$WORK/alpine-after.terrane" --name wetness --kind wetness --radius 3 --json >/dev/null
@@ -99,7 +99,7 @@ done
 "$BIN" splat export --in "$WORK/alpine-after.terrane" --out-dir "$WORK/splat" --prefix splat --json >/dev/null
 cp "$WORK/splat"/splat-*.png "$OUT/"
 
-echo "[11/22] Import PNG textures, build the albedo stack and bake material channels"
+echo "[11/25] Import PNG textures, build the albedo stack and bake material channels"
 "$BIN" texture import --in "$WORK/alpine-after.terrane" --png "$WORK/splat/splat-preview.png" --name ground --kind albedo --json >/dev/null
 "$BIN" texture import --in "$WORK/alpine-after.terrane" --png "$OUT/mask-slope.png" --name rough --kind roughness --json >/dev/null
 "$BIN" albedo layer --in "$WORK/alpine-after.terrane" --name base --kind colour --color 0.22,0.34,0.18 --opacity 0.9 --json >/dev/null
@@ -113,7 +113,7 @@ echo "[11/22] Import PNG textures, build the albedo stack and bake material chan
 "$BIN" bake --in "$WORK/alpine-after.terrane" --out "$OUT/bake-colour.png" --roughness "$OUT/bake-roughness.png" --json
 "$BIN" info --in "$WORK/alpine-after.terrane" --json | head -c 1200; echo
 
-echo "[12/22] Textured and colour-splatted terrain renders"
+echo "[12/25] Textured and colour-splatted terrain renders"
 "$BIN" render --in "$WORK/alpine-after.terrane" --out "$OUT/textured-terrain.png" \
   --mode colour --width 1440 --height 900 \
   --azimuth 205 --elevation 27 --zoom 1.04 \
@@ -124,7 +124,7 @@ echo "[12/22] Textured and colour-splatted terrain renders"
   --target-x 0.55 --target-z 0.45 --target-height 0.62 \
   --sun-azimuth 298 --sun-altitude 24 --json
 
-echo "[13/22] Editor and node graph snapshots (offscreen llvmpipe)"
+echo "[13/25] Editor and node graph snapshots (offscreen llvmpipe)"
 "$APP_BIN" --snapshot "$OUT/editor.png" \
   --width 1440 --height 900 --select op1 --tool raise --backend vulkan
 "$APP_BIN" --snapshot "$OUT/editor-graph.png" \
@@ -132,15 +132,15 @@ echo "[13/22] Editor and node graph snapshots (offscreen llvmpipe)"
 "$APP_BIN" --snapshot "$OUT/editor-min.png" \
   --width 960 --height 640 --select thm1 --tool smooth --backend vulkan
 
-echo "[14/22] Editor mask view and mask/splat panel"
+echo "[14/25] Editor mask view and mask/splat panel"
 "$APP_BIN" --snapshot "$OUT/editor-mask.png" \
   --width 1440 --height 900 --select msk1 --tool mask --view mask --mask-name highlands --backend vulkan
 
-echo "[15/22] Editor splat view with the mask/splat panel"
+echo "[15/25] Editor splat view with the mask/splat panel"
 "$APP_BIN" --snapshot "$OUT/editor-splat.png" \
   --width 1440 --height 900 --select op1 --tool splat --view splat --material rock --backend vulkan
 
-echo "[16/22] Splat-weighted 3D terrain and texture/colour editor views"
+echo "[16/25] Splat-weighted 3D terrain and texture/colour editor views"
 "$APP_BIN" --snapshot "$OUT/splat-terrain.png" \
   --width 1440 --height 900 --select ero1 --tool splat --view splat --material snow --backend vulkan
 "$APP_BIN" --open "$WORK/alpine-after.terrane" --snapshot "$OUT/editor-texture.png" \
@@ -148,7 +148,7 @@ echo "[16/22] Splat-weighted 3D terrain and texture/colour editor views"
 "$APP_BIN" --open "$WORK/alpine-after.terrane" --snapshot "$OUT/editor-textured.png" \
   --width 1440 --height 900 --view terrain --colour-layer snow --backend vulkan
 
-echo "[17/22] River carving, road over hill and mesh objects"
+echo "[17/25] River carving, road over hill and mesh objects"
 "$BIN" gen --out "$WORK/river.terrane" --generator fbm --frequency 1.7 --octaves 6 \
   --seed 11 --size 1024 --name river-landscape --world-size 4096 --height-scale 170 \
   --sea-level 0 --json >/dev/null
@@ -174,7 +174,7 @@ echo "[17/22] River carving, road over hill and mesh objects"
   --azimuth 235 --elevation 26 --zoom 1.65 \
   --target-x 0.52 --target-z 0.5 --sun-azimuth 300 --sun-altitude 24 --json
 
-echo "[18/22] Terrain with mesh objects (box, cylinder, cone and imported OBJ)"
+echo "[18/25] Terrain with mesh objects (box, cylinder, cone and imported OBJ)"
 "$BIN" gen --out "$WORK/objects.terrane" --generator fbm --frequency 2.2 --octaves 8 \
   --seed 23 --size 1024 --name objects-landscape --world-size 4096 --height-scale 700 \
   --sea-level 0 --json >/dev/null
@@ -216,7 +216,7 @@ OBJ
   --azimuth 205 --elevation 26 --zoom 3.2 \
   --target-x 0.47 --target-z 0.52 --sun-azimuth 295 --sun-altitude 26 --json
 
-echo "[19/22] Editor river, road and objects views (offscreen llvmpipe)"
+echo "[19/25] Editor river, road and objects views (offscreen llvmpipe)"
 "$APP_BIN" --open "$WORK/river.terrane" --snapshot "$OUT/editor-river.png" \
   --width 1440 --height 900 --tool river --view river --backend vulkan
 "$APP_BIN" --open "$WORK/road.terrane" --snapshot "$OUT/editor-road.png" \
@@ -224,7 +224,7 @@ echo "[19/22] Editor river, road and objects views (offscreen llvmpipe)"
 "$APP_BIN" --open "$WORK/objects.terrane" --snapshot "$OUT/editor-objects.png" \
   --width 1440 --height 900 --tool object --view objects --objects-panel --backend vulkan
 
-echo "[20/22] Prompt-built mountain and river, desert dunes and road over the pass"
+echo "[20/25] Prompt-built mountain and river, desert dunes and road over the pass"
 "$BIN" prompt --text "snowy mountain ridge with a river valley" --seed 7 \
   --apply --out "$WORK/prompt-mountain.terrane" --size 1024 --json >/dev/null
 "$BIN" prompt --text "desert dunes" --seed 7 \
@@ -246,12 +246,41 @@ echo "[20/22] Prompt-built mountain and river, desert dunes and road over the pa
   --target-x 0.52 --target-z 0.48 --sun-azimuth 300 --sun-altitude 30 \
   --exaggeration 0.6 --json
 
-echo "[21/22] Editor Prompt panel proposal snapshot (offline, unapplied)"
+echo "[21/25] Editor Prompt panel proposal snapshot (offline, unapplied)"
 "$APP_BIN" --snapshot "$OUT/editor-prompt.png" \
   --width 1440 --height 900 \
   --prompt "snowy mountain ridge with a river valley" --prompt-seed 7 --backend vulkan
 
-echo "[22/22] Prompt-built project info"
+echo "[22/25] Prompt-built project info"
 "$BIN" info --in "$WORK/prompt-mountain.terrane" --json | head -c 700; echo
+
+echo "[23/25] Tiled build of a 2048x2048 world (2x2 tiles of 1024) and combined render"
+"$BIN" tile build --out-dir "$WORK/tiles" --cols 2 --rows 2 --tile-size 1024 \
+  --generator fbm --seed 21 --frequency 3.4 --octaves 8 --lacunarity 2.0 --gain 0.5 \
+  --name "Tiled highlands" --world-size 8192 --height-scale 1500 --sea-level 0 \
+  --ops '[{"op":"blend","layer":{"kind":"generator","generator":{"type":"ridged","seed":44,"frequency":4.2,"octaves":7,"lacunarity":2.1,"gain":0.52,"offset":0.0}},"amount":0.38},{"op":"curve","points":[[0.0,0.0],[0.3,0.22],[0.55,0.55],[0.78,0.84],[1.0,1.0]]}]' \
+  --json > "$WORK/tile-build.json"
+"$BIN" tile combine --in-dir "$WORK/tiles" --out "$WORK/tiled-world.terrane" --json > "$WORK/tile-combine.json"
+"$BIN" render --in "$WORK/tiled-world.terrane" --out "$OUT/tiled-world.png" \
+  --mode colour --width 1440 --height 900 \
+  --azimuth 218 --elevation 33 --zoom 1.06 \
+  --sun-azimuth 296 --sun-altitude 28 --exaggeration 0.8 --json
+
+echo "[24/25] Tile render farm (2x2 tiles, 2 jobs) and stitched mosaic"
+"$BIN" tile render --in-dir "$WORK/tiles" --out-dir "$WORK/tile-renders" \
+  --width 720 --height 450 --mode colour --jobs 2 \
+  --azimuth 218 --elevation 52 --zoom 1.0 \
+  --sun-azimuth 296 --sun-altitude 30 --exaggeration 0.8 \
+  --mosaic "$OUT/tiled-mosaic.png" --json
+
+echo "[25/25] GeoTIFF export and shaded map preview of the tiled world"
+"$BIN" export --in "$WORK/tiled-world.terrane" --out "$WORK/tiled-world-geo.tiff" \
+  --format geotiff32 --map height --origin-x 500000 --origin-y 4200000 --pixel-size 4 --json
+"$BIN" export --in "$WORK/tiled-world.terrane" --out "$WORK/tiled-world-height.exr" \
+  --format exr32 --map height --json
+mkdir -p "$WORK/geo-maps"
+"$BIN" maps --in "$WORK/tiled-world.terrane" --out-dir "$WORK/geo-maps" --maps shaded --json >/dev/null
+cp "$WORK/geo-maps/shaded.png" "$OUT/geotiff-map-preview.png"
+"$BIN" info --in "$WORK/tiled-world.terrane" --json | head -c 700; echo
 
 ls -la "$OUT"

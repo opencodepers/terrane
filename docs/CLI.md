@@ -16,7 +16,7 @@ Commands:
   thermal   Run thermal erosion (talus relaxation)
   info      Print information about a .terrane file
   maps      Write 2D map PNGs for a .terrane file
-  export    Export PNG, RAW, OBJ or STL
+  export    Export PNG, RAW, OBJ, STL, EXR, TIFF or GeoTIFF
   render    Render a .terrane file offscreen with wgpu
   set-meta  Change metadata of a .terrane file
   graph     Validate or run a node graph (validate, run)
@@ -33,11 +33,13 @@ Commands:
   mcp       Run the built-in MCP server over stdio
   presets   List built-in terrain, erosion, prompt, river, road and object presets
   prompt    Turn a text description into a proposed heightmap plan (offline rules or a local model)
+  tile      Build, split, combine and render tiled terrain sets (build, split, combine, render)
 ```
 
-There are 23 top-level commands; `graph`, `mask`, `splat`, `texture`,
-`albedo`, `river`, `road` and `object` have subcommands. Files are written in
-the `.terrane` v5 format; v1 to v4 files still load and rewrite as v5.
+There are 24 top-level commands; `graph`, `mask`, `splat`, `texture`,
+`albedo`, `river`, `road`, `object` and `tile` have subcommands. Files are
+written in the `.terrane` v5 format; v1 to v4 files still load and rewrite as
+v5.
 
 ## Common conventions
 
@@ -347,7 +349,7 @@ with a message saying so.
 
 ## export
 
-Export the heightfield to PNG, RAW, OBJ or STL.
+Export the heightfield to PNG, RAW, OBJ, STL, OpenEXR, TIFF or GeoTIFF.
 
 ```bash
 terrane export --in hills.terrane --out hills.png --format png16 --json
@@ -356,15 +358,23 @@ terrane export --in hills.terrane --out flow.png --format png8 --map flow --json
 terrane export --in hills.terrane --out albedo.png --format png8 --map albedo --json
 terrane export --in hills.terrane --out hills.obj --format obj --max-vertices 512 --json
 terrane export --in hills.terrane --out plain.obj --format obj --no-objects --json
+terrane export --in hills.terrane --out hills.exr --format exr32 --map height --json
+terrane export --in hills.terrane --out hills16.exr --format exr16 --map height --json
+terrane export --in hills.terrane --out hills.tif --format tiff32 --map height --json
+terrane export --in hills.terrane --out hills-geo.tif --format geotiff32 --map height \
+  --origin-x 500000 --origin-y 4200000 --pixel-size 4 --json
 ```
 
 Flags: `--in`, `--out`, `--format` (required; `png16`, `png8`, `raw16`, `raw32`,
-`obj`, `stl`), `--map` (for `png8`: `height`, `shaded`, `colour`, `albedo`,
+`obj`, `stl`, `exr16`, `exr32`, `tiff16`, `tiff32`, `geotiff16`, `geotiff32`),
+`--map` (for `png8` and raster formats: `height`, `shaded`, `colour`, `albedo`,
 `flow`, `erosion`, `deposition`, `wetness`; `albedo` writes the baked colour
-map), `--stride` (mesh vertex stride), `--grey`
-(grayscale for `png8` derivative maps), `--max-vertices` (default 512, chooses
-the stride when `--stride` is absent), `--no-objects` (omit stored mesh objects
-from OBJ/STL), `--json`.
+map; raster formats default to `height`), `--origin-x`, `--origin-y` (GeoTIFF
+top-left tiepoint in metres, default 0), `--pixel-size` (GeoTIFF pixel size in
+metres, default `world_size_m / width`), `--stride` (mesh vertex stride),
+`--grey` (grayscale for `png8` derivative maps), `--max-vertices` (default 512,
+chooses the stride when `--stride` is absent), `--no-objects` (omit stored mesh
+objects from OBJ/STL), `--json`.
 
 Formats: `png16` writes a 16-bit grayscale PNG; `raw16` writes little-endian
 `u16` samples; `raw32` writes little-endian `f32`; `obj` writes a text mesh;
@@ -373,6 +383,15 @@ Formats: `png16` writes a 16-bit grayscale PNG; `raw16` writes little-endian
 world coordinates: OBJ adds one `o <name>` group per object with face normals,
 STL appends its triangles. The JSON result reports the number of included
 objects in `objects`.
+
+Raster formats write uncompressed scanline OpenEXR (`exr16` half float,
+`exr32` float) or uncompressed classic TIFF (`tiff16` unsigned 16-bit,
+`tiff32` float), with optional GeoTIFF tags (`geotiff16`, `geotiff32`). Height
+is normalized `0..1`; derivative maps are raw stored floats and need erosion
+maps; shaded and colour are 8-bit values scaled to `0..1` in RGB. `tiff16` and
+`geotiff16` support height, shaded and colour only. The JSON result adds
+`channels`, `sample`, `georeferenced`, `origin_x`, `origin_y` and `pixel_size`
+for raster formats. See [INTERCHANGE.md](INTERCHANGE.md) for headers and limits.
 
 ## render
 
@@ -558,6 +577,64 @@ running, returns an HTTP error or returns invalid JSON, the command exits 1
 with a clear message; use `--offline` to build a plan without a model. The
 model path was tested against a local mock OpenAI server, not against real
 model weights in the release VM.
+
+## tile
+
+Build, split, combine and render tiled terrain sets. A tile set is a folder with
+`tiles.json` (`format: "terrane-tiles"`, `version: 1`) and tile `.terrane` v5
+files. See [INTERCHANGE.md](INTERCHANGE.md) for the manifest and limits.
+
+```bash
+terrane tile build --out-dir tiles --cols 2 --rows 2 --tile-size 1024 \
+  --generator fbm --seed 21 --frequency 3.4 --octaves 8 \
+  --name "Tiled world" --world-size 8192 --height-scale 1500 \
+  --ops '[{"op":"curve","points":[[0,0],[0.5,0.6],[1,1]]}]' --json
+terrane tile combine --in-dir tiles --out world.terrane --json
+terrane tile split --in world.terrane --out-dir parts --cols 4 --rows 4 --json
+terrane tile render --in-dir tiles --out-dir renders --width 720 --height 450 \
+  --mode colour --jobs 2 --mosaic mosaic.png --json
+```
+
+### tile build
+
+Flags: `--out-dir` (required), `--cols` (default 2), `--rows` (default 2),
+`--tile-size` (default 512), `--tile-width`, `--tile-height`, `--prefix`
+(default `tile`), `--generator` (default `fbm`), `--seed`, `--name`,
+`--world-size`, `--height-scale`, `--sea-level`, `--frequency`, `--octaves`,
+`--lacunarity`, `--gain`, `--offset`, `--warp-strength`, `--warp-frequency`,
+`--ops`, `--ops-file`, `--json`. Tiles are evaluated at global world
+coordinates, so borders are seamless; without `AutoLevel` the combined tiles
+are bit-identical to a full-world `gen`. Total world is capped at 8192x8192 and
+peak memory is one tile. Tiled builds do not run erosion. The JSON result has
+`out_dir`, `manifest`, `format`, `version`, `cols`, `rows`, `tile_width`,
+`tile_height`, `world_width`, `world_height`, `tile_count`, `tiles`, `meta`,
+`peak_tile_bytes`, `generator` and `elapsed_ms`.
+
+### tile split
+
+Flags: `--in` (required), `--out-dir` (required), `--cols` (default 2),
+`--rows` (default 2), `--prefix` (default `tile`), `--json`. Width and height
+must divide evenly; each tile must be at least 16x16. Heights and erosion maps
+are copied exactly; graph, masks, splat, textures, albedo, rivers, roads and
+objects are not split.
+
+### tile combine
+
+Flags: `--in-dir` (required), `--out` (required), `--json`. Validates the
+manifest, tile sizes and map presence, stitches row-major and saves a
+`.terrane` v5 project.
+
+### tile render
+
+Flags: `--in-dir`, `--out-dir` (required), `--width` (default 1280), `--height`
+(default 800), `--mode`, `--azimuth`, `--elevation`, `--zoom`, `--target-x`,
+`--target-z`, `--sun-azimuth`, `--sun-altitude`, `--exaggeration`, `--no-water`,
+`--exposure`, `--haze`, `--backend`, `--jobs` (default 1, 1 to 64 OS threads),
+`--force` (re-render existing PNGs), `--mosaic PATH` (stitched PNG), `--json`.
+Existing PNGs are skipped unless `--force` is given; `render-manifest.json` is
+updated after each tile. The JSON result has `format`, `version`, `width`,
+`height`, `jobs`, `adapter`, `backend`, `rendered`, `skipped`, `failed`,
+`tiles`, `mosaic`, `elapsed_ms` and `errors`.
 
 ## batch
 

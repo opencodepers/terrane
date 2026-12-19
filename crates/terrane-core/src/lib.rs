@@ -13,6 +13,7 @@ pub mod format;
 pub mod generator;
 pub mod graph;
 pub mod heightfield;
+pub mod interchange;
 pub mod maps;
 pub mod mask;
 pub mod mesh;
@@ -21,6 +22,7 @@ pub mod objects;
 pub mod palette;
 pub mod presets;
 pub mod prompt;
+pub mod tile;
 
 pub use brush::{apply_brush, BrushReport, BrushStroke, BrushTool};
 pub use carve::{
@@ -39,6 +41,7 @@ pub use format::{load, load_project, save, save_project, Project};
 pub use generator::{apply_op, apply_ops, generate, Generator, Op, OpInputs, Operand, Pipeline};
 pub use graph::{Connection, Endpoint, GraphOutput, Node, NodeGraph, NodeKind, Port, PortType};
 pub use heightfield::{Heightfield, Maps, Meta, Stats};
+pub use interchange::{map_planes, write_raster, GeoRef, RasterFormat, RasterInfo};
 pub use mask::{
     apply_mask_op, apply_mask_op_sized, blend_generated_with_mask, load_mask_png, paint_mask,
     MaskCombine, MaskGenerator, MaskLayer, MaskOp, MaskPaintReport, SplatMap,

@@ -386,12 +386,66 @@ plan. Most apply time is hydraulic erosion and the thermal pass in the graph,
 as in the other tables on this VM. The model path was not run against a real
 llama.cpp or Ollama server, so no real-model latency is reported.
 
+## Interchange and tiles (v0.7.0)
+
+VM: **Freebuff cloud VM `tl9amwnysw` - 2 vCPU AMD Ryzen 7 3800X, 3.8 GiB RAM,
+Linux x86_64, no hardware GPU**. Command: `scripts/bench-interchange.sh`,
+release build of `terrane 0.7.0`, single runs on 2026-12-19. Raster exports
+ran without a GPU. The render farm ran on Mesa lavapipe (`llvmpipe (LLVM
+20.1.2, 256 bits)`, Vulkan). Wall time is from the shell and includes process
+start-up; JSON time is the binary's own `elapsed_ms`. Peak memory is the
+process `VmHWM` sampled from `/proc/<pid>/status` every 20 ms.
+
+Base project for raster exports: 1024x1024 fBm with alpine hydraulic erosion
+(20,971,747 B project with erosion, deposition, flow and wetness maps).
+
+| Raster export, 1024x1024 | Wall time | JSON `elapsed_ms` | File size |
+| --- | --- | --- | --- |
+| `exr16` height (half float) | 61 ms | 18.15 | 2,113,944 B |
+| `exr32` height (float) | 89 ms | 23.19 | 4,211,092 B |
+| `tiff16` height (unsigned 16-bit) | 112 ms | 17.08 | 2,097,466 B |
+| `tiff32` height (float) | 60 ms | 15.90 | 4,194,620 B |
+| `geotiff32` height (float, geo tags) | 61 ms | 15.37 | 4,194,909 B |
+| `exr32` flow (raw derivative float) | 54 ms | 10.65 | 4,211,088 B |
+| `tiff32` flow (raw derivative float) | 58 ms | 14.50 | 4,194,618 B |
+
+Tiled build, split and combine (4096x4096 world as 4x4 tiles of 1024, fBm +
+ridged blend + curve):
+
+| Task | Wall time | JSON `elapsed_ms` | Details |
+| --- | --- | --- | --- |
+| `tile build` 4096x4096, 16 tiles of 1024 | 6,948 ms | 6,943.60 | 16 tile files, 65 MiB folder, 4,194,496 B per tile, `tiles.json` 2,690 B; peak RSS 31,748 KiB |
+| `tile combine` 16 tiles into one project | 287 ms | 272.99 | 67,109,056 B project; peak RSS 207,748 KiB |
+| `tile split` 4096x4096 into 4x4 tiles | 590 ms | 579.50 | 16 tiles, 65 MiB folder; peak RSS 146,100 KiB |
+
+The tile build peak RSS (about 31 MiB) is close to the process baseline plus
+one 4 MiB tile and file buffers; the whole 4096x4096 world (64 MiB of float32
+heights) is never held in memory. Combine and split do hold the whole world
+plus tiles, so their peak RSS is about 203 MiB and 143 MiB.
+
+Render farm, 2x2 tiles of 512, 720x450 colour render per tile, llvmpipe:
+
+| Task | Wall time | JSON `elapsed_ms` | Details |
+| --- | --- | --- | --- |
+| `tile render --jobs 1` | 1,651 ms | 1,642.55 | 4 rendered, 0 skipped, 0 failed; mosaic 1,380,466 B |
+| `tile render --jobs 2` | 1,482 ms | 1,476.51 | 4 rendered, 0 skipped, 0 failed; mosaic 1,380,466 B |
+
+Two jobs on llvmpipe gave only a small gain (about 10 percent) for four small
+tiles because each worker creates its own wgpu instance and llvmpipe already
+uses the available CPU threads inside one render. The gain depends on tile
+count, tile size and driver; no speedup is claimed for hardware GPUs.
+
 ## What is not measured
 
-- Any hardware GPU (NVIDIA, AMD, Intel, Apple) render or editor time.
+- Any hardware GPU (NVIDIA, AMD, Intel, Apple) render, editor or tile render
+  farm time.
 - macOS arm64 and Windows x86_64 run time; those binaries were built in CI but
   not executed on this VM.
-- 8192x8192 grids (accepted by format and code, not benchmarked).
+- 8192x8192 grids (accepted by format and code, not benchmarked). Tiled builds
+  were measured at 4096x4096; an 8192x8192 tiled build was not timed.
+- Opening EXR, TIFF or GeoTIFF files in third-party viewers or GIS tools; no
+  such tool was installed in the VM, so only the independent parser tests
+  verify the files.
 - Erosion on 4096x4096 (generation and memory were measured at 4096, erosion
   was measured at 1024 and 2048 only).
 - Mask generators, mask ops, masked erosion and splat export at 2048x2048 or

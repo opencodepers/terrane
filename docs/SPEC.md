@@ -1,6 +1,6 @@
-# Terrane specification (v0.6.0)
+# Terrane specification (v0.7.0)
 
-This document describes what Terrane 0.6.0 stores, computes and guarantees. It
+This document describes what Terrane 0.7.0 stores, computes and guarantees. It
 matches the code in `crates/terrane-core`, `crates/terrane-render`,
 `crates/terrane-cli`, `crates/terrane-mcp` and `crates/terrane-app`.
 
@@ -475,6 +475,59 @@ the objects. Applying the same plan at the same size is bit-identical. Nothing
 is written until the CLI `--apply`, MCP `terrane_prompt_apply`, batch apply or
 editor Accept path is used.
 
+## 2.8 Interchange rasters and tile sets (`terrane-core::interchange`, `terrane-core::tile`)
+
+Raster exports are written directly as bytes with no GPU and no external
+library. Formats:
+
+| Format | Container | Samples | Notes |
+| --- | --- | --- | --- |
+| `exr16` | OpenEXR 2.0, scanline, NO_COMPRESSION | IEEE binary16 half float | 1 channel `Y` or 3 channels `B`,`G`,`R` sorted alphabetically |
+| `exr32` | OpenEXR 2.0, scanline, NO_COMPRESSION | IEEE binary32 float | Same channel layout |
+| `tiff16` | Classic little-endian TIFF, one strip per row | 16-bit unsigned integer | Height, shaded and colour maps only |
+| `tiff32` | Classic little-endian TIFF, one strip per row | IEEE binary32 float | Height, shaded, colour and derivative maps |
+| `geotiff16` | `tiff16` plus GeoTIFF tags | 16-bit unsigned integer | Height, shaded and colour maps |
+| `geotiff32` | `tiff32` plus GeoTIFF tags | IEEE binary32 float | Height, shaded, colour and derivative maps |
+
+Map channels: `height` is the normalized grid value (`0..1`, multiply by
+`height_scale_m` for metres); `flow`, `erosion`, `deposition` and `wetness`
+are the raw stored float values and require erosion maps; `shaded` and
+`colour` are the 8-bit map values scaled to `0..1` in three channels. EXR
+headers include `channels`, `compression` (0), `dataWindow`, `displayWindow`,
+`lineOrder` (0), `pixelAspectRatio`, `screenWindowCenter`, `screenWindowWidth`
+and a `comments` string. Scanline chunks are 4-byte aligned and the offset
+table is absolute. TIFF tags: 256, 257, 258, 259 (1), 262, 270, 273, 277, 278
+(one row per strip), 279, 284 (1) and 339 (1 unsigned or 3 float). GeoTIFF
+adds 33550 ModelPixelScaleTag (`pixel_size_x`, `pixel_size_y`, 0), 33922
+ModelTiepointTag (`0,0,0, origin_x, origin_y, 0`), 34735 GeoKeyDirectoryTag
+(version 1.1.0, keys 1024=1 projected, 1025=1 PixelIsArea, 3072=32767
+user-defined, 3076=9001 metres, 1026 citation) and 34737 GeoAsciiParamsTag.
+Default pixel size is `world_size_m / width` (X) and `world_size_m / height`
+(Y). Only uncompressed scanline EXR and uncompressed classic TIFF are written;
+BigTIFF, tiled EXR, compression and arbitrary EPSG codes are not.
+
+A tile set is a folder with `tiles.json` (`format: "terrane-tiles"`,
+`version: 1`) and tile `.terrane` v5 files named `<prefix>_r<row>_c<col>.terrane`.
+The manifest stores `cols`, `rows`, `tile_width`, `tile_height`, `world_width`,
+`world_height`, `meta` and a row-major `tiles` list with `row`, `col`, `file`,
+`width`, `height` and `has_maps`. Total world width and height are capped at
+8192 samples so a set can always be combined into one v5 project; each tile is
+at least 16x16. `Pipeline::tiled_heightfield` evaluates the generator and
+operations at global world coordinates. Without `AutoLevel` the combined tiles
+are bit-identical to `Pipeline::run` on the full world. `AutoLevel` computes
+its percentiles from a deterministic global sample of at most 128x128 points
+shared by every tile, so tiles match each other at borders but a single
+full-world run may stretch slightly differently. Tiled builds write one tile at
+a time (peak memory one tile) and do not run erosion. `tile split` requires
+width and height to divide evenly and copies heights and erosion maps exactly;
+`tile combine` stitches row-major and rejects mismatched sizes or mixed map
+presence. Graph, masks, splat, textures, albedo, rivers, roads and objects are
+not split. `tile render` writes `render-manifest.json` (`format:
+"terrane-tile-renders"`, `version: 1`), skips existing PNGs unless `force` is
+set, uses `jobs` OS threads (1..=64) each with its own wgpu instance, scales
+each tile's `world_size_m` by `tile_width / world_width` for rendering, and can
+stitch a mosaic PNG. Format stays v5.
+
 ## 3. Generators
 
 All generators take the grid dimensions, the seed and parameters; output is
@@ -708,15 +761,16 @@ lavapipe (`llvmpipe (LLVM 20.1.2, 256 bits)`, Vulkan) with no display.
 
 ## 8. CLI, MCP and batches
 
-The CLI (`terrane`) has 23 top-level commands: `new`, `gen`, `erode`, `thermal`,
+The CLI (`terrane`) has 24 top-level commands: `new`, `gen`, `erode`, `thermal`,
 `info`, `maps`, `export`, `render`, `set-meta`, `graph` (with subcommands
 `validate` and `run`), `brush`, `mask` (with `generate`, `op`, `paint`,
 `export`, `list`), `splat` (with `assign`, `paint`, `export`, `list`),
 `texture` (with `import`, `list`), `albedo` (with `layer`, `list`, `roughness`,
 `normal`, `clear`), `river` (with `carve`, `list`, `remove`), `road` (with
 `carve`, `list`, `remove`), `object` (with `add`, `list`, `move`, `remove`),
-`bake`, `batch`, `mcp`, `prompt` and `presets`. See [CLI.md](CLI.md) and
-[PROMPT.md](PROMPT.md).
+`bake`, `batch`, `mcp`, `prompt`, `tile` (with `build`, `split`, `combine`,
+`render`) and `presets`. See [CLI.md](CLI.md), [PROMPT.md](PROMPT.md) and
+[INTERCHANGE.md](INTERCHANGE.md).
 
 `terrane graph validate (--file graph.json | --in project.terrane)` prints a
 validation report; it exits 1 and lists every error when the graph is invalid.
@@ -733,6 +787,10 @@ writes the colour map and optional roughness/normal PNGs; `terrane prompt`
 previews or applies a prompt plan (`--text`, `--seed`, `--offline`,
 `--model-endpoint`, `--model`, `--apply`, `--out`, `--size`/`--width`/`--height`,
 `--json`), previewing and writing nothing unless `--apply --out` is given.
+`terrane export --format exr16|exr32|tiff16|tiff32|geotiff16|geotiff32` writes
+interchange rasters (`--map`, and `--origin-x`, `--origin-y`, `--pixel-size`
+for GeoTIFF); `terrane tile build|split|combine|render` builds, splits, combines
+and renders tile sets.
 `gen --mask-png PATH`, `erode --mask NAME_OR_PNG` and
 `thermal --mask NAME_OR_PNG` apply mask inputs. `info --json` reports
 `format_version` (5), `masks`, `splat`, `textures`, `albedo` (`layers`,
@@ -746,7 +804,7 @@ underscores (`--max-vertices` becomes `max_vertices`, `--out-dir` becomes
 `out_dir`). `batch` and `mcp` cannot be nested.
 
 The MCP server (`terrane mcp` or `terrane-mcp`) speaks newline-delimited
-JSON-RPC 2.0 over stdio with protocol version `2024-11-05`. It has 38 tools:
+JSON-RPC 2.0 over stdio with protocol version `2024-11-05`. It has 42 tools:
 `terrane_list_presets`, `terrane_generate`, `terrane_erode`, `terrane_thermal`,
 `terrane_info`, `terrane_set_meta`, `terrane_maps`, `terrane_export`,
 `terrane_render`, `terrane_graph_validate`, `terrane_graph_run`, `terrane_brush`,
@@ -758,8 +816,9 @@ JSON-RPC 2.0 over stdio with protocol version `2024-11-05`. It has 38 tools:
 `terrane_river_remove`, `terrane_road_carve`, `terrane_road_list`,
 `terrane_road_remove`, `terrane_object_add`, `terrane_object_list`,
 `terrane_object_move`, `terrane_object_remove`, `terrane_bake`,
-`terrane_prompt_propose` (preview only, no writes) and `terrane_prompt_apply`.
-See [MCP.md](MCP.md).
+`terrane_prompt_propose` (preview only, no writes), `terrane_prompt_apply`,
+`terrane_tile_build`, `terrane_tile_split`, `terrane_tile_combine` and
+`terrane_tile_render`. See [MCP.md](MCP.md).
 
 ## 8.1 Editor application (`terrane-app`)
 
@@ -832,7 +891,7 @@ the workspace only; it adds no UI logic to the other crates.
   the Prompt panel; `--prompt TEXT` also proposes a plan (offline by default),
   with `--prompt-seed N` and optional explicit loopback
   `--prompt-model-endpoint URL` / `--prompt-model NAME`. `--version` prints
-  `terrane-app 0.6.0`.
+  `terrane-app 0.7.0`.
 - **Prompt panel**: the top-bar `Prompt` button opens a panel in the left
   area. Type a description, use seed `-`/`+` or Enter/Propose to build a
   proposal without changing the document. The panel shows source, disclosure,

@@ -16,15 +16,17 @@ use terrane_core::generator::{
     BillowParams, DomainWarpParams, FbmParams, Generator, GradientParams, IslandMask, IslandParams,
     Op, RidgedParams, TerracesParams,
 };
+use terrane_core::interchange::{self, GeoRef, RasterFormat};
 use terrane_core::maps::{self, MapKind};
 use terrane_core::mask::{
     apply_mask_op_sized, paint_mask, MaskCombine, MaskGenerator, MaskLayer, MaskOp, SplatMap,
 };
+use terrane_core::tile;
 use terrane_core::{
     apply_brush, carve_rivers, carve_roads, erode_hydraulic, erode_thermal, format, generate,
     load_obj_file, mesh, presets, strata_hardness, validate_objects, validate_rivers,
     validate_roads, BrushStroke, BrushTool, CutFillMode, ErosionParams, Heightfield, MeshObject,
-    MeshObjectKind, Meta, NodeGraph, RiverSpec, RoadSpec, ThermalParams, VERSION,
+    MeshObjectKind, Meta, NodeGraph, Pipeline, RiverSpec, RoadSpec, ThermalParams, VERSION,
 };
 
 /// MCP protocol version implemented by this server.
@@ -97,6 +99,17 @@ fn opt_u64(args: &Value, key: &str) -> Result<Option<u64>, String> {
 
 fn opt_usize(args: &Value, key: &str) -> Result<Option<usize>, String> {
     opt_u64(args, key).map(|v| v.map(|x| x as usize))
+}
+
+fn opt_f64(args: &Value, key: &str) -> Result<Option<f64>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_f64()
+            .filter(|f| f.is_finite())
+            .map(Some)
+            .ok_or_else(|| format!("'{key}' must be a finite number")),
+    }
 }
 
 fn opt_u32(args: &Value, key: &str) -> Result<Option<u32>, String> {
@@ -616,6 +629,48 @@ fn tool_export(args: &Value) -> Result<ToolOutput, String> {
         }
         "raw16" => maps::save_raw16(out_path, hf).map_err(|e| e.to_string())?,
         "raw32" => maps::save_raw32(out_path, hf).map_err(|e| e.to_string())?,
+        "exr16" | "exr32" | "tiff16" | "tiff32" | "geotiff16" | "geotiff32" => {
+            let rf = RasterFormat::parse(&fmt).map_err(|e| e.to_string())?;
+            let kind = MapKind::parse(&opt_str(args, "map")?.unwrap_or_else(|| "height".into()))
+                .map_err(|e| e.to_string())?;
+            let georef = if rf.is_georeferenced() {
+                Some(
+                    GeoRef::from_heightfield(
+                        hf,
+                        opt_f64(args, "origin_x")?.unwrap_or(0.0),
+                        opt_f64(args, "origin_y")?.unwrap_or(0.0),
+                        opt_f64(args, "pixel_size")?,
+                    )
+                    .map_err(|e| e.to_string())?,
+                )
+            } else {
+                None
+            };
+            let info = interchange::write_raster(out_path, hf, rf, kind, georef.clone())
+                .map_err(|e| e.to_string())?;
+            let bytes = std::fs::metadata(out_path)
+                .map(|m| m.len())
+                .map_err(|e| e.to_string())?;
+            return Ok(ToolOutput {
+                value: json!({
+                    "output": output,
+                    "format": fmt,
+                    "map": info.map,
+                    "width": info.width,
+                    "height": info.height,
+                    "channels": info.channels,
+                    "sample": info.sample,
+                    "georeferenced": info.georeferenced,
+                    "origin_x": georef.as_ref().map(|g| g.origin_x),
+                    "origin_y": georef.as_ref().map(|g| g.origin_y),
+                    "pixel_size_x": georef.as_ref().map(|g| g.pixel_size_x),
+                    "pixel_size_y": georef.as_ref().map(|g| g.pixel_size_y),
+                    "bytes": bytes,
+                    "objects": 0,
+                }),
+                image: None,
+            });
+        }
         "obj" | "stl" => {
             let max_vertices = opt_usize(args, "max_vertices")?.unwrap_or(512);
             let stride = opt_usize(args, "stride")?
@@ -631,7 +686,7 @@ fn tool_export(args: &Value) -> Result<ToolOutput, String> {
         }
         other => {
             return Err(format!(
-                "unknown export format '{other}' (choose png16, png8, raw16, raw32, obj, stl)"
+                "unknown export format '{other}' (choose png16, png8, raw16, raw32, obj, stl, exr16, exr32, tiff16, tiff32, geotiff16, geotiff32)"
             ))
         }
     }
@@ -710,6 +765,194 @@ fn tool_render(args: &Value) -> Result<ToolOutput, String> {
     Ok(ToolOutput {
         value,
         image: Some(png_bytes),
+    })
+}
+
+fn tool_tile_build(args: &Value) -> Result<ToolOutput, String> {
+    let out_dir = req_str(args, "out_dir")?;
+    let cols = opt_usize(args, "cols")?.unwrap_or(2);
+    let rows = opt_usize(args, "rows")?.unwrap_or(2);
+    let size = opt_usize(args, "tile_size")?.unwrap_or(512);
+    let tw = opt_usize(args, "tile_width")?.unwrap_or(size);
+    let th = opt_usize(args, "tile_height")?.unwrap_or(size);
+    let prefix = opt_str(args, "prefix")?.unwrap_or_else(|| "tile".to_string());
+    let generator = generator_from_args(args)?;
+    let operations = ops_from_args(args)?;
+    let meta = meta_from_args(args, "tiled-world", opt_u64(args, "seed")?.unwrap_or(1))?;
+    let pipeline = Pipeline {
+        generator,
+        operations,
+    };
+    let manifest = tile::build_tile_set(
+        &pipeline,
+        cols,
+        rows,
+        tw,
+        th,
+        meta,
+        Path::new(&out_dir),
+        &prefix,
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(ToolOutput {
+        value: json!({
+            "out_dir": out_dir,
+            "manifest": Path::new(&out_dir).join(tile::TILE_MANIFEST_FILE).display().to_string(),
+            "format": manifest.format,
+            "version": manifest.version,
+            "cols": manifest.cols,
+            "rows": manifest.rows,
+            "tile_width": manifest.tile_width,
+            "tile_height": manifest.tile_height,
+            "world_width": manifest.world_width,
+            "world_height": manifest.world_height,
+            "tile_count": manifest.tiles.len(),
+            "tiles": manifest.tiles,
+            "meta": manifest.meta,
+            "peak_tile_bytes": tw * th * 4,
+        }),
+        image: None,
+    })
+}
+
+fn tool_tile_split(args: &Value) -> Result<ToolOutput, String> {
+    let input = req_str(args, "input")?;
+    let out_dir = req_str(args, "out_dir")?;
+    let cols = opt_usize(args, "cols")?.unwrap_or(2);
+    let rows = opt_usize(args, "rows")?.unwrap_or(2);
+    let prefix = opt_str(args, "prefix")?.unwrap_or_else(|| "tile".to_string());
+    let project = format::load_project(Path::new(&input)).map_err(|e| e.to_string())?;
+    let hf = &project.heightfield;
+    let (tw, th, tiles) =
+        tile::split_heightfield_tiles(hf, cols, rows).map_err(|e| e.to_string())?;
+    let manifest = tile::write_tile_set(
+        Path::new(&out_dir),
+        &prefix,
+        cols,
+        rows,
+        tw,
+        th,
+        hf.meta.clone(),
+        &tiles,
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(ToolOutput {
+        value: json!({
+            "input": input,
+            "out_dir": out_dir,
+            "manifest": Path::new(&out_dir).join(tile::TILE_MANIFEST_FILE).display().to_string(),
+            "format": manifest.format,
+            "version": manifest.version,
+            "cols": manifest.cols,
+            "rows": manifest.rows,
+            "tile_width": manifest.tile_width,
+            "tile_height": manifest.tile_height,
+            "world_width": manifest.world_width,
+            "world_height": manifest.world_height,
+            "tile_count": manifest.tiles.len(),
+            "has_maps": !hf.maps.is_empty(),
+            "tiles": manifest.tiles,
+            "meta": manifest.meta,
+        }),
+        image: None,
+    })
+}
+
+fn tool_tile_combine(args: &Value) -> Result<ToolOutput, String> {
+    let input_dir = req_str(args, "input_dir")?;
+    let output = req_str(args, "output")?;
+    let (manifest, tiles) =
+        tile::load_tiles_from_dir(Path::new(&input_dir)).map_err(|e| e.to_string())?;
+    let combined = tile::combine_heightfield_tiles(&tiles, manifest.cols, manifest.rows)
+        .map_err(|e| e.to_string())?;
+    let width = combined.width;
+    let height = combined.height;
+    let has_maps = !combined.maps.is_empty();
+    let mut project = format::Project::new(combined);
+    project.heightfield.meta = manifest.meta.clone();
+    let value = save_full_project_report(
+        &project,
+        &output,
+        json!({
+            "input_dir": input_dir,
+            "format": manifest.format,
+            "version": manifest.version,
+            "cols": manifest.cols,
+            "rows": manifest.rows,
+            "tile_count": tiles.len(),
+            "world_width": width,
+            "world_height": height,
+            "has_maps": has_maps,
+        }),
+    )?;
+    Ok(ToolOutput { value, image: None })
+}
+
+fn render_options_from_args(args: &Value) -> Result<terrane_render::RenderOptions, String> {
+    let mut opts = terrane_render::RenderOptions::default();
+    opts.width = opt_u32(args, "width")?.unwrap_or(opts.width);
+    opts.height = opt_u32(args, "height")?.unwrap_or(opts.height);
+    if let Some(m) = opt_str(args, "mode")? {
+        opts.mode = match m.to_ascii_lowercase().as_str() {
+            "colour" | "color" => terrane_render::RenderMode::Colour,
+            "shaded" | "shade" | "clay" => terrane_render::RenderMode::Shaded,
+            "wireframe" | "wire" => terrane_render::RenderMode::Wireframe,
+            other => {
+                return Err(format!(
+                    "unknown render mode '{other}' (choose colour, shaded, wireframe)"
+                ))
+            }
+        };
+    }
+    opts.azimuth = opt_f32(args, "azimuth")?.unwrap_or(opts.azimuth);
+    opts.elevation = opt_f32(args, "elevation")?.unwrap_or(opts.elevation);
+    opts.zoom = opt_f32(args, "zoom")?.unwrap_or(opts.zoom);
+    opts.target_x = opt_f32(args, "target_x")?.unwrap_or(opts.target_x);
+    opts.target_z = opt_f32(args, "target_z")?.unwrap_or(opts.target_z);
+    opts.target_height = opt_f32(args, "target_height")?;
+    opts.fov_deg = opt_f32(args, "fov")?.unwrap_or(opts.fov_deg);
+    opts.sun_azimuth = opt_f32(args, "sun_azimuth")?.unwrap_or(opts.sun_azimuth);
+    opts.sun_altitude = opt_f32(args, "sun_altitude")?.unwrap_or(opts.sun_altitude);
+    opts.exaggeration = opt_f32(args, "exaggeration")?.unwrap_or(opts.exaggeration);
+    opts.show_water = !opt_bool(args, "no_water")?.unwrap_or(false);
+    opts.wire_stride = opt_usize(args, "wire_stride")?;
+    opts.exposure = opt_f32(args, "exposure")?.unwrap_or(opts.exposure);
+    opts.haze = opt_f32(args, "haze")?.unwrap_or(opts.haze);
+    if let Some(b) = opt_str(args, "backend")? {
+        opts.backend = match b.to_ascii_lowercase().as_str() {
+            "auto" => terrane_render::RenderBackend::Auto,
+            "vulkan" | "vk" => terrane_render::RenderBackend::Vulkan,
+            "gl" | "opengl" => terrane_render::RenderBackend::Gl,
+            other => {
+                return Err(format!(
+                    "unknown render backend '{other}' (choose auto, vulkan, gl)"
+                ))
+            }
+        };
+    }
+    opts.validate().map_err(|e| e.to_string())?;
+    Ok(opts)
+}
+
+fn tool_tile_render(args: &Value) -> Result<ToolOutput, String> {
+    let input_dir = req_str(args, "input_dir")?;
+    let out_dir = req_str(args, "out_dir")?;
+    let opts = terrane_render::TileFarmOptions {
+        render: render_options_from_args(args)?,
+        jobs: opt_usize(args, "jobs")?.unwrap_or(1),
+        force: opt_bool(args, "force")?.unwrap_or(false),
+        mosaic: opt_str(args, "mosaic")?.map(PathBuf::from),
+    };
+    let report =
+        terrane_render::render_tile_farm(Path::new(&input_dir), Path::new(&out_dir), &opts)
+            .map_err(|e| e.to_string())?;
+    let image = match &report.mosaic {
+        Some(path) => std::fs::read(path).ok(),
+        None => None,
+    };
+    Ok(ToolOutput {
+        value: serde_json::to_value(&report).map_err(|e| e.to_string())?,
+        image,
     })
 }
 
@@ -2301,11 +2544,12 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "terrane_export",
-            "description": "Export a .terrane file as png16 heightmap, png8 map, raw16, raw32, OBJ or binary STL mesh. OBJ and STL include stored mesh objects as one scene.",
+            "description": "Export a .terrane file as png16 heightmap, png8 map, raw16, raw32, OBJ or binary STL mesh, or as uncompressed 16-bit half float / 32-bit float OpenEXR, 16-bit unsigned / 32-bit float TIFF, or GeoTIFF-style georeferenced TIFF. Raster formats support the height map and the maps that make sense (shaded, colour, flow, erosion, deposition, wetness); tiff16/geotiff16 are unsigned 16-bit and support height, shaded and colour. GeoTIFF writes ModelPixelScaleTag, ModelTiepointTag and a GeoKeyDirectory with a user-defined projected CRS in metres. OBJ and STL include stored mesh objects as one scene.",
             "inputSchema": obj_schema(json!({
                 "input": string, "output": string,
-                "format": {"type": "string", "enum": ["png16", "png8", "raw16", "raw32", "obj", "stl"]},
+                "format": {"type": "string", "enum": ["png16", "png8", "raw16", "raw32", "obj", "stl", "exr16", "exr32", "tiff16", "tiff32", "geotiff16", "geotiff32"]},
                 "map": {"type": "string", "enum": ["height", "shaded", "colour", "flow", "erosion", "deposition", "wetness"]},
+                "origin_x": num, "origin_y": num, "pixel_size": num,
                 "stride": int, "max_vertices": int, "grey": boolean,
             }), &["input", "output", "format"]),
         }),
@@ -2323,6 +2567,58 @@ pub fn tool_definitions() -> Vec<Value> {
                 "exposure": num, "haze": num,
                 "backend": {"type": "string", "enum": ["auto", "vulkan", "gl"]},
             }), &["input", "output"]),
+        }),
+        json!({
+            "name": "terrane_tile_build",
+            "description": "Build a seamless tile set from a generator pipeline: writes tile .terrane v5 files (heightfield only, no erosion) and tiles.json. Tiles are evaluated at global world coordinates so borders have no cracks; total world size is capped at 8192x8192 and peak memory is one tile.",
+            "inputSchema": obj_schema(json!({
+                "out_dir": {"type": "string", "description": "Output folder for tiles and tiles.json"},
+                "cols": int, "rows": int,
+                "tile_size": int, "tile_width": int, "tile_height": int,
+                "prefix": string,
+                "generator": {"type": "string", "enum": ["fbm", "ridged", "billow", "domain_warp", "island", "terraces", "gradient"]},
+                "seed": int, "name": string,
+                "world_size_m": num, "height_scale_m": num, "sea_level_m": num,
+                "frequency": num, "octaves": int, "lacunarity": num, "gain": num, "offset": num,
+                "warp_strength": num, "warp_frequency": num,
+                "mask": {"type": "string", "enum": ["radial", "noise"]},
+                "edge": num, "falloff": num, "threshold": num, "softness": num, "warp": num,
+                "steps": int, "sharpness": num, "wobble": num,
+                "angle_deg": num, "start": num, "end": num, "curve": num,
+                "operations": {"type": "array", "items": {"type": "object"}, "description": "Heightfield operations: add, multiply, blend, min, max, clamp, curve, levels, invert, autolevel"},
+            }), &["out_dir"]),
+        }),
+        json!({
+            "name": "terrane_tile_split",
+            "description": "Split a .terrane v5 project into a tile set folder with tiles.json. Width and height must divide evenly by cols and rows; each tile must be at least 16x16 samples. Tile values and erosion maps are copied exactly; graph, masks, splat, textures, albedo, rivers, roads and objects are not split.",
+            "inputSchema": obj_schema(json!({
+                "input": string,
+                "out_dir": {"type": "string"},
+                "cols": int, "rows": int, "prefix": string,
+            }), &["input", "out_dir"]),
+        }),
+        json!({
+            "name": "terrane_tile_combine",
+            "description": "Combine a tile set folder (tiles.json and tile files) into one .terrane v5 project with the heights and erosion maps stitched in row-major order.",
+            "inputSchema": obj_schema(json!({
+                "input_dir": string, "output": string,
+            }), &["input_dir", "output"]),
+        }),
+        json!({
+            "name": "terrane_tile_render",
+            "description": "Render every tile in a tile set folder to PNG with wgpu offscreen rendering. Resumable: existing PNGs are skipped unless force is true. jobs > 1 uses OS threads, one wgpu instance per worker. Optionally writes a stitched mosaic PNG. Writes render-manifest.json after each tile.",
+            "inputSchema": obj_schema(json!({
+                "input_dir": string, "out_dir": string,
+                "width": int, "height": int,
+                "mode": {"type": "string", "enum": ["colour", "shaded", "wireframe"]},
+                "azimuth": num, "elevation": num, "zoom": num,
+                "target_x": num, "target_z": num, "target_height": num,
+                "fov": num, "sun_azimuth": num, "sun_altitude": num,
+                "exaggeration": num, "no_water": boolean, "wire_stride": int,
+                "exposure": num, "haze": num,
+                "backend": {"type": "string", "enum": ["auto", "vulkan", "gl"]},
+                "jobs": int, "force": boolean, "mosaic": string,
+            }), &["input_dir", "out_dir"]),
         }),
         json!({
             "name": "terrane_graph_validate",
@@ -2683,6 +2979,10 @@ pub fn call_tool(name: &str, args: &Value) -> Result<ToolOutput, RpcError> {
         "terrane_object_remove" => tool_object_remove(&args).map_err(map_err),
         "terrane_prompt_propose" => tool_prompt_propose(&args).map_err(map_err),
         "terrane_prompt_apply" => tool_prompt_apply(&args).map_err(map_err),
+        "terrane_tile_build" => tool_tile_build(&args).map_err(map_err),
+        "terrane_tile_split" => tool_tile_split(&args).map_err(map_err),
+        "terrane_tile_combine" => tool_tile_combine(&args).map_err(map_err),
+        "terrane_tile_render" => tool_tile_render(&args).map_err(map_err),
         other => Err(RpcError::new(-32602, format!("unknown tool '{other}'"))),
     }
 }
@@ -2749,7 +3049,7 @@ pub fn handle_request(req: &Value) -> Option<Value> {
                 "protocolVersion": PROTOCOL_VERSION,
                 "capabilities": { "tools": { "listChanged": false } },
                 "serverInfo": { "name": "terrane", "version": VERSION },
-                "instructions": "Terrane terrain studio. Use terrane_prompt_propose to preview a text-to-terrain plan and terrane_prompt_apply to build and save it; both use offline keyword rules by default and call a local OpenAI-compatible model only when model_endpoint is explicitly given (loopback http:// only, no API keys or environment variables). Other tools: terrane_generate, terrane_erode, terrane_thermal, terrane_info, terrane_set_meta, terrane_maps, terrane_export, terrane_render, terrane_graph_validate, terrane_graph_run, terrane_brush, terrane_mask_generate, terrane_mask_op, terrane_mask_paint, terrane_splat_assign, terrane_splat_paint, terrane_splat_export, terrane_texture_import, terrane_texture_list, terrane_albedo_layer, terrane_albedo_list, terrane_albedo_roughness, terrane_albedo_normal, terrane_albedo_clear, terrane_bake, terrane_river_carve, terrane_river_list, terrane_river_remove, terrane_road_carve, terrane_road_list, terrane_road_remove, terrane_object_add, terrane_object_list, terrane_object_move and terrane_object_remove. All paths are on the local machine. Renders are offscreen and work on llvmpipe."
+                "instructions": "Terrane terrain studio. Use terrane_prompt_propose to preview a text-to-terrain plan and terrane_prompt_apply to build and save it; both use offline keyword rules by default and call a local OpenAI-compatible model only when model_endpoint is explicitly given (loopback http:// only, no API keys or environment variables). Other tools: terrane_generate, terrane_erode, terrane_thermal, terrane_info, terrane_set_meta, terrane_maps, terrane_export, terrane_render, terrane_graph_validate, terrane_graph_run, terrane_brush, terrane_mask_generate, terrane_mask_op, terrane_mask_paint, terrane_splat_assign, terrane_splat_paint, terrane_splat_export, terrane_texture_import, terrane_texture_list, terrane_albedo_layer, terrane_albedo_list, terrane_albedo_roughness, terrane_albedo_normal, terrane_albedo_clear, terrane_bake, terrane_river_carve, terrane_river_list, terrane_river_remove, terrane_road_carve, terrane_road_list, terrane_road_remove, terrane_object_add, terrane_object_list, terrane_object_move, terrane_object_remove, terrane_tile_build, terrane_tile_split, terrane_tile_combine and terrane_tile_render. terrane_export also writes uncompressed EXR (exr16/exr32), TIFF (tiff16/tiff32) and GeoTIFF-style georeferenced TIFF (geotiff16/geotiff32). All paths are on the local machine. Renders are offscreen and work on llvmpipe."
             }),
         )),
         "ping" => Some(rpc_result(id, json!({}))),

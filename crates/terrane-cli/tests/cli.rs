@@ -48,7 +48,7 @@ fn gpu_available() -> bool {
 fn version_prints_crate_version() {
     let out = run_ok(&["--version"]);
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("0.6.0"), "version output: {text}");
+    assert!(text.contains("0.7.0"), "version output: {text}");
     assert!(text.contains("terrane"));
 }
 
@@ -59,7 +59,7 @@ fn help_lists_all_commands() {
     for cmd in [
         "new", "gen", "erode", "thermal", "info", "maps", "export", "render", "set-meta", "graph",
         "brush", "mask", "splat", "texture", "albedo", "bake", "batch", "mcp", "presets", "prompt",
-        "river", "road", "object",
+        "river", "road", "object", "tile",
     ] {
         assert!(text.contains(cmd), "help is missing command {cmd}");
     }
@@ -3547,4 +3547,420 @@ fn batch_runs_prompt_preview_and_apply_jobs() {
     assert_eq!(info["roads"].as_array().unwrap().len(), 1);
     assert_eq!(info["meta"]["seed"], 3);
     assert!(project.exists());
+}
+
+#[test]
+fn tile_build_split_combine_cli_roundtrip() {
+    let dir = tempdir().unwrap();
+    let tiles = dir.path().join("tiles");
+    let v = run_json(&[
+        "tile",
+        "build",
+        "--out-dir",
+        &s(&tiles),
+        "--cols",
+        "2",
+        "--rows",
+        "2",
+        "--tile-size",
+        "32",
+        "--generator",
+        "fbm",
+        "--seed",
+        "5",
+        "--frequency",
+        "2.5",
+        "--octaves",
+        "5",
+        "--ops",
+        r#"[{"op":"curve","points":[[0,0],[0.5,0.6],[1,1]]},{"op":"levels","in_low":0.1,"in_high":0.9,"gamma":1.0,"out_low":0.0,"out_high":1.0}]"#,
+        "--json",
+    ]);
+    assert_eq!(v["tile_count"], 4);
+    assert_eq!(v["world_width"], 64);
+    assert_eq!(v["world_height"], 64);
+    assert_eq!(v["cols"], 2);
+    assert_eq!(v["rows"], 2);
+    assert_eq!(v["peak_tile_bytes"], 32 * 32 * 4);
+    assert_eq!(v["format"], "terrane-tiles");
+    assert!(tiles.join("tiles.json").exists());
+    for row in 0..2 {
+        for col in 0..2 {
+            assert!(tiles.join(format!("tile_r{row}_c{col}.terrane")).exists());
+        }
+    }
+    let combined = dir.path().join("combined.terrane");
+    let cv = run_json(&[
+        "tile",
+        "combine",
+        "--in-dir",
+        &s(&tiles),
+        "--out",
+        &s(&combined),
+        "--json",
+    ]);
+    assert_eq!(cv["tile_count"], 4);
+    assert_eq!(cv["width"], 64);
+    assert_eq!(cv["height"], 64);
+    assert_eq!(cv["has_maps"], false);
+    let info = run_json(&["info", "--in", &s(&combined), "--json"]);
+    assert_eq!(info["format_version"], 5);
+    assert_eq!(info["width"], 64);
+    assert_eq!(info["height"], 64);
+
+    let split_dir = dir.path().join("split");
+    let sv = run_json(&[
+        "tile",
+        "split",
+        "--in",
+        &s(&combined),
+        "--out-dir",
+        &s(&split_dir),
+        "--cols",
+        "4",
+        "--rows",
+        "2",
+        "--prefix",
+        "part",
+        "--json",
+    ]);
+    assert_eq!(sv["tile_count"], 8);
+    assert_eq!(sv["tile_width"], 16);
+    assert_eq!(sv["tile_height"], 32);
+    assert_eq!(sv["has_maps"], false);
+    assert!(split_dir.join("part_r1_c3.terrane").exists());
+    let rejoined = dir.path().join("rejoined.terrane");
+    run_json(&[
+        "tile",
+        "combine",
+        "--in-dir",
+        &s(&split_dir),
+        "--out",
+        &s(&rejoined),
+        "--json",
+    ]);
+    // Heights survive split and combine byte for byte.
+    let raw_a = dir.path().join("a.raw32");
+    let raw_b = dir.path().join("b.raw32");
+    run_json(&[
+        "export",
+        "--in",
+        &s(&combined),
+        "--out",
+        &s(&raw_a),
+        "--format",
+        "raw32",
+        "--json",
+    ]);
+    run_json(&[
+        "export",
+        "--in",
+        &s(&rejoined),
+        "--out",
+        &s(&raw_b),
+        "--format",
+        "raw32",
+        "--json",
+    ]);
+    assert_eq!(fs::read(&raw_a).unwrap(), fs::read(&raw_b).unwrap());
+
+    // Split of a project with erosion maps keeps the maps in the tiles.
+    let eroded = dir.path().join("eroded.terrane");
+    run_json(&[
+        "gen",
+        "--out",
+        &s(&eroded),
+        "--generator",
+        "fbm",
+        "--size",
+        "64",
+        "--seed",
+        "2",
+        "--json",
+    ]);
+    run_json(&[
+        "erode",
+        "--in",
+        &s(&eroded),
+        "--out",
+        &s(&eroded),
+        "--droplets",
+        "200",
+        "--max-steps",
+        "32",
+        "--json",
+    ]);
+    let map_dir = dir.path().join("map-tiles");
+    let mv = run_json(&[
+        "tile",
+        "split",
+        "--in",
+        &s(&eroded),
+        "--out-dir",
+        &s(&map_dir),
+        "--cols",
+        "2",
+        "--rows",
+        "2",
+        "--json",
+    ]);
+    assert_eq!(mv["has_maps"], true);
+    assert_eq!(mv["tile_count"], 4);
+    let joined_map = dir.path().join("joined-map.terrane");
+    let jv = run_json(&[
+        "tile",
+        "combine",
+        "--in-dir",
+        &s(&map_dir),
+        "--out",
+        &s(&joined_map),
+        "--json",
+    ]);
+    assert_eq!(jv["has_maps"], true);
+    let minfo = run_json(&["info", "--in", &s(&joined_map), "--json"]);
+    assert_eq!(minfo["maps"]["erosion"], true);
+    assert_eq!(minfo["width"], 64);
+}
+
+#[test]
+fn export_exr_tiff_geotiff_cli_formats() {
+    let dir = tempdir().unwrap();
+    let input = dir.path().join("in.terrane");
+    run_json(&[
+        "gen",
+        "--out",
+        &s(&input),
+        "--generator",
+        "ridged",
+        "--size",
+        "32",
+        "--seed",
+        "4",
+        "--world-size",
+        "2000",
+        "--height-scale",
+        "600",
+        "--json",
+    ]);
+    let cases = [
+        ("exr16", "height.exr", "height", 1, "float16"),
+        ("exr32", "height32.exr", "height", 1, "float32"),
+        ("tiff16", "height16.tiff", "height", 1, "uint16"),
+        ("tiff32", "height32.tiff", "height", 1, "float32"),
+        ("geotiff16", "geo16.tiff", "height", 1, "uint16"),
+        ("geotiff32", "geo32.tiff", "height", 1, "float32"),
+    ];
+    for (fmt, name, map, channels, sample) in cases {
+        let out = dir.path().join(name);
+        let mut args = vec![
+            "export".to_string(),
+            "--in".into(),
+            s(&input),
+            "--out".into(),
+            s(&out),
+            "--format".into(),
+            fmt.into(),
+            "--map".into(),
+            map.into(),
+            "--json".into(),
+        ];
+        if fmt.starts_with("geotiff") {
+            args.extend([
+                "--origin-x".into(),
+                "500000".into(),
+                "--origin-y".into(),
+                "4200000".into(),
+                "--pixel-size".into(),
+                "10".into(),
+            ]);
+        }
+        let argrefs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        let v = run_json(&argrefs);
+        assert_eq!(v["channels"], channels, "{fmt}");
+        assert_eq!(v["sample"], sample, "{fmt}");
+        let bytes = fs::read(&out).unwrap();
+        assert!(bytes.len() > 100, "{fmt}");
+        if fmt.starts_with("exr") {
+            assert_eq!(&bytes[..4], &[0x76, 0x2f, 0x31, 0x01], "{fmt} magic");
+        } else {
+            assert_eq!(&bytes[..4], &[b'I', b'I', 42, 0], "{fmt} TIFF header");
+        }
+        if fmt.starts_with("geotiff") {
+            assert_eq!(v["georeferenced"], true);
+            assert_eq!(v["origin_x"], 500000.0);
+            assert_eq!(v["origin_y"], 4200000.0);
+            assert_eq!(v["pixel_size"], 10.0);
+        } else {
+            assert_eq!(v["georeferenced"], false);
+        }
+    }
+    // RGB colour map in EXR and float TIFF.
+    let colour = run_json(&[
+        "export",
+        "--in",
+        &s(&input),
+        "--out",
+        &s(&dir.path().join("colour.exr")),
+        "--format",
+        "exr32",
+        "--map",
+        "colour",
+        "--json",
+    ]);
+    assert_eq!(colour["channels"], 3);
+    assert_eq!(colour["map"], "colour");
+    let tiff_rgb = run_json(&[
+        "export",
+        "--in",
+        &s(&input),
+        "--out",
+        &s(&dir.path().join("colour.tif")),
+        "--format",
+        "tiff32",
+        "--map",
+        "colour",
+        "--json",
+    ]);
+    assert_eq!(tiff_rgb["channels"], 3);
+    // Derivative maps need erosion maps; 16-bit TIFF does not carry raw floats.
+    let flow = dir.path().join("flow.exr");
+    let out = run(&[
+        "export",
+        "--in",
+        &s(&input),
+        "--out",
+        &s(&flow),
+        "--format",
+        "exr32",
+        "--map",
+        "flow",
+        "--json",
+    ]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("hydraulic erosion"));
+    let out = run(&[
+        "export",
+        "--in",
+        &s(&input),
+        "--out",
+        &s(&dir.path().join("flow16.tif")),
+        "--format",
+        "tiff16",
+        "--map",
+        "flow",
+    ]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("needs tiff32"));
+}
+
+#[test]
+fn tile_render_farm_cli_resumes_parallel_and_mosaics() {
+    if !gpu_available() {
+        eprintln!("skipping GPU test: no Vulkan adapter");
+        return;
+    }
+    let dir = tempdir().unwrap();
+    let tiles = dir.path().join("tiles");
+    run_json(&[
+        "tile",
+        "build",
+        "--out-dir",
+        &s(&tiles),
+        "--cols",
+        "2",
+        "--rows",
+        "2",
+        "--tile-size",
+        "16",
+        "--generator",
+        "fbm",
+        "--seed",
+        "3",
+        "--frequency",
+        "2.0",
+        "--octaves",
+        "4",
+        "--json",
+    ]);
+    let renders = dir.path().join("renders");
+    let mosaic = dir.path().join("mosaic.png");
+    let v = run_json(&[
+        "tile",
+        "render",
+        "--in-dir",
+        &s(&tiles),
+        "--out-dir",
+        &s(&renders),
+        "--width",
+        "64",
+        "--height",
+        "40",
+        "--mode",
+        "shaded",
+        "--jobs",
+        "1",
+        "--mosaic",
+        &s(&mosaic),
+        "--json",
+    ]);
+    assert_eq!(v["rendered"], 4);
+    assert_eq!(v["skipped"], 0);
+    assert_eq!(v["failed"], 0);
+    assert_eq!(v["tiles"].as_array().unwrap().len(), 4);
+    assert_eq!(v["tiles"][0]["status"], "rendered");
+    assert!(renders.join("render-manifest.json").exists());
+    assert!(renders.join("tile_r1_c1.png").exists());
+    let png = fs::read(&mosaic).unwrap();
+    assert_eq!(&png[..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
+    // Mosaic is 2x2 tiles of 64x40 pixels = 128x80.
+    let width = u32::from_be_bytes(png[16..20].try_into().unwrap());
+    let height = u32::from_be_bytes(png[20..24].try_into().unwrap());
+    assert_eq!((width, height), (128, 80));
+    // Resume skips existing PNGs.
+    let v2 = run_json(&[
+        "tile",
+        "render",
+        "--in-dir",
+        &s(&tiles),
+        "--out-dir",
+        &s(&renders),
+        "--width",
+        "64",
+        "--height",
+        "40",
+        "--mode",
+        "shaded",
+        "--json",
+    ]);
+    assert_eq!(v2["rendered"], 0);
+    assert_eq!(v2["skipped"], 4);
+    assert_eq!(v2["failed"], 0);
+    // Force re-render with two worker threads and a fresh mosaic.
+    let mosaic2 = dir.path().join("mosaic2.png");
+    let v3 = run_json(&[
+        "tile",
+        "render",
+        "--in-dir",
+        &s(&tiles),
+        "--out-dir",
+        &s(&renders),
+        "--width",
+        "64",
+        "--height",
+        "40",
+        "--mode",
+        "shaded",
+        "--jobs",
+        "2",
+        "--force",
+        "--mosaic",
+        &s(&mosaic2),
+        "--json",
+    ]);
+    assert_eq!(v3["rendered"], 4);
+    assert_eq!(v3["skipped"], 0);
+    assert_eq!(v3["failed"], 0);
+    assert_eq!(v3["jobs"], 2);
+    assert!(mosaic2.exists());
+    assert!(!v3["adapter"].as_str().unwrap().is_empty());
 }

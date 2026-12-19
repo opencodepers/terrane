@@ -87,21 +87,36 @@ Shipped 2026-12-18.
 - [x] 296 tests, fmt and clippy clean, VM benchmarks, 40 showcase renders, docs
 - [x] CI and Release green on the v0.6.0 commit with 9 verified assets
 
-## v1.0.0 - Parity with the big tools (next)
+## v0.7.0 - Interchange and tiles (shipped 2026-12-19)
+
+Shipped 2026-12-19.
+
+- [x] 16-bit half float and 32-bit float OpenEXR exports (uncompressed scanline) and 16-bit unsigned / 32-bit float TIFF exports for height, shaded, colour and derivative maps
+- [x] GeoTIFF-style georeferenced TIFF with real ModelPixelScaleTag, ModelTiepointTag, GeoKeyDirectoryTag and GeoAsciiParamsTag headers; user-defined projected CRS in metres
+- [x] EXR/TIFF/GeoTIFF written without a GPU and verified by independent reader tests that parse the headers and decode the samples
+- [x] Tiled builds for very large worlds with seamless borders: global-coordinate evaluation, deterministic output, total world up to 8192x8192, peak memory one tile
+- [x] Split and combine tiles with a `tiles.json` manifest; heights and erosion maps survive split and combine byte for byte
+- [x] Batch render farm through CLI `tile render` and MCP `terrane_tile_render`: resumable (skips existing PNGs), `--jobs` worker threads, optional stitched mosaic, `render-manifest.json`
+- [x] `.terrane` stays v5 (v1 to v5 load, v5 written); tile sets add a separate `terrane-tiles` v1 manifest, no project payload change
+- [x] CLI `tile` command (24 top-level commands), 4 new MCP tools (42 total), batch `tile` jobs
+- [x] 317 tests, fmt and clippy clean, VM benchmarks, 43 showcase renders, docs
+- [x] CI and Release green on the v0.7.0 commit with 9 verified assets
+
+## v0.8.0 - Wider erosion, plugins and stability (next)
+
+- [ ] Erosion suite beyond hydraulic and thermal: fluvial variants, coastal/wave, wind, glaciers, snow accumulation, debris flow
+- [ ] WASM plugin or script interface for custom nodes
+- [ ] API stability guarantees and a compatibility policy
+- [ ] Tests, benchmarks, showcase renders and docs for the new erosion and plugin paths
+
+## v1.0.0 - Parity with the big tools (after v0.8.0)
 
 The parity target against World Machine, Gaea and World Creator:
 
-- [ ] Stable `.terrane` format v2 with backwards-compatible loading of v1
-- [ ] Editor: full node graph, masks, splats, textures, road/river/mesh tools
-- [ ] Erosion suite beyond hydraulic and thermal: fluvial variants, coastal/wave,
-  wind, glaciers, snow accumulation, debris flow
-- [ ] Tiled builds for very large worlds with seamless borders
-- [ ] 16-bit and 32-bit float EXR/TIFF and GeoTIFF-style georeferenced exports
-- [ ] Split/combine tiles, batch render farm through CLI and MCP
-- [ ] Plugin or script interface (WASM) for custom nodes
+- [ ] Stable `.terrane` format with backwards-compatible loading of older versions
+- [ ] Full editor: full node graph, masks, splats, textures, road/river/mesh tools
 - [ ] Signed installers for Linux, macOS and Windows, plus a Homebrew and Scoop formula
 - [ ] Public performance suite with hardware GPU runs on named machines
-- [ ] API stability guarantees and a compatibility policy
 
 ## Ideas not yet scheduled
 

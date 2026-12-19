@@ -1157,6 +1157,200 @@ impl Pipeline {
         apply_ops(&mut hf, &self.operations)?;
         Ok(hf)
     }
+
+    /// Evaluate a rectangular tile of a larger world.
+    ///
+    /// Coordinates are global samples in a `total_w` by `total_h` world, so
+    /// adjacent tiles meet without cracks. Generator layers and operations are
+    /// evaluated at the same global normalized coordinates as a full-world
+    /// run. Without `AutoLevel` the combined tiles are bit-identical to
+    /// [`Pipeline::run`] on the full world. `AutoLevel` uses a deterministic
+    /// global sample of at most 128x128 points for its percentiles, shared by
+    /// every tile; tiles still match each other at the borders, but a single
+    /// full-world run may stretch slightly differently.
+    #[allow(clippy::too_many_arguments)]
+    pub fn tiled_heightfield(
+        &self,
+        total_w: usize,
+        total_h: usize,
+        tile_x: usize,
+        tile_y: usize,
+        tile_w: usize,
+        tile_h: usize,
+        meta: Meta,
+    ) -> Result<Heightfield> {
+        self.validate()?;
+        Heightfield::validate_size(total_w, total_h)?;
+        Heightfield::validate_size(tile_w, tile_h)?;
+        meta.validate()?;
+        if tile_x + tile_w > total_w || tile_y + tile_h > total_h {
+            return Err(TerraneError::Invalid(format!(
+                "tile {tile_w}x{tile_h} at ({tile_x},{tile_y}) lies outside the {total_w}x{total_h} world"
+            )));
+        }
+        let mut points = Vec::with_capacity(tile_w * tile_h);
+        for y in tile_y..tile_y + tile_h {
+            for x in tile_x..tile_x + tile_w {
+                points.push((x, y));
+            }
+        }
+        let mut cache: Vec<Option<(f32, f32)>> = vec![None; self.operations.len()];
+        let values =
+            self.eval_global_points(total_w, total_h, &points, self.operations.len(), &mut cache)?;
+        Heightfield::from_data(tile_w, tile_h, values, meta)
+    }
+
+    /// Evaluate the pipeline up to `upto` operations at global sample indices.
+    fn eval_global_points(
+        &self,
+        total_w: usize,
+        total_h: usize,
+        points: &[(usize, usize)],
+        upto: usize,
+        cache: &mut Vec<Option<(f32, f32)>>,
+    ) -> Result<Vec<f32>> {
+        let aspect_y = total_h as f32 / total_w as f32;
+        let coord = |idx: usize, n: usize| -> f32 {
+            if n > 1 {
+                idx as f32 / (n - 1) as f32
+            } else {
+                0.5
+            }
+        };
+        let eval_generator = |g: &Generator, pts: &[(usize, usize)]| -> Result<Vec<f32>> {
+            g.validate()?;
+            Ok(pts
+                .iter()
+                .map(|&(gx, gy)| g.eval(coord(gx, total_w), coord(gy, total_h), aspect_y))
+                .collect())
+        };
+        let eval_operand = |op: &Operand, pts: &[(usize, usize)]| -> Result<Vec<f32>> {
+            match op {
+                Operand::Constant { value } => {
+                    if !value.is_finite() {
+                        return Err(TerraneError::Invalid(
+                            "constant operand must be finite".to_string(),
+                        ));
+                    }
+                    Ok(vec![*value; pts.len()])
+                }
+                Operand::Generator { generator } => eval_generator(generator, pts),
+            }
+        };
+        let mut data = eval_generator(&self.generator, points)?;
+        for (idx, op) in self.operations.iter().take(upto).enumerate() {
+            op.validate()?;
+            match op {
+                Op::Add { layer, scale } => {
+                    let field = eval_operand(layer, points)?;
+                    for (h, l) in data.iter_mut().zip(field.iter()) {
+                        *h += l * scale;
+                    }
+                }
+                Op::Multiply { layer, scale } => {
+                    let field = eval_operand(layer, points)?;
+                    for (h, l) in data.iter_mut().zip(field.iter()) {
+                        *h *= l * scale;
+                    }
+                }
+                Op::Blend { layer, amount } => {
+                    let a = amount.clamp(0.0, 1.0);
+                    let field = eval_operand(layer, points)?;
+                    for (h, l) in data.iter_mut().zip(field.iter()) {
+                        *h = *h * (1.0 - a) + l * a;
+                    }
+                }
+                Op::Min { layer } => {
+                    let field = eval_operand(layer, points)?;
+                    for (h, l) in data.iter_mut().zip(field.iter()) {
+                        *h = h.min(*l);
+                    }
+                }
+                Op::Max { layer } => {
+                    let field = eval_operand(layer, points)?;
+                    for (h, l) in data.iter_mut().zip(field.iter()) {
+                        *h = h.max(*l);
+                    }
+                }
+                Op::Clamp { min, max } => {
+                    if min > max {
+                        return Err(TerraneError::Invalid(format!(
+                            "clamp min ({min}) is greater than max ({max})"
+                        )));
+                    }
+                    for h in data.iter_mut() {
+                        *h = h.clamp(*min, *max);
+                    }
+                }
+                Op::Curve { points: ctrl } => {
+                    for h in data.iter_mut() {
+                        *h = eval_curve(ctrl, *h);
+                    }
+                }
+                Op::Levels {
+                    in_low,
+                    in_high,
+                    gamma,
+                    out_low,
+                    out_high,
+                } => {
+                    let span = in_high - in_low;
+                    for h in data.iter_mut() {
+                        let t = ((*h - in_low) / span).clamp(0.0, 1.0);
+                        let t = t.powf(*gamma);
+                        *h = out_low + (out_high - out_low) * t;
+                    }
+                }
+                Op::Invert => {
+                    for h in data.iter_mut() {
+                        *h = 1.0 - h.clamp(0.0, 1.0);
+                    }
+                }
+                Op::AutoLevel {
+                    low_percentile,
+                    high_percentile,
+                } => {
+                    let (lo, hi) = match cache[idx] {
+                        Some(v) => v,
+                        None => {
+                            let sw = total_w.min(128);
+                            let sh = total_h.min(128);
+                            let mut sample = Vec::with_capacity(sw * sh);
+                            for sy in 0..sh {
+                                let gy = if sh > 1 {
+                                    sy * (total_h - 1) / (sh - 1)
+                                } else {
+                                    0
+                                };
+                                for sx in 0..sw {
+                                    let gx = if sw > 1 {
+                                        sx * (total_w - 1) / (sw - 1)
+                                    } else {
+                                        0
+                                    };
+                                    sample.push((gx, gy));
+                                }
+                            }
+                            let mut vals =
+                                self.eval_global_points(total_w, total_h, &sample, idx, cache)?;
+                            vals.sort_unstable_by(f32::total_cmp);
+                            let lo = percentile_sorted(&vals, *low_percentile);
+                            let hi = percentile_sorted(&vals, *high_percentile);
+                            cache[idx] = Some((lo, hi));
+                            (lo, hi)
+                        }
+                    };
+                    let span = hi - lo;
+                    if span > 1e-9 {
+                        for h in data.iter_mut() {
+                            *h = ((*h - lo) / span).clamp(0.0, 1.0);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(data)
+    }
 }
 
 /// Generate a heightfield from a generator and operations.

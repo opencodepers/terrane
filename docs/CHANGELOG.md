@@ -5,6 +5,79 @@ All notable changes to Terrane are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 Terrane uses [Semantic Versioning](https://semver.org/).
 
+## [0.7.0] - 2026-12-19
+
+Seventh release: **Interchange and tiles**. This is the first stage of the
+v1.0.0 parity list, split into honest releases.
+
+### Added
+
+- **EXR, TIFF and GeoTIFF exports** (`terrane export --format`):
+  - `exr16` (16-bit half float) and `exr32` (32-bit float) uncompressed
+    scanline OpenEXR with real header attributes, channel list, offset table
+    and 4-byte aligned scanline chunks.
+  - `tiff16` (16-bit unsigned) and `tiff32` (32-bit float) uncompressed classic
+    TIFF with real IFD tags, one strip per row.
+  - `geotiff16` and `geotiff32` add ModelPixelScaleTag, ModelTiepointTag,
+    GeoKeyDirectoryTag (user-defined projected CRS, PixelIsArea, metres) and
+    GeoAsciiParamsTag; flags `--origin-x`, `--origin-y`, `--pixel-size`.
+  - Maps: `height` (normalized grid values), `shaded` and `colour` (RGB from
+    the 8-bit maps scaled to `0..1`), and raw `flow`, `erosion`, `deposition`
+    and `wetness` floats when erosion maps exist. `tiff16`/`geotiff16` support
+    height, shaded and colour only.
+  - Written directly as bytes with no GPU and no image library. Independent
+    parser tests read the headers and decode the samples.
+- **Tiled builds** (`terrane tile build`): evaluate generators, generator
+  operands and operations at global world coordinates, so borders are seamless.
+  Without `AutoLevel` the combined tiles are bit-identical to a full-world
+  `gen`; `AutoLevel` shares one deterministic 128x128 global sample across
+  tiles. Total world is capped at 8192x8192, each tile is at least 16x16, peak
+  memory is one tile, and tiled builds do not run erosion.
+- **Split and combine** (`terrane tile split`, `terrane tile combine`): a tile
+  set is a folder with `tiles.json` (`format: "terrane-tiles"`, `version: 1`)
+  and tile `.terrane` v5 files. Split requires even division and copies heights
+  and all four erosion maps exactly; combine validates the manifest, sizes and
+  map presence before stitching. Graph, masks, splat, textures, albedo, rivers,
+  roads and objects are not split.
+- **Render farm** (`terrane tile render`, MCP `terrane_tile_render`): renders
+  each tile to PNG, skips existing PNGs unless `--force` is given, updates
+  `render-manifest.json` after each tile, runs `--jobs` OS threads (1 to 64)
+  each with its own wgpu instance, and can stitch a mosaic PNG. Single-machine
+  only: no cross-machine queue, no partial-tile resume and no automatic retry.
+- **CLI and MCP**: new top-level `tile` command with `build`, `split`, `combine`
+  and `render` (24 top-level commands); 4 new MCP tools `terrane_tile_build`,
+  `terrane_tile_split`, `terrane_tile_combine` and `terrane_tile_render`
+  (42 tools total); `terrane_export` extended with the six raster formats and
+  GeoTIFF arguments; batch `tile` jobs.
+- **Docs and showcase**: new `docs/INTERCHANGE.md`; README, SPEC, DECISIONS
+  (D44 to D47), CLI, MCP, PERFORMANCE and ROADMAP updated; 3 new showcase
+  renders (`tiled-world.png`, `tiled-mosaic.png`, `geotiff-map-preview.png`,
+  43 total); `scripts/bench-interchange.sh` wired into `scripts/bench-all.sh`.
+
+### Changed
+
+- Version 0.7.0 across the workspace. `.terrane` stays at v5: v1 to v5 load
+  and v5 is written; tile sets add a separate manifest, not a project format
+  change.
+- Roadmap split into stages: v0.7.0 shipped; v0.8.0 (wider erosion, WASM
+  plugins, API stability) is next; v1.0.0 (stable format, full editor, signed
+  installers with Homebrew and Scoop, hardware GPU performance suite) follows.
+
+### Tests and limits
+
+- 317 tests: 171 core, 55 CLI, 46 MCP, 17 render and 28 app. New tests cover
+  EXR/TIFF/GeoTIFF headers and sample round trips with independent parsers,
+  tile seamlessness against the full grid, determinism, split/combine with
+  maps, CLI and MCP tile tools, and the render farm (resume, two jobs, mosaic).
+- Only uncompressed scanline EXR and uncompressed classic TIFF are written; no
+  compression, tiled EXR, BigTIFF or arbitrary EPSG codes. No external viewer
+  or GIS tool was installed in the VM, so third-party application
+  compatibility was not tested.
+- Benchmarks ran on the Freebuff cloud VM (2 vCPU Ryzen 7 3800X, 3.8 GiB RAM,
+  llvmpipe for renders); numbers are in `docs/PERFORMANCE.md`. macOS and
+  Windows archives are built by CI but were not run in the VM; hardware GPU
+  rendering is unverified.
+
 ## [0.6.0] - 2026-12-18
 
 Sixth release: **Prompt to heightmap**.

@@ -505,3 +505,51 @@ graph by `terrane-core::prompt` so accepted projects remain editable. The
 format is unchanged at v5: a plan is an input recipe, and the applied project
 is a normal v5 project with graph, masks, splat, albedo, rivers, roads and
 objects. No v6 file format is needed.
+
+## D44. Interchange rasters are written directly, uncompressed, with no GPU
+
+EXR, TIFF and GeoTIFF exports are written by `terrane-core::interchange` as
+plain bytes. No image library, GPU or external tool is involved. Only
+uncompressed scanline OpenEXR (half or float) and uncompressed classic TIFF
+(unsigned 16-bit or float32) are written; BigTIFF, compression, tiled EXR and
+arbitrary EPSG codes are out of scope for v0.7.0. `tiff16`/`geotiff16` are
+unsigned 16-bit and reject raw derivative maps instead of silently clamping
+them. Height is exported as normalized grid values, consistent with `raw32`.
+GeoTIFF uses a user-defined projected CRS in metres with real
+ModelPixelScaleTag, ModelTiepointTag, GeoKeyDirectoryTag and GeoAsciiParamsTag
+entries. Independent parser tests in `tests/interchange.rs` verify headers and
+sample values. No external viewer was available in the VM, so no third-party
+application compatibility is claimed from a test.
+
+## D45. Tiled builds evaluate the pipeline at global coordinates
+
+`Pipeline::tiled_heightfield` evaluates generators, generator operands and
+operations at global world coordinates instead of per-tile normalized
+coordinates. Without `AutoLevel` the combined tiles are bit-identical to the
+full-world pipeline, which proves seamless borders. `AutoLevel` uses a shared
+deterministic global sample of at most 128x128 points for its percentiles so
+tiles still match at borders; a single full-world run may differ slightly.
+Tiled builds stream one tile at a time (peak memory one tile), do not run
+erosion, and cap the total world at 8192x8192 so a set can always be combined
+into a `.terrane` v5 project. Format stays v5; tile sets use a separate
+`terrane-tiles` v1 manifest (`tiles.json`).
+
+## D46. Split and combine copy heights and maps exactly; other project data stays out
+
+`tile split` requires even division and copies height values and all four
+erosion maps byte for byte into tile `.terrane` v5 files. `tile combine`
+validates the manifest, sizes and map presence before stitching. Graph, masks,
+splat, textures, albedo, rivers, roads and objects are not split; they remain
+on the combined project. This keeps tile files small and makes split/combine a
+lossless operation for the heightfield and maps only.
+
+## D47. Render farm is resumable and thread-parallel on one machine
+
+`terrane tile render` and MCP `terrane_tile_render` share
+`terrane-render::render_tile_farm`. Existing PNGs are skipped unless `force`
+is set, `render-manifest.json` is updated after each tile, and `jobs` OS
+threads each load one tile and create one wgpu instance. An optional mosaic
+PNG stitches equal-size tile renders. Tile rendering scales `world_size_m` by
+`tile_width / world_width` so slopes match the combined world. This is a
+single-machine farm: no cross-machine queue, no partial-tile resume and no
+automatic retry. A failed tile is reported and the command exits non-zero.

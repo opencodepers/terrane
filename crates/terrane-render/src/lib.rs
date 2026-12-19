@@ -13,8 +13,10 @@ use std::path::Path;
 use terrane_core::{Heightfield, Result as CoreResult};
 use wgpu::util::DeviceExt;
 
+pub mod farm;
 pub mod live;
 
+pub use farm::{render_tile_farm, TileFarmOptions, TileFarmReport, TileFarmTile};
 pub use live::LiveTerrain;
 
 const TERRAIN_SHADER: &str = include_str!("terrain.wgsl");

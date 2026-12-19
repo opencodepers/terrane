@@ -3,8 +3,8 @@
 Terrane includes a Model Context Protocol server so AI clients and editors can
 drive terrain generation, erosion, node graphs, brush edits, masks, splats,
 textures, the albedo layer stack, colour-map baking, river and road carving,
-mesh objects, prompt-to-heightmap plans, export and rendering without the CLI.
-There are 38 tools.
+mesh objects, prompt-to-heightmap plans, interchange exports, tiled builds and
+rendering without the CLI. There are 42 tools.
 
 Start it with either binary:
 
@@ -18,15 +18,16 @@ Both speak **newline-delimited JSON-RPC 2.0 over stdio**: one JSON object per
 line on stdin, one JSON object per line on stdout. Nothing else is written to
 stdout. The protocol version reported by `initialize` is `2024-11-05`.
 
-- `initialize` returns server info (`terrane-mcp`, version `0.6.0`), protocol
+- `initialize` returns server info (`terrane-mcp`, version `0.7.0`), protocol
   version and capabilities (`tools` only).
 - `notifications/initialized` is accepted silently (no response for a
   notification without an `id`).
 - `ping` returns an empty result object.
-- `tools/list` returns thirty-eight tools, each with a JSON input schema.
+- `tools/list` returns forty-two tools, each with a JSON input schema.
 - `tools/call` takes `{"name": "...", "arguments": {...}}` and returns
-  `content`: a `text` block with pretty JSON, plus for `terrane_render` an
-  `image` block with base64 PNG. Tool failures return `isError: true` with a
+  `content`: a `text` block with pretty JSON, plus for `terrane_render` and
+  `terrane_tile_render` (when `mosaic` is given) an `image` block with base64
+  PNG. Tool failures return `isError: true` with a
   text block describing the problem, so the model can correct its arguments.
 
 Errors use JSON-RPC codes: `-32700` parse error, `-32600` invalid request,
@@ -125,16 +126,23 @@ Write 2D PNG maps.
 
 ### terrane_export
 
-Export PNG16, PNG8, RAW16, RAW32, OBJ or binary STL. OBJ and STL exports
-include stored mesh objects in the same file: the terrain comes first as
-`o terrain`, then one `o <name>` group per object in world coordinates. The
-result includes `objects` (number of stored objects included).
+Export PNG16, PNG8, RAW16, RAW32, OBJ, binary STL, uncompressed OpenEXR
+(`exr16` half float, `exr32` float), uncompressed classic TIFF (`tiff16`
+unsigned 16-bit, `tiff32` float) or GeoTIFF-style georeferenced TIFF
+(`geotiff16`, `geotiff32`). OBJ and STL exports include stored mesh objects in
+the same file: the terrain comes first as `o terrain`, then one `o <name>`
+group per object in world coordinates. The result includes `objects` (number of
+stored objects included); raster formats add `channels`, `sample`,
+`georeferenced`, `origin_x`, `origin_y`, `pixel_size_x` and `pixel_size_y`.
+See [INTERCHANGE.md](INTERCHANGE.md) for headers and limits.
 
 | Argument | Type | Meaning |
 | --- | --- | --- |
 | `input`, `output` | string, required | Paths |
-| `format` | string, required | `png16`, `png8`, `raw16`, `raw32`, `obj`, `stl` |
-| `map` | string | Map for `png8` |
+| `format` | string, required | `png16`, `png8`, `raw16`, `raw32`, `obj`, `stl`, `exr16`, `exr32`, `tiff16`, `tiff32`, `geotiff16`, `geotiff32` |
+| `map` | string | Map for `png8` and raster formats (`height` default for rasters) |
+| `origin_x`, `origin_y` | number | GeoTIFF top-left tiepoint in metres (default 0) |
+| `pixel_size` | number | GeoTIFF pixel size in metres (default `world_size_m / width`) |
 | `stride` | integer | Mesh vertex stride |
 | `max_vertices` | integer | Automatic stride limit (default 512) |
 | `grey` | boolean | Grayscale for `png8` derivative maps |
@@ -576,6 +584,48 @@ The result includes `output`, `width`, `height`, `meta`, `disclosure`,
 `object_count`, `materials`, `albedo_layers`, `mask_count`, `masks` and
 `elapsed_ms`. Applying the same arguments twice gives bit-identical output.
 
+### terrane_tile_build
+
+Build a seamless tile set from a generator pipeline: writes tile `.terrane` v5
+files (heightfield only, no erosion) and `tiles.json`. Tiles are evaluated at
+global world coordinates so borders have no cracks; total world size is capped
+at 8192x8192 and peak memory is one tile. Arguments: `out_dir` (required),
+`cols`, `rows`, `tile_size`, `tile_width`, `tile_height`, `prefix`, and the
+same generator, metadata and `operations` arguments as `terrane_generate`.
+Returns `out_dir`, `manifest`, `format`, `version`, `cols`, `rows`,
+`tile_width`, `tile_height`, `world_width`, `world_height`, `tile_count`,
+`tiles`, `meta` and `peak_tile_bytes`.
+
+### terrane_tile_split
+
+Split a `.terrane` v5 project into a tile set folder with `tiles.json`.
+Arguments: `input`, `out_dir` (required), `cols` (default 2), `rows` (default
+2), `prefix` (default `tile`). Width and height must divide evenly by `cols`
+and `rows`; each tile must be at least 16x16. Heights and erosion maps are
+copied exactly; graph, masks, splat, textures, albedo, rivers, roads and
+objects are not split. Returns the manifest fields, `tile_count`, `has_maps`
+and `tiles`.
+
+### terrane_tile_combine
+
+Combine a tile set folder into one `.terrane` v5 project. Arguments:
+`input_dir`, `output` (required). Validates the manifest, tile sizes and map
+presence, stitches heights and maps row-major and returns the saved project
+report with `tile_count`, `world_width`, `world_height` and `has_maps`.
+
+### terrane_tile_render
+
+Render every tile in a tile set folder to PNG with wgpu offscreen rendering.
+Arguments: `input_dir`, `out_dir` (required), the same render arguments as
+`terrane_render` (`width`, `height`, `mode`, camera, sun, look controls,
+`backend`), plus `jobs` (default 1, 1 to 64 OS threads), `force` (boolean) and
+`mosaic` (path for a stitched PNG). Existing PNGs are skipped unless `force` is
+true; `render-manifest.json` is updated after each tile. Returns the farm
+report (`rendered`, `skipped`, `failed`, `tiles`, `mosaic`, `elapsed_ms`,
+`adapter`, `backend`, `errors`) and, when `mosaic` is given, the mosaic PNG as
+an image content block. This is a single-machine farm: no cross-machine queue,
+no partial-tile resume and no automatic retry.
+
 ## Example session
 
 ```bash
@@ -600,7 +650,7 @@ before doing work. Examples of error text returned with `isError: true`:
 - `map 'flow' is not available: run hydraulic erosion first ...`
 
 The protocol test suite (`crates/terrane-mcp/tests/protocol.rs`, 43 tests)
-covers initialization, ping, tool listing and schemas for all 38 tools, every
+covers initialization, ping, tool listing and schemas for all 42 tools, every
 tool's happy path, graph validation and execution, brush edits, mask, splat,
 texture and albedo tools, river and road carving with masks, mesh object add,
 list, move, remove, OBJ import and scene export, deterministic colour-map

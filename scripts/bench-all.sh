@@ -16,3 +16,5 @@ echo
 bash "$ROOT/scripts/bench-carve.sh"
 echo
 bash "$ROOT/scripts/bench-prompt.sh"
+echo
+bash "$ROOT/scripts/bench-interchange.sh"

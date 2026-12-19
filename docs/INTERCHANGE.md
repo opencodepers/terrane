@@ -1,0 +1,170 @@
+# Interchange and tiles (v0.7.0)
+
+Terrane 0.7.0 adds raster interchange exports and tiled builds. Everything in
+this document is implemented in `terrane-core::interchange` and
+`terrane-core::tile`, exposed by the CLI (`terrane export`, `terrane tile`) and
+by MCP (`terrane_export`, `terrane_tile_*`). `.terrane` stays at format v5.
+
+## Raster exports
+
+All raster exports are written directly as bytes with no GPU and no external
+library. They are uncompressed and deterministic.
+
+| Format | Container | Samples | Maps |
+| --- | --- | --- | --- |
+| `exr16` | OpenEXR 2.0, scanline, `NO_COMPRESSION` | IEEE binary16 half float | height, shaded, colour, flow, erosion, deposition, wetness |
+| `exr32` | OpenEXR 2.0, scanline, `NO_COMPRESSION` | IEEE binary32 float | same as `exr16` |
+| `tiff16` | Classic little-endian TIFF, one strip per row | 16-bit unsigned integer | height, shaded, colour |
+| `tiff32` | Classic little-endian TIFF, one strip per row | IEEE binary32 float | height, shaded, colour, flow, erosion, deposition, wetness |
+| `geotiff16` | `tiff16` plus GeoTIFF tags | 16-bit unsigned integer | height, shaded, colour |
+| `geotiff32` | `tiff32` plus GeoTIFF tags | IEEE binary32 float | height, shaded, colour, flow, erosion, deposition, wetness |
+
+Map values:
+
+- `height`: normalized grid values `0..1`. Multiply by `height_scale_m` for
+  metres. This matches `raw32` and the 16-bit PNG heightmap.
+- `flow`, `erosion`, `deposition`, `wetness`: the raw stored float values.
+  They need erosion maps; without them the export fails with a clear error.
+- `shaded`, `colour`: the 8-bit map values scaled to `0..1` in three channels
+  (`R`, `G`, `B`). They are not recomputed at float precision.
+
+### OpenEXR details
+
+- Magic `76 2f 31 01`, version field `2` (single-part scanline).
+- Attributes: `channels` (`chlist`), `compression` (`0`, no compression),
+  `dataWindow` and `displayWindow` (`box2i`), `lineOrder` (`0`), `pixelAspectRatio`,
+  `screenWindowCenter`, `screenWindowWidth` and a `comments` string.
+- Channel order is alphabetical (`B`, `G`, `R` for RGB; `Y` for single channel).
+- One scanline per chunk, absolute 64-bit offset table, 4-byte aligned chunk
+  starts. Pixel types are `1` (HALF) for `exr16` and `2` (FLOAT) for `exr32`.
+- Half conversion rounds to nearest even, handles subnormals, overflow to
+  infinity and NaN.
+
+### TIFF and GeoTIFF details
+
+- Classic TIFF (`II`, 42), little-endian, uncompressed, one row per strip,
+  chunky planar configuration.
+- Tags: 256 ImageWidth, 257 ImageLength, 258 BitsPerSample, 259 Compression
+  (1), 262 PhotometricInterpretation (1 gray, 2 RGB), 270 ImageDescription,
+  273 StripOffsets, 277 SamplesPerPixel, 278 RowsPerStrip, 279 StripByteCounts,
+  284 PlanarConfiguration (1), 339 SampleFormat (1 unsigned or 3 IEEE float).
+- GeoTIFF adds 33550 ModelPixelScaleTag (`pixel_size_x`, `pixel_size_y`, 0),
+  33922 ModelTiepointTag (`0, 0, 0, origin_x, origin_y, 0`), 34735
+  GeoKeyDirectoryTag and 34737 GeoAsciiParamsTag.
+- GeoKeyDirectoryTag version 1.1.0 with keys: 1024 GTModelTypeGeoKey = 1
+  (projected), 1025 GTRasterTypeGeoKey = 1 (PixelIsArea), 3072
+  ProjectedCSTypeGeoKey = 32767 (user-defined), 3076 ProjLinearUnitsGeoKey =
+  9001 (metre), 1026 GTCitationGeoKey pointing at the citation string.
+- Default pixel size is `world_size_m / width` in X and `world_size_m / height`
+  in Y. `--pixel-size` sets both. The top-left tiepoint is `(origin_x, origin_y)`
+  in metres; raster rows run south, as the GeoTIFF model requires.
+
+### Limits
+
+- Only uncompressed scanline OpenEXR is written. Tiled EXR, multi-part EXR,
+  compression (ZIP, PIZ, DWAA) and deep data are not written.
+- Only uncompressed classic TIFF is written. BigTIFF (over 4 GiB), LZW/Deflate
+  compression, tiles and multi-page files are not written.
+- GeoTIFF uses a user-defined projected CRS in metres. Arbitrary EPSG codes,
+  datum shifts and vertical CRS tags are not written.
+- `tiff16` and `geotiff16` are unsigned 16-bit, not half float. They support
+  height, shaded and colour maps only; raw derivative floats need `tiff32` or
+  `geotiff32`.
+- EXR and TIFF files are limited by memory and the 8192x8192 heightfield limit;
+  classic TIFF offsets are 32-bit.
+
+### Verification
+
+`crates/terrane-core/tests/interchange.rs` contains independent parsers for
+OpenEXR and TIFF/GeoTIFF. They read the magic, version, attributes, offset
+table, scanline chunks, IFD entries, tags and sample bytes, decode half and
+float samples, and compare values with the source heightfield and maps. The
+tests cover `exr16`, `exr32`, RGB EXR, `tiff16`, `tiff32`, RGB TIFF,
+`geotiff16`, `geotiff32`, geo tags and error cases. CLI and MCP tests check the
+same formats through the public commands.
+
+No external image viewer, GIS tool or EXR tool was installed in the build VM
+(`identify`, `tiffinfo`, `exrheader` and similar tools were not present), so no
+third-party application was used to open these files. Compatibility with
+specific applications is therefore not claimed from a test. The files follow
+the published OpenEXR 2.0 scanline and classic TIFF 6.0 / GeoTIFF 1.1 layouts
+listed above.
+
+## Tiled builds
+
+A tile set is a folder with `tiles.json` and tile `.terrane` v5 files named
+`<prefix>_r<row>_c<col>.terrane`.
+
+```bash
+terrane tile build --out-dir tiles --cols 4 --rows 4 --tile-size 1024 \
+  --generator fbm --seed 21 --frequency 3.4 --octaves 8 \
+  --name "Big world" --world-size 8192 --height-scale 1500 \
+  --ops '[{"op":"curve","points":[[0,0],[0.5,0.6],[1,1]]}]' --json
+terrane tile combine --in-dir tiles --out world.terrane --json
+terrane tile split --in world.terrane --out-dir parts --cols 4 --rows 4 --json
+```
+
+How seamless borders work:
+
+- `Pipeline::tiled_heightfield` evaluates the base generator, generator
+  operands and operations at global world coordinates. A cell at global
+  `(gx, gy)` uses `u = gx / (world_width - 1)` and `v = gy / (world_height - 1)`,
+  with `aspect_y = world_height / world_width`, exactly like a full-world run.
+- Without `AutoLevel`, the combined tiles are bit-identical to
+  `Pipeline::run` on the full world. The tests check every seam pair against
+  the full grid and check that the cross-seam step equals the full-grid step.
+- `AutoLevel` needs global percentiles. Tiled builds compute them once from a
+  deterministic global sample of at most 128x128 points and use the same
+  low/high values for every tile. Tiles match each other at borders, but a
+  single full-world run may stretch slightly differently because it uses all
+  cells for percentiles.
+- Tiled builds write one tile at a time, so peak memory is one tile
+  (`tile_width * tile_height * 4` bytes for the heightfield plus file buffers),
+  not the whole world.
+- Tiled builds do not run erosion. Erosion is non-local and would need halo
+  exchange; run erosion on a combined project or per tile with the
+  understanding that tile borders are not seamless after independent erosion.
+- Total world width and height are capped at 8192 samples, the `.terrane` v5
+  limit, so a tile set can always be combined back into one project. Each tile
+  must be at least 16x16 samples. Example maximum: 8x8 tiles of 1024 samples =
+  8192x8192 (64 tiles, 256 MiB combined heightfield, 4 MiB per tile).
+- `tile split` requires width and height to divide evenly by `cols` and `rows`.
+  It copies heights and all four erosion maps exactly. It does not split the
+  graph, masks, splat map, textures, albedo layers, rivers, roads or objects.
+- `tile combine` validates the manifest, tile sizes and map presence, then
+  stitches heights and maps in row-major order. Mixed map presence is rejected.
+- `tiles.json` has `format: "terrane-tiles"`, `version: 1`, layout fields,
+  shared `meta` and a row-major `tiles` list.
+
+## Render farm
+
+```bash
+terrane tile render --in-dir tiles --out-dir renders --width 720 --height 450 \
+  --mode colour --jobs 2 --mosaic mosaic.png --json
+```
+
+- Resumable: a tile whose PNG already exists in `--out-dir` is skipped unless
+  `--force` is given. `render-manifest.json` is rewritten after each tile with
+  `rendered`, `skipped`, `failed` counts and per-tile status.
+- Parallel where real: `--jobs N` (1 to 64) runs N OS threads, each loading one
+  tile and creating its own wgpu instance. On llvmpipe the workers share CPU
+  cores; on a hardware GPU they share the device. `--jobs 1` renders in the
+  calling thread.
+- Each tile is rendered with its own heightfield. `world_size_m` is scaled by
+  `tile_width / world_width` so slopes match the combined world render (exact
+  for square worlds; `Meta` stores one square world size).
+- `--mosaic out.png` stitches all tile PNGs into one PNG. Images must have the
+  same pixel size; the mosaic is `cols * width` by `rows * height`.
+- Limits: this is a single-machine farm. There is no queue across machines, no
+  distributed scheduler, no partial-tile resume (a tile is rendered whole), and
+  no automatic retry. A failed tile is reported and the command exits non-zero.
+  Tile rendering uses the heightfield only; stored objects and material maps
+  are not in tile files.
+
+## CLI and MCP summary
+
+- `terrane export --format exr16|exr32|tiff16|tiff32|geotiff16|geotiff32`
+  with `--map`, and `--origin-x`, `--origin-y`, `--pixel-size` for GeoTIFF.
+- `terrane tile build|split|combine|render`.
+- MCP: `terrane_export` (extended formats), `terrane_tile_build`,
+  `terrane_tile_split`, `terrane_tile_combine`, `terrane_tile_render`.

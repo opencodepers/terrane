@@ -1,6 +1,6 @@
 # Terrane
 
-**A free, MIT, native terrain studio: procedural heightfields, erosion, editable masks, splat maps, PNG textures, an albedo colour layer stack, baked material channels, river and road carving, mesh objects, prompt-to-heightmap plans (offline keyword rules plus an optional local model), node graph, brush tools, a desktop editor, maps, meshes and offscreen renders. Rust + wgpu. No web wrapper, no Python.**
+**A free, MIT, native terrain studio: procedural heightfields, erosion, editable masks, splat maps, PNG textures, an albedo colour layer stack, baked material channels, river and road carving, mesh objects, prompt-to-heightmap plans (offline keyword rules plus an optional local model), 16-bit/32-bit EXR, TIFF and GeoTIFF exports, tiled builds and a tile render farm, node graph, brush tools, a desktop editor, maps, meshes and offscreen renders. Rust + wgpu. No web wrapper, no Python.**
 
 [![CI](https://github.com/opencodepers/terrane/actions/workflows/ci.yml/badge.svg)](https://github.com/opencodepers/terrane/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/opencodepers/terrane)](https://github.com/opencodepers/terrane/releases)
@@ -15,55 +15,63 @@ Terrane is a terrain tool in the class of World Machine, Gaea and World Creator,
 built as a native desktop editor, a command line program and a stdio MCP server
 in one Rust workspace of five crates.
 
-Version 0.6.0 is **Prompt to heightmap**:
+Version 0.7.0 is **Interchange and tiles**:
 
-- **Offline prompt rules (default)**: describe a scene in words and Terrane
-  maps it deterministically to a proposal: a node graph from one of eight
-  prompt-friendly presets (`mountain-river`, `alpine-peaks`, `desert-dunes`,
-  `coastal-cliffs`, `rolling-road`, `volcanic-crater-lake`, `rolling-hills`,
-  `canyon`), carved rivers and roads with their masks, splat materials,
-  albedo layers and placed mesh objects. It uses zero network and zero model,
-  says so in its disclosure line, and always builds the same plan for the same
-  text and seed. See [docs/PROMPT.md](docs/PROMPT.md).
-- **Optional local model (explicit opt-in)**: turn on a local
-  OpenAI-compatible server (for example llama.cpp or Ollama) with a loopback
-  `http://` endpoint on the command, MCP call or editor flag. The model picks
-  a preset plus parameters or returns a full node graph; Terrane validates it
-  into the same plan. No model is bundled or downloaded, no endpoint or key is
-  read from the environment, no API key is stored, and HTTPS, LAN and internet
-  hosts are rejected before a socket opens. Default off; a test proves zero
-  connections by default. Model path tested against mock loopback servers
-  only; no real model was run in the VM and no model quality is claimed.
-- **Preview, accept or edit, never silent**: CLI and MCP preview without
-  writing anything; `--apply --out` or `terrane_prompt_apply` builds the
-  project. The editor Prompt panel shows disclosure, preset, seed, keywords
-  and every step; Accept applies the plan as one undo step (redo works), Edit
-  advances the seed and re-proposes, Reject leaves the document untouched.
-- **CLI, MCP, batch and presets**: new top-level `prompt` command (**23"),
-  batch `prompt` jobs and **2 new MCP tools** (**38 total**), plus eight
-  prompt presets listed by `terrane presets`. Everything runs through the same
-  deterministic `terrane-core` code as the editor.
-- **`.terrane` stays v5**: v1 to v5 files load and v5 is written; prompt plans
-  add no project fields. Accepted projects embed the proposed graph.
-- **Editor Prompt panel**: top-bar `Prompt` button, typeable description, seed
-  stepper, Propose, Accept, Edit (new seed) and Reject; snapshot flags
-  `--prompt-panel`, `--prompt TEXT`, `--prompt-seed`, `--prompt-model-endpoint`
-  and `--prompt-model`.
-- **296 tests**, fmt and clippy clean; 156 core, 52 CLI, 43 MCP, 17 render and
-  28 app tests. **40 showcase renders**; VM benchmark timings for offline and
-  mock-model prompt paths.
-- Still here from 0.5.0 to 0.1.0: river and road carving, mesh objects (box,
-  cylinder, cone, OBJ), the albedo layer stack, PNG textures, baked material
-  channels, editable masks and splat maps, the node graph, brush tools, dense
-  float32 heightfields (16x16 to 8192x8192), procedural generators, ten
-  heightfield operations, hydraulic and thermal erosion with stored maps,
-  PNG/RAW/OBJ/STL exports, and the wgpu offscreen renderer (hillshade,
-  self-shadow, horizon AO, materials, water, haze, wireframe, mesh objects).
+- **EXR, TIFF and GeoTIFF exports**: `terrane export` writes uncompressed
+  scanline OpenEXR (`exr16` half float, `exr32` float), uncompressed classic
+  TIFF (`tiff16` unsigned 16-bit, `tiff32` float) and GeoTIFF-style
+  georeferenced TIFF (`geotiff16`, `geotiff32`) for the heightmap and the maps
+  that make sense (shaded, colour, flow, erosion, deposition, wetness). Files
+  are written directly as bytes with no GPU and no image library. GeoTIFF
+  writes real ModelPixelScaleTag, ModelTiepointTag, GeoKeyDirectoryTag and
+  GeoAsciiParamsTag headers with a user-defined projected CRS in metres.
+  Independent parser tests in `crates/terrane-core/tests/interchange.rs` read
+  the headers and decode the samples. Only uncompressed scanline EXR and
+  classic TIFF are written; no external viewer was available in the VM, so
+  third-party app compatibility is not claimed from a test. See
+  [docs/INTERCHANGE.md](docs/INTERCHANGE.md).
+- **Tiled builds for large worlds**: `terrane tile build` evaluates the
+  generator pipeline at global world coordinates, so borders are seamless.
+  Without `AutoLevel` the combined tiles are bit-identical to a full-world
+  `gen`; `AutoLevel` shares one deterministic global sample across tiles.
+  Total world is capped at 8192x8192, peak memory is one tile, and tiled
+  builds do not run erosion. `terrane tile split` and `terrane tile combine`
+  round-trip heights and erosion maps byte for byte through a `tiles.json`
+  manifest; graph, masks, splat, textures, albedo, rivers, roads and objects
+  are not split.
+- **Render farm**: `terrane tile render` and MCP `terrane_tile_render` render
+  every tile to PNG, skip existing PNGs unless `--force` is given, run
+  `--jobs` OS threads (1 to 64), update `render-manifest.json` after each
+  tile and can stitch a mosaic PNG. It is a single-machine farm: no
+  cross-machine queue, no partial-tile resume and no automatic retry.
+- **CLI, MCP and batch**: new top-level `tile` command with `build`, `split`,
+  `combine` and `render` (**24 top-level commands**), **4 new MCP tools**
+  (**42 total**) and batch `tile` jobs. `terrane export` gains the six raster
+  formats and GeoTIFF flags. Everything runs through the same deterministic
+  `terrane-core` code.
+- **`.terrane` stays v5**: v1 to v5 files load and v5 is written. Tile sets
+  add a separate `terrane-tiles` v1 manifest, not a project format change.
+- **317 tests**, fmt and clippy clean; 171 core, 55 CLI, 46 MCP, 17 render and
+  28 app tests. **43 showcase renders**; VM benchmark timings for interchange
+  exports, tiled builds, split/combine and the render farm.
+- Still here from 0.6.0 to 0.1.0: prompt-to-heightmap plans (offline keyword
+  rules and an optional loopback local model, preview/accept/edit, disclosure),
+  river and road carving, mesh objects (box, cylinder, cone, OBJ), the albedo
+  layer stack, PNG textures, baked material channels, editable masks and splat
+  maps, the node graph, brush tools, dense float32 heightfields (16x16 to
+  8192x8192), procedural generators, ten heightfield operations, hydraulic and
+  thermal erosion with stored maps, PNG/RAW/OBJ/STL exports, and the wgpu
+  offscreen renderer (hillshade, self-shadow, horizon AO, materials, water,
+  haze, wireframe, mesh objects).
 
-Not in 0.6.0 yet: EXR/TIFF exports, constructive solid geometry
-(union/subtract) for mesh objects, erosion masks that protect roads and
-rivers, a normal-map generator and STL import. Those are later milestones on
-the [roadmap](docs/ROADMAP.md); v1.0.0 "Parity with the big tools" is next.
+Not in 0.7.0 yet: wider erosion (fluvial variants, coastal/wave, wind,
+glaciers, snow accumulation, debris flow), a WASM plugin or script interface
+for custom nodes, API stability guarantees and a compatibility policy, signed
+installers with Homebrew and Scoop formulas, constructive solid geometry for
+mesh objects, erosion masks that protect roads and rivers, a normal-map
+generator and STL import. Those are later milestones on the
+[roadmap](docs/ROADMAP.md); v0.8.0 is next, then v1.0.0 "Parity with the big
+tools".
 
 ## Editor quick start
 
@@ -72,8 +80,8 @@ Build the workspace from source with Rust 1.88.0 (pinned in
 
 ```bash
 cargo build --release --locked
-./target/release/terrane --version       # terrane 0.6.0
-./target/release/terrane-app --version   # terrane-app 0.6.0
+./target/release/terrane --version       # terrane 0.7.0
+./target/release/terrane-app --version   # terrane-app 0.7.0
 ./target/release/terrane-app             # open the editor on the demo graph
 ```
 
@@ -131,27 +139,27 @@ splat map (`grass`, `rock`, `sand`, `snow`).
   the preview path and mask/splat painting; `--smoke --frames 3` opens the real
   window, renders frames and tests a brush dab and undo.
 
-The editor is not in the prebuilt archives in 0.6.0; the archives keep the
+The editor is not in the prebuilt archives in 0.7.0; the archives keep the
 layout `terrane`, `terrane-mcp`, `LICENSE`, `README.md`. Build `terrane-app`
 from source as above.
 
 ## Install
 
-Prebuilt archives are on the [Releases page](https://github.com/opencodepers/terrane/releases/tag/v0.6.0):
+Prebuilt archives are on the [Releases page](https://github.com/opencodepers/terrane/releases/tag/v0.7.0):
 
 | Platform | Asset |
 | --- | --- |
-| Linux x86_64 | `terrane-v0.6.0-linux-x86_64.tar.gz` |
-| macOS arm64 (Apple silicon) | `terrane-v0.6.0-macos-arm64.tar.gz` |
-| Windows x86_64 | `terrane-v0.6.0-windows-x86_64.zip` |
-| Source | `terrane-v0.6.0-source.tar.gz` |
+| Linux x86_64 | `terrane-v0.7.0-linux-x86_64.tar.gz` |
+| macOS arm64 (Apple silicon) | `terrane-v0.7.0-macos-arm64.tar.gz` |
+| Windows x86_64 | `terrane-v0.7.0-windows-x86_64.zip` |
+| Source | `terrane-v0.7.0-source.tar.gz` |
 
-Each archive has a `.sha256` file and `terrane-v0.6.0-SHA256SUMS.txt` lists all
+Each archive has a `.sha256` file and `terrane-v0.7.0-SHA256SUMS.txt` lists all
 four. Unpack, then check the binary:
 
 ```bash
-tar -xzf terrane-v0.6.0-linux-x86_64.tar.gz
-./terrane-v0.6.0-linux-x86_64/terrane --version   # terrane 0.6.0
+tar -xzf terrane-v0.7.0-linux-x86_64.tar.gz
+./terrane-v0.7.0-linux-x86_64/terrane --version   # terrane 0.7.0
 ```
 
 The archives contain `terrane` and `terrane-mcp` (plus `LICENSE` and this
@@ -241,23 +249,46 @@ terrane brush --in graph.terrane --out brushed.terrane \
 terrane maps --in alpine.terrane --out-dir maps
 terrane render --in alpine.terrane --out alpine.png --mode colour --width 1440 --height 900
 
-# MCP server over stdio (38 tools)
+# Interchange exports and tiles (0.7.0)
+terrane export --in alpine.terrane --out alpine.exr --format exr32 --map height --json
+terrane export --in alpine.terrane --out alpine-geo.tif --format geotiff32 --map height \
+  --origin-x 500000 --origin-y 4200000 --pixel-size 4 --json
+terrane tile build --out-dir tiles --cols 2 --rows 2 --tile-size 512 \
+  --generator fbm --seed 21 --frequency 3.4 --octaves 8 --json
+terrane tile combine --in-dir tiles --out tiled.terrane --json
+terrane tile split --in tiled.terrane --out-dir parts --cols 4 --rows 4 --json
+terrane tile render --in-dir tiles --out-dir renders --width 720 --height 450 \
+  --jobs 2 --mosaic mosaic.png --json
+
+# MCP server over stdio (42 tools)
 terrane mcp
 ```
 
 All commands accept `--json`. `terrane batch --file plan.json` runs a list of
 jobs in one process, including `graph`, `brush`, `mask`, `splat`, `texture`,
-`albedo`, `river`, `road`, `object`, `prompt` and `bake` jobs. See
+`albedo`, `river`, `road`, `object`, `prompt`, `tile` and `bake` jobs. See
 [docs/CLI.md](docs/CLI.md), [docs/MCP.md](docs/MCP.md),
-[docs/PROMPT.md](docs/PROMPT.md) and [docs/SPEC.md](docs/SPEC.md) for the
-prompt, carving, object, texture, albedo, mask, splat and graph schemas.
+[docs/PROMPT.md](docs/PROMPT.md), [docs/INTERCHANGE.md](docs/INTERCHANGE.md)
+and [docs/SPEC.md](docs/SPEC.md) for the prompt, interchange, tile, carving,
+object, texture, albedo, mask, splat and graph schemas.
 
 ## Showcase
 
-All 40 images come from the release binary through
+All 43 images come from the release binary through
 [`scripts/build-showcase.sh`](scripts/build-showcase.sh). The editor images are
 rendered by `terrane-app --snapshot` with the same layout and draw code as the
 window.
+
+New in 0.7.0 (tiled build, tile render farm mosaic and georeferenced map preview):
+
+| Tiled 2048x2048 world built as 2x2 tiles, combined and rendered | Tile render farm mosaic (2x2 tiles, 2 jobs) |
+| --- | --- |
+| ![Tiled world](examples/renders/tiled-world.png) | ![Tile mosaic](examples/renders/tiled-mosaic.png) |
+
+GeoTIFF-style export preview (shaded map of the same tiled world; the GeoTIFF
+height file itself is written by `terrane export --format geotiff32`):
+
+![GeoTIFF map preview](examples/renders/geotiff-map-preview.png)
 
 New in 0.6.0 (prompt-built scenes and the editor Prompt panel):
 
@@ -366,6 +397,17 @@ Prompt to heightmap (0.6.0, same VM, offline rules and mock loopback model; no r
 | Deterministic repeat 512x512 | 3.2 s, byte-identical project files |
 | `info` load prompt-built 1024x1024 project (37.8 MB) | 87 ms |
 
+Interchange and tiles (0.7.0, same VM, release binary; renders on llvmpipe):
+
+| Task (Freebuff cloud VM: 2 vCPU Ryzen 7 3800X, 3.8 GiB RAM) | Time |
+| --- | --- |
+| Export 1024x1024 height: `exr16` / `exr32` / `tiff16` / `tiff32` / `geotiff32` | 61 / 89 / 112 / 60 / 61 ms wall |
+| Export 1024x1024 raw flow: `exr32` / `tiff32` | 54 / 58 ms wall |
+| `tile build` 4096x4096 as 4x4 tiles of 1024 (16 tiles, 65 MiB) | 6.95 s wall, peak RSS 31 MiB |
+| `tile combine` 16 tiles into one 4096x4096 project (67.1 MB) | 287 ms wall, peak RSS 203 MiB |
+| `tile split` 4096x4096 into 4x4 tiles | 590 ms wall, peak RSS 143 MiB |
+| `tile render` 2x2 tiles of 512 at 720x450, `--jobs 1` / `--jobs 2` (llvmpipe) | 1.65 s / 1.48 s wall |
+
 Carving, mesh objects and object renders (0.5.0, same VM, 1024x1024 base):
 
 | Task (Freebuff cloud VM: 2 vCPU Ryzen 7 3800X, 3.8 GiB RAM, llvmpipe) | Time |
@@ -451,6 +493,24 @@ Hardware GPU timing (render or editor) has **not** been measured.
   `remove` deletes only the stored spec (it does not restore terrain), and
   erosion masks that make carved roads and rivers resist later erosion do not
   exist yet. Carving stores at most one combined mask per call.
+- **Interchange limits.** EXR and TIFF exports are uncompressed only: scanline
+  OpenEXR (half or float) and classic TIFF (unsigned 16-bit or float32, one
+  strip per row). There is no EXR/TIFF compression, no tiled EXR, no BigTIFF
+  and no arbitrary EPSG code (GeoTIFF uses a user-defined projected CRS in
+  metres). `tiff16`/`geotiff16` are unsigned 16-bit and support height, shaded
+  and colour only. Shaded and colour rasters come from the 8-bit maps scaled
+  to `0..1`, not recomputed at float precision. No external viewer, GIS tool
+  or EXR tool was installed in the VM, so files were verified with independent
+  parser tests only; third-party application compatibility was not tested.
+- **Tiled build limits.** Tiled builds evaluate generators and operations at
+  global coordinates and do not run erosion; erosion is non-local and would
+  need halo exchange. Total world is capped at 8192x8192 so a set can always
+  be combined into a v5 project, and each tile is at least 16x16. `AutoLevel`
+  uses a shared 128x128 global sample, so tiles match at borders but a single
+  full-world run may stretch slightly differently. Split/combine copies heights
+  and erosion maps only; graph, masks, splat, textures, albedo, rivers, roads
+  and objects stay out of tiles. The render farm is single-machine: no
+  cross-machine queue, no partial-tile resume and no automatic retry.
 - **Prompt limits.** The offline path is deterministic keyword matching over a
   small fixed vocabulary (see `docs/PROMPT.md`). It is not language
   understanding: unknown descriptions fall back to `rolling-hills`, and plans
@@ -476,7 +536,7 @@ Hardware GPU timing (render or editor) has **not** been measured.
   dialog; graph parameter rows have no scrolling, so long lists show the rows
   that fit above the status line at the 960x640 minimum.
 - **Platforms.** The Linux archive was unpacked and run on this VM
-  (`terrane --version` prints `terrane 0.6.0`). The macOS arm64 and Windows
+  (`terrane --version` prints `terrane 0.7.0`). The macOS arm64 and Windows
   x86_64 archives are built by GitHub Actions runners and were not executed on
   this VM, so they are unverified at runtime. Binaries are not code-signed or
   notarised. The prebuilt archives contain `terrane` and `terrane-mcp`;
@@ -505,13 +565,14 @@ Hardware GPU timing (render or editor) has **not** been measured.
 
 ## Documentation
 
-- [docs/SPEC.md](docs/SPEC.md) - formats (v1 to v5), prompt plans, carving, mesh object, texture, albedo, mask and splat schema, graph schema, brush formulas, algorithms and guarantees
+- [docs/SPEC.md](docs/SPEC.md) - formats (v1 to v5), prompt plans, interchange rasters, tile sets, carving, mesh object, texture, albedo, mask and splat schema, graph schema, brush formulas, algorithms and guarantees
+- [docs/INTERCHANGE.md](docs/INTERCHANGE.md) - EXR/TIFF/GeoTIFF headers and limits, tiled builds, split/combine and the render farm
 - [docs/PROMPT.md](docs/PROMPT.md) - prompt rules, presets, local model setup, disclosure and proposal schema
 - [docs/ROADMAP.md](docs/ROADMAP.md) - what shipped and what ships next, up to v1.0.0
-- [docs/CHANGELOG.md](docs/CHANGELOG.md) - release notes for 0.6.0, 0.5.0, 0.4.0, 0.3.0, 0.2.0 and 0.1.0
+- [docs/CHANGELOG.md](docs/CHANGELOG.md) - release notes for 0.7.0, 0.6.0, 0.5.0, 0.4.0, 0.3.0, 0.2.0 and 0.1.0
 - [docs/DECISIONS.md](docs/DECISIONS.md) - design choices and why
 - [docs/CLI.md](docs/CLI.md) - every command and flag
-- [docs/MCP.md](docs/MCP.md) - MCP protocol and all 38 tools
+- [docs/MCP.md](docs/MCP.md) - MCP protocol and all 42 tools
 - [docs/PERFORMANCE.md](docs/PERFORMANCE.md) - benchmark method and full results
 - [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) - build, test and style rules
 - [docs/BRAND.md](docs/BRAND.md) - Meridian palette, editor look and brand rules

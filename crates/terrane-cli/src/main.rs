@@ -12,15 +12,17 @@ static QUIET: AtomicBool = AtomicBool::new(false);
 fn print_enabled() -> bool {
     !QUIET.load(Ordering::Relaxed)
 }
+use terrane_core::interchange::{self, GeoRef, RasterFormat};
 use terrane_core::maps::{self, MapKind};
+use terrane_core::tile;
 use terrane_core::{
     apply_brush, apply_mask_op_sized, bake_color, blend_generated_with_mask, carve_rivers,
     carve_roads, erode_hydraulic_masked, erode_thermal_masked, format, generate, load_mask_png,
     load_obj_file, mesh, paint_mask, presets, strata_hardness, AlbedoConfig, AlbedoKind,
     AlbedoLayer, BlendMode, BrushStroke, BrushTool, CutFillMode, ErosionParams, Heightfield,
     LayerMask, MaskCombine, MaskGenerator, MaskLayer, MaskOp, MeshObject, MeshObjectKind, Meta,
-    NodeGraph, NormalConfig, RiverSpec, RoadSpec, RoughnessConfig, SplatMap, Texture, TextureKind,
-    TextureRef, ThermalParams,
+    NodeGraph, NormalConfig, Pipeline, RiverSpec, RoadSpec, RoughnessConfig, SplatMap, Texture,
+    TextureKind, TextureRef, ThermalParams,
 };
 
 #[derive(Parser, Debug)]
@@ -83,6 +85,8 @@ enum Command {
     Presets(PresetsArgs),
     /// Turn a text description into a proposed heightmap plan (offline rules or a local model)
     Prompt(PromptArgs),
+    /// Build, split, combine and render tiled terrain sets
+    Tile(TileArgs),
 }
 
 #[derive(Args, Debug)]
@@ -363,12 +367,21 @@ struct ExportArgs {
     /// Output file
     #[arg(long)]
     out: PathBuf,
-    /// Format: png16, png8, raw16, raw32, obj, stl
+    /// Format: png16, png8, raw16, raw32, obj, stl, exr16, exr32, tiff16, tiff32, geotiff16, geotiff32
     #[arg(long)]
     format: String,
-    /// Map for png8: height, shaded, colour, albedo, flow, erosion, deposition, wetness
+    /// Map for png8 and raster formats: height, shaded, colour, albedo, flow, erosion, deposition, wetness
     #[arg(long)]
     map: Option<String>,
+    /// GeoTIFF easting of the top-left pixel corner (metres, default 0)
+    #[arg(long, default_value_t = 0.0)]
+    origin_x: f64,
+    /// GeoTIFF northing of the top-left pixel corner (metres, default 0)
+    #[arg(long, default_value_t = 0.0)]
+    origin_y: f64,
+    /// GeoTIFF pixel size in metres (default world_size_m / width)
+    #[arg(long)]
+    pixel_size: Option<f64>,
     /// Mesh vertex stride (default automatic)
     #[arg(long)]
     stride: Option<usize>,
@@ -1167,6 +1180,199 @@ struct PromptArgs {
     /// Grid height for --apply (overrides --size)
     #[arg(long)]
     height: Option<usize>,
+    /// Print JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct TileArgs {
+    #[command(subcommand)]
+    command: TileCommand,
+}
+
+#[derive(Subcommand, Debug)]
+enum TileCommand {
+    /// Build a seamless tile set from a generator pipeline
+    Build(TileBuildArgs),
+    /// Split a .terrane project into tiles
+    Split(TileSplitArgs),
+    /// Combine a tile set into one .terrane project
+    Combine(TileCombineArgs),
+    /// Render a tile set to PNGs with resume, jobs and optional mosaic
+    Render(TileRenderArgs),
+}
+
+#[derive(Args, Debug)]
+struct TileBuildArgs {
+    /// Output folder for tiles and tiles.json
+    #[arg(long)]
+    out_dir: PathBuf,
+    /// File name prefix for tile files (default tile)
+    #[arg(long)]
+    prefix: Option<String>,
+    /// Number of tile columns
+    #[arg(long, default_value_t = 2)]
+    cols: usize,
+    /// Number of tile rows
+    #[arg(long, default_value_t = 2)]
+    rows: usize,
+    /// Square tile size in samples
+    #[arg(long, default_value_t = 512)]
+    tile_size: usize,
+    /// Tile width in samples (overrides --tile-size)
+    #[arg(long)]
+    tile_width: Option<usize>,
+    /// Tile height in samples (overrides --tile-size)
+    #[arg(long)]
+    tile_height: Option<usize>,
+    /// Generator: fbm, ridged, billow, domain_warp, island, terraces, gradient
+    #[arg(long, default_value = "fbm")]
+    generator: String,
+    /// Generator seed
+    #[arg(long)]
+    seed: Option<u64>,
+    /// Terrain name
+    #[arg(long)]
+    name: Option<String>,
+    /// World size in metres
+    #[arg(long)]
+    world_size: Option<f32>,
+    /// Height scale in metres
+    #[arg(long)]
+    height_scale: Option<f32>,
+    /// Sea level in metres
+    #[arg(long)]
+    sea_level: Option<f32>,
+    /// Base frequency in cycles across the whole world
+    #[arg(long)]
+    frequency: Option<f32>,
+    /// Number of octaves
+    #[arg(long)]
+    octaves: Option<u32>,
+    /// Frequency multiplier per octave
+    #[arg(long)]
+    lacunarity: Option<f32>,
+    /// Amplitude multiplier per octave
+    #[arg(long)]
+    gain: Option<f32>,
+    /// Constant offset
+    #[arg(long)]
+    offset: Option<f32>,
+    /// Domain warp strength (domain_warp, island)
+    #[arg(long)]
+    warp_strength: Option<f32>,
+    /// Domain warp frequency
+    #[arg(long)]
+    warp_frequency: Option<f32>,
+    /// Operations as a JSON array
+    #[arg(long)]
+    ops: Option<String>,
+    /// Operations JSON file
+    #[arg(long)]
+    ops_file: Option<PathBuf>,
+    /// Print JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct TileSplitArgs {
+    /// Input .terrane project
+    #[arg(long = "in")]
+    input: PathBuf,
+    /// Output folder for tiles and tiles.json
+    #[arg(long)]
+    out_dir: PathBuf,
+    /// Number of tile columns
+    #[arg(long, default_value_t = 2)]
+    cols: usize,
+    /// Number of tile rows
+    #[arg(long, default_value_t = 2)]
+    rows: usize,
+    /// File name prefix for tile files (default tile)
+    #[arg(long)]
+    prefix: Option<String>,
+    /// Print JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct TileCombineArgs {
+    /// Folder with tiles.json and tile files
+    #[arg(long)]
+    in_dir: PathBuf,
+    /// Output .terrane project
+    #[arg(long)]
+    out: PathBuf,
+    /// Print JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct TileRenderArgs {
+    /// Folder with tiles.json and tile files
+    #[arg(long)]
+    in_dir: PathBuf,
+    /// Output folder for PNG files and render-manifest.json
+    #[arg(long)]
+    out_dir: PathBuf,
+    /// Output width per tile in pixels
+    #[arg(long, default_value_t = 1280)]
+    width: u32,
+    /// Output height per tile in pixels
+    #[arg(long, default_value_t = 800)]
+    height: u32,
+    /// Render mode: colour, shaded, wireframe
+    #[arg(long, default_value = "colour")]
+    mode: String,
+    /// Camera compass azimuth in degrees
+    #[arg(long, default_value_t = 205.0)]
+    azimuth: f32,
+    /// Camera elevation in degrees
+    #[arg(long, default_value_t = 30.0)]
+    elevation: f32,
+    /// Zoom (1 fits the tile, 2.5 is a close-up)
+    #[arg(long, default_value_t = 1.0)]
+    zoom: f32,
+    /// Target X within the tile (0 to 1)
+    #[arg(long, default_value_t = 0.5)]
+    target_x: f32,
+    /// Target Z within the tile (0 to 1)
+    #[arg(long, default_value_t = 0.5)]
+    target_z: f32,
+    /// Sun azimuth in degrees (compass)
+    #[arg(long, default_value_t = 295.0)]
+    sun_azimuth: f32,
+    /// Sun altitude in degrees
+    #[arg(long, default_value_t = 30.0)]
+    sun_altitude: f32,
+    /// Vertical exaggeration
+    #[arg(long, default_value_t = 1.0)]
+    exaggeration: f32,
+    /// Do not draw the sea plane
+    #[arg(long)]
+    no_water: bool,
+    /// Exposure multiplier
+    #[arg(long, default_value_t = 1.0)]
+    exposure: f32,
+    /// Haze (0 to 1)
+    #[arg(long, default_value_t = 0.35)]
+    haze: f32,
+    /// Backend: auto, vulkan, gl
+    #[arg(long, default_value = "auto")]
+    backend: String,
+    /// Worker threads (1 renders sequentially in the calling thread)
+    #[arg(long, default_value_t = 1)]
+    jobs: usize,
+    /// Re-render tiles even when their PNG already exists
+    #[arg(long)]
+    force: bool,
+    /// Optional stitched mosaic PNG of all rendered tiles
+    #[arg(long)]
+    mosaic: Option<PathBuf>,
     /// Print JSON
     #[arg(long)]
     json: bool,
@@ -4228,6 +4434,7 @@ fn cmd_export(args: ExportArgs) -> Result<Value> {
     let started = Instant::now();
     let mut stride_used: Option<usize> = None;
     let mut map_used: Option<String> = None;
+    let mut raster_info: Option<terrane_core::RasterInfo> = None;
     match fmt.as_str() {
         "png16" => maps::save_heightmap_png(&hf, &args.out).map_err(|e| anyhow!("{e}"))?,
         "png8" => {
@@ -4279,8 +4486,27 @@ fn cmd_export(args: ExportArgs) -> Result<Value> {
                 mesh::export_stl(&hf, &args.out, stride).map_err(|e| anyhow!("{e}"))?;
             }
         }
+        "exr16" | "exr32" | "tiff16" | "tiff32" | "geotiff16" | "geotiff32" => {
+            let rf = RasterFormat::parse(&fmt).map_err(|e| anyhow!("{e}"))?;
+            let map_name = args.map.as_deref().unwrap_or("height");
+            let kind = MapKind::parse(map_name).map_err(|e| anyhow!("{e}"))?;
+            let georef = if rf.is_georeferenced() {
+                Some(
+                    GeoRef::from_heightfield(&hf, args.origin_x, args.origin_y, args.pixel_size)
+                        .map_err(|e| anyhow!("{e}"))?,
+                )
+            } else {
+                None
+            };
+            let info = interchange::write_raster(&args.out, &hf, rf, kind, georef)
+                .map_err(|e| anyhow!("{e}"))?;
+            map_used = Some(kind.name().to_string());
+            raster_info = Some(info);
+        }
         other => {
-            bail!("unknown export format '{other}' (choose png16, png8, raw16, raw32, obj, stl)")
+            bail!(
+                "unknown export format '{other}' (choose png16, png8, raw16, raw32, obj, stl, exr16, exr32, tiff16, tiff32, geotiff16, geotiff32)"
+            )
         }
     }
     let elapsed = started.elapsed().as_secs_f64() * 1000.0;
@@ -4292,6 +4518,16 @@ fn cmd_export(args: ExportArgs) -> Result<Value> {
         "map": map_used,
         "stride": stride_used,
         "objects": if matches!(fmt.as_str(), "obj" | "stl") && !args.no_objects { project.objects.len() } else { 0 },
+        "channels": raster_info.as_ref().map(|i| i.channels),
+        "sample": raster_info.as_ref().map(|i| i.sample),
+        "georeferenced": raster_info.as_ref().map(|i| i.georeferenced),
+        "origin_x": if raster_info.as_ref().is_some_and(|i| i.georeferenced) { Some(args.origin_x) } else { None },
+        "origin_y": if raster_info.as_ref().is_some_and(|i| i.georeferenced) { Some(args.origin_y) } else { None },
+        "pixel_size": if raster_info.as_ref().is_some_and(|i| i.georeferenced) {
+            args.pixel_size.or(Some(hf.meta.world_size_m as f64 / hf.width as f64))
+        } else {
+            None
+        },
         "bytes": bytes,
         "elapsed_ms": elapsed,
     });
@@ -4729,6 +4965,7 @@ fn cmd_batch(args: BatchArgs) -> Result<Value> {
                 || cmd == "river"
                 || cmd == "road"
                 || cmd == "object"
+                || cmd == "tile"
             {
                 let action = obj
                     .get("action")
@@ -4776,6 +5013,299 @@ fn cmd_batch(args: BatchArgs) -> Result<Value> {
     Ok(value)
 }
 
+fn cmd_tile_build(args: TileBuildArgs) -> Result<Value> {
+    let (tw, th) = size_of(args.tile_size, args.tile_width, args.tile_height);
+    if args.ops.is_some() && args.ops_file.is_some() {
+        bail!("use either --ops or --ops-file, not both");
+    }
+    let started = Instant::now();
+    let seed = args.seed.unwrap_or(1);
+    let mut gm = Map::new();
+    gm.insert("generator".into(), json!(args.generator));
+    gm.insert("seed".into(), json!(seed));
+    let opts: [(&str, Option<Value>); 10] = [
+        ("frequency", args.frequency.map(|v| json!(v))),
+        ("octaves", args.octaves.map(|v| json!(v))),
+        ("lacunarity", args.lacunarity.map(|v| json!(v))),
+        ("gain", args.gain.map(|v| json!(v))),
+        ("offset", args.offset.map(|v| json!(v))),
+        ("warp_strength", args.warp_strength.map(|v| json!(v))),
+        ("warp_frequency", args.warp_frequency.map(|v| json!(v))),
+        ("base_frequency", None),
+        ("base_octaves", None),
+        ("mask", None),
+    ];
+    for (k, v) in opts {
+        if let Some(v) = v {
+            gm.insert(k.into(), v);
+        }
+    }
+    let generator =
+        terrane_mcp::generator_from_args(&Value::Object(gm)).map_err(|e| anyhow!("{e}"))?;
+    let operations = match (&args.ops, &args.ops_file) {
+        (None, None) => Vec::new(),
+        (Some(t), None) => {
+            let v: Value = serde_json::from_str(t)
+                .with_context(|| "operations must be valid JSON".to_string())?;
+            let mut m = Map::new();
+            m.insert("operations".into(), v);
+            terrane_mcp::ops_from_args(&Value::Object(m)).map_err(|e| anyhow!("{e}"))?
+        }
+        (None, Some(p)) => {
+            let text = std::fs::read_to_string(p)
+                .with_context(|| format!("cannot read {}", p.display()))?;
+            let v: Value = serde_json::from_str(&text)
+                .with_context(|| "operations file must be valid JSON".to_string())?;
+            let mut m = Map::new();
+            m.insert("operations".into(), v);
+            terrane_mcp::ops_from_args(&Value::Object(m)).map_err(|e| anyhow!("{e}"))?
+        }
+        _ => bail!("use either --ops or --ops-file, not both"),
+    };
+    let pipeline = Pipeline {
+        generator,
+        operations,
+    };
+    let meta = Meta {
+        name: args.name.unwrap_or_else(|| "tiled-world".to_string()),
+        world_size_m: args.world_size.unwrap_or(4096.0),
+        height_scale_m: args.height_scale.unwrap_or(800.0),
+        sea_level_m: args.sea_level.unwrap_or(0.0),
+        seed,
+    };
+    let prefix = args.prefix.as_deref().unwrap_or("tile");
+    let manifest = tile::build_tile_set(
+        &pipeline,
+        args.cols,
+        args.rows,
+        tw,
+        th,
+        meta,
+        &args.out_dir,
+        prefix,
+    )
+    .map_err(|e| anyhow!("{e}"))?;
+    let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+    let value = json!({
+        "out_dir": args.out_dir.display().to_string(),
+        "manifest": args.out_dir.join(tile::TILE_MANIFEST_FILE).display().to_string(),
+        "format": manifest.format,
+        "version": manifest.version,
+        "cols": manifest.cols,
+        "rows": manifest.rows,
+        "tile_width": manifest.tile_width,
+        "tile_height": manifest.tile_height,
+        "world_width": manifest.world_width,
+        "world_height": manifest.world_height,
+        "tile_count": manifest.tiles.len(),
+        "tiles": manifest.tiles,
+        "meta": manifest.meta,
+        "peak_tile_bytes": tw * th * 4,
+        "generator": args.generator,
+        "elapsed_ms": elapsed,
+    });
+    if !print_enabled() {
+        return Ok(value);
+    }
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&value)?);
+    } else {
+        println!(
+            "Built {} tiles ({}x{} of {}x{}) in {} in {:.0} ms",
+            value["tile_count"],
+            manifest.cols,
+            manifest.rows,
+            manifest.tile_width,
+            manifest.tile_height,
+            args.out_dir.display(),
+            elapsed
+        );
+    }
+    Ok(value)
+}
+
+fn cmd_tile_split(args: TileSplitArgs) -> Result<Value> {
+    let started = Instant::now();
+    let project = format::load_project(&args.input)
+        .with_context(|| format!("cannot load {}", args.input.display()))?;
+    let hf = &project.heightfield;
+    let (tw, th, tiles) =
+        tile::split_heightfield_tiles(hf, args.cols, args.rows).map_err(|e| anyhow!("{e}"))?;
+    let prefix = args.prefix.as_deref().unwrap_or("tile");
+    let manifest = tile::write_tile_set(
+        &args.out_dir,
+        prefix,
+        args.cols,
+        args.rows,
+        tw,
+        th,
+        hf.meta.clone(),
+        &tiles,
+    )
+    .map_err(|e| anyhow!("{e}"))?;
+    let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+    let value = json!({
+        "input": args.input.display().to_string(),
+        "out_dir": args.out_dir.display().to_string(),
+        "manifest": args.out_dir.join(tile::TILE_MANIFEST_FILE).display().to_string(),
+        "format": manifest.format,
+        "version": manifest.version,
+        "cols": manifest.cols,
+        "rows": manifest.rows,
+        "tile_width": manifest.tile_width,
+        "tile_height": manifest.tile_height,
+        "world_width": manifest.world_width,
+        "world_height": manifest.world_height,
+        "tile_count": manifest.tiles.len(),
+        "has_maps": !hf.maps.is_empty(),
+        "tiles": manifest.tiles,
+        "meta": manifest.meta,
+        "elapsed_ms": elapsed,
+    });
+    if !print_enabled() {
+        return Ok(value);
+    }
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&value)?);
+    } else {
+        println!(
+            "Split {} into {} tiles ({}x{} of {}x{}) in {} in {:.0} ms{}",
+            args.input.display(),
+            manifest.tiles.len(),
+            manifest.cols,
+            manifest.rows,
+            manifest.tile_width,
+            manifest.tile_height,
+            args.out_dir.display(),
+            elapsed,
+            if !hf.maps.is_empty() {
+                ", with maps"
+            } else {
+                ""
+            }
+        );
+    }
+    Ok(value)
+}
+
+fn cmd_tile_combine(args: TileCombineArgs) -> Result<Value> {
+    let started = Instant::now();
+    let (manifest, tiles) = tile::load_tiles_from_dir(&args.in_dir).map_err(|e| anyhow!("{e}"))?;
+    let combined = tile::combine_heightfield_tiles(&tiles, manifest.cols, manifest.rows)
+        .map_err(|e| anyhow!("{e}"))?;
+    let width = combined.width;
+    let height = combined.height;
+    let has_maps = !combined.maps.is_empty();
+    let mut project = terrane_core::Project::new(combined);
+    project.heightfield.meta = manifest.meta.clone();
+    format::save_project(&args.out, &project).map_err(|e| anyhow!("{e}"))?;
+    let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+    let bytes = std::fs::metadata(&args.out)?.len();
+    let value = json!({
+        "in_dir": args.in_dir.display().to_string(),
+        "output": args.out.display().to_string(),
+        "format": manifest.format,
+        "version": manifest.version,
+        "cols": manifest.cols,
+        "rows": manifest.rows,
+        "tile_count": tiles.len(),
+        "width": width,
+        "height": height,
+        "world_width": width,
+        "world_height": height,
+        "has_maps": has_maps,
+        "meta": project.heightfield.meta,
+        "bytes": bytes,
+        "elapsed_ms": elapsed,
+    });
+    if !print_enabled() {
+        return Ok(value);
+    }
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&value)?);
+    } else {
+        println!(
+            "Combined {} tiles into {} ({}x{}) in {:.0} ms",
+            tiles.len(),
+            args.out.display(),
+            width,
+            height,
+            elapsed
+        );
+    }
+    Ok(value)
+}
+
+fn cmd_tile_render(args: TileRenderArgs) -> Result<Value> {
+    let mode = match args.mode.to_ascii_lowercase().as_str() {
+        "colour" | "color" => terrane_render::RenderMode::Colour,
+        "shaded" | "shade" | "clay" => terrane_render::RenderMode::Shaded,
+        "wireframe" | "wire" => terrane_render::RenderMode::Wireframe,
+        other => bail!("unknown render mode '{other}' (choose colour, shaded, wireframe)"),
+    };
+    let backend = match args.backend.to_ascii_lowercase().as_str() {
+        "auto" => terrane_render::RenderBackend::Auto,
+        "vulkan" | "vk" => terrane_render::RenderBackend::Vulkan,
+        "gl" | "opengl" => terrane_render::RenderBackend::Gl,
+        other => bail!("unknown render backend '{other}' (choose auto, vulkan, gl)"),
+    };
+    let render = terrane_render::RenderOptions {
+        width: args.width,
+        height: args.height,
+        mode,
+        azimuth: args.azimuth,
+        elevation: args.elevation,
+        zoom: args.zoom,
+        target_x: args.target_x,
+        target_z: args.target_z,
+        target_height: None,
+        fov_deg: 40.0,
+        sun_azimuth: args.sun_azimuth,
+        sun_altitude: args.sun_altitude,
+        exaggeration: args.exaggeration,
+        show_water: !args.no_water,
+        wire_stride: None,
+        exposure: args.exposure,
+        haze: args.haze,
+        backend,
+        material: None,
+        objects: Vec::new(),
+    };
+    let opts = terrane_render::TileFarmOptions {
+        render,
+        jobs: args.jobs,
+        force: args.force,
+        mosaic: args.mosaic.clone(),
+    };
+    let report = terrane_render::render_tile_farm(&args.in_dir, &args.out_dir, &opts)
+        .map_err(|e| anyhow!("{e}"))?;
+    let value = serde_json::to_value(&report)?;
+    if !print_enabled() {
+        return Ok(value);
+    }
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&value)?);
+    } else {
+        println!(
+            "Rendered {} tiles, skipped {} ({}x{} each, jobs {}) in {:.0} ms on {} [{}]{}",
+            report.rendered,
+            report.skipped,
+            report.width,
+            report.height,
+            report.jobs,
+            report.elapsed_ms,
+            report.adapter,
+            report.backend,
+            report
+                .mosaic
+                .as_ref()
+                .map(|m| format!(", mosaic {m}"))
+                .unwrap_or_default()
+        );
+    }
+    Ok(value)
+}
+
 fn run(cli: Cli) -> Result<Option<Value>> {
     match cli.command {
         Command::New(a) => Ok(Some(cmd_new(a)?)),
@@ -4789,6 +5319,12 @@ fn run(cli: Cli) -> Result<Option<Value>> {
         Command::SetMeta(a) => Ok(Some(cmd_set_meta(a)?)),
         Command::Presets(a) => Ok(Some(cmd_presets(a)?)),
         Command::Prompt(a) => Ok(Some(cmd_prompt(a)?)),
+        Command::Tile(a) => Ok(Some(match a.command {
+            TileCommand::Build(b) => cmd_tile_build(b)?,
+            TileCommand::Split(s) => cmd_tile_split(s)?,
+            TileCommand::Combine(c) => cmd_tile_combine(c)?,
+            TileCommand::Render(r) => cmd_tile_render(r)?,
+        })),
         Command::Graph(a) => Ok(Some(match a.command {
             GraphCommand::Validate(v) => cmd_graph_validate(v)?,
             GraphCommand::Run(r) => cmd_graph_run(r)?,
