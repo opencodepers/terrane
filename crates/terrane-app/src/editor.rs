@@ -792,6 +792,8 @@ impl Editor {
             NodeKind::Operation { .. } => "op",
             NodeKind::Erosion { .. } => "ero",
             NodeKind::Thermal { .. } => "thm",
+            NodeKind::Process { .. } => "proc",
+            NodeKind::Plugin { .. } => "plug",
             NodeKind::MaskGenerator { .. } => "mgen",
             NodeKind::MaskOperation { .. } => "mop",
             NodeKind::Output => "out",

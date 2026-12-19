@@ -9,11 +9,13 @@
 use crate::erosion::{
     erode_hydraulic_masked, erode_thermal_masked, strata_hardness, ErosionParams, ThermalParams,
 };
+use crate::erosion_extra::ProcessParams;
 use crate::generator::{apply_op, Generator, Op, OpInputs};
 use crate::heightfield::{Heightfield, Meta};
 use crate::mask::{
     apply_mask_op_sized, blend_generated_with_mask, MaskGenerator, MaskLayer, MaskOp,
 };
+use crate::plugin::{apply_plugin, PluginParams};
 use crate::{Result, TerraneError};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
@@ -102,6 +104,19 @@ pub enum NodeKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         strata: Option<u32>,
     },
+    /// Extended process operator: fluvial, coastal, wind, glacial, snow or debris.
+    Process {
+        /// Operator and its parameters (including the seed).
+        params: ProcessParams,
+    },
+    /// Sandboxed WebAssembly plugin operator; outputs the modified heightfield.
+    Plugin {
+        /// Path to the plugin `.wasm` or `.wat` file.
+        plugin: String,
+        /// Parameters passed to the plugin.
+        #[serde(default)]
+        params: PluginParams,
+    },
     /// Mask generator; outputs a mask grid.
     MaskGenerator {
         /// Mask generator and its parameters.
@@ -126,6 +141,8 @@ impl NodeKind {
             NodeKind::Operation { .. } => "operation",
             NodeKind::Erosion { .. } => "erosion",
             NodeKind::Thermal { .. } => "thermal",
+            NodeKind::Process { .. } => "process",
+            NodeKind::Plugin { .. } => "plugin",
             NodeKind::MaskGenerator { .. } => "mask_generator",
             NodeKind::MaskOperation { .. } => "mask_operation",
             NodeKind::Output => "output",
@@ -174,7 +191,10 @@ impl NodeKind {
                 }
                 ports
             }
-            NodeKind::Erosion { .. } | NodeKind::Thermal { .. } => vec![
+            NodeKind::Erosion { .. }
+            | NodeKind::Thermal { .. }
+            | NodeKind::Process { .. }
+            | NodeKind::Plugin { .. } => vec![
                 Port::new("height", PortType::Heightfield),
                 Port::new("mask", PortType::MaskField),
             ],
@@ -188,7 +208,9 @@ impl NodeKind {
             NodeKind::Generator { .. }
             | NodeKind::Operation { .. }
             | NodeKind::Erosion { .. }
-            | NodeKind::Thermal { .. } => vec![Port::new("height", PortType::Heightfield)],
+            | NodeKind::Thermal { .. }
+            | NodeKind::Process { .. }
+            | NodeKind::Plugin { .. } => vec![Port::new("height", PortType::Heightfield)],
             NodeKind::Scalar { .. } => vec![Port::new("value", PortType::Scalar)],
             NodeKind::Mask { .. } => vec![Port::new("value", PortType::Mask)],
             NodeKind::MaskGenerator { .. } | NodeKind::MaskOperation { .. } => {
@@ -230,6 +252,15 @@ impl NodeKind {
                     }
                 }
                 Ok(())
+            }
+            NodeKind::Process { params } => params.validate(),
+            NodeKind::Plugin { plugin, params } => {
+                if plugin.trim().is_empty() {
+                    return Err(TerraneError::Invalid(
+                        "graph: plugin node needs a non-empty plugin path".to_string(),
+                    ));
+                }
+                params.validate()
             }
             NodeKind::MaskGenerator { generator } => generator.validate(),
             NodeKind::MaskOperation { op } => op.validate(),
@@ -721,6 +752,39 @@ impl NodeGraph {
                         hardness.as_deref(),
                         mask.as_ref().map(|m| m.data.as_slice()),
                     )?;
+                    EvalValue::Height(hf)
+                }
+                NodeKind::Process { params } => {
+                    let mut hf = height_input("height")?;
+                    let mask = mask_field_input("mask")?;
+                    let before = hf.data.clone();
+                    params.apply_masked(&mut hf, mask.as_ref().map(|m| m.data.as_slice()))?;
+                    if let Some(m) = &mask {
+                        for (i, v) in hf.data.iter_mut().enumerate() {
+                            let m = m.data[i].clamp(0.0, 1.0);
+                            *v = before[i] + (*v - before[i]) * m;
+                        }
+                    }
+                    EvalValue::Height(hf)
+                }
+                NodeKind::Plugin { plugin, params } => {
+                    let mut hf = height_input("height")?;
+                    let mask = mask_field_input("mask")?;
+                    let before = hf.data.clone();
+                    apply_plugin(&mut hf, std::path::Path::new(plugin), params).map_err(
+                        |e| match e {
+                            TerraneError::Invalid(m) => {
+                                TerraneError::Invalid(format!("graph: node '{}': {m}", node.id))
+                            }
+                            other => other,
+                        },
+                    )?;
+                    if let Some(m) = &mask {
+                        for (i, v) in hf.data.iter_mut().enumerate() {
+                            let m = m.data[i].clamp(0.0, 1.0);
+                            *v = before[i] + (*v - before[i]) * m;
+                        }
+                    }
                     EvalValue::Height(hf)
                 }
                 NodeKind::MaskGenerator { generator } => {

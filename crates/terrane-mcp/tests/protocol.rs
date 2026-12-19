@@ -61,7 +61,7 @@ fn ping_returns_empty_object() {
 fn tools_list_contains_all_tools_with_schemas() {
     let resp = handle_request(&rpc("tools/list", json!({}))).unwrap();
     let tools = resp["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 42);
+    assert_eq!(tools.len(), 46);
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     for expected in [
         "terrane_list_presets",
@@ -106,6 +106,10 @@ fn tools_list_contains_all_tools_with_schemas() {
         "terrane_object_remove",
         "terrane_prompt_propose",
         "terrane_prompt_apply",
+        "terrane_process",
+        "terrane_plugin_list",
+        "terrane_plugin_validate",
+        "terrane_plugin_run",
     ] {
         assert!(names.contains(&expected), "missing tool {expected}");
     }
@@ -526,7 +530,7 @@ fn binary_session_over_stdio() {
     assert_eq!(lines.len(), 4, "notification must not get a response");
     assert_eq!(lines[0]["id"], 1);
     assert_eq!(lines[1]["id"], 2);
-    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 42);
+    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 46);
     assert_eq!(lines[2]["result"]["isError"], false);
     assert_eq!(lines[3]["result"]["isError"], false);
     assert!(out_file.exists());
@@ -2133,4 +2137,102 @@ fn tile_render_tool_resumes_and_writes_mosaic_when_gpu_available() {
         .unwrap()
         .iter()
         .any(|c| c["type"] == "image" && c["mimeType"] == "image/png"));
+}
+
+fn repo_root() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf()
+}
+
+#[test]
+fn process_tool_runs_all_operators_and_rejects_bad_operator() {
+    let dir = tempdir().unwrap();
+    let base = dir.path().join("base.terrane");
+    tool_json(
+        "terrane_generate",
+        json!({"out": base, "generator": "fbm", "size": 32, "seed": 5}),
+    );
+    for op in ["fluvial", "coastal", "wind", "glacial", "snow", "debris"] {
+        let out = dir.path().join(format!("{op}.terrane"));
+        let v = tool_json(
+            "terrane_process",
+            json!({"input": base, "output": out, "operator": op, "iterations": 3}),
+        );
+        assert_eq!(v["process"]["operator"], op, "{op}: {v}");
+        assert_eq!(v["has_erosion_maps"], true);
+        assert!(out.exists());
+        let info = tool_json("terrane_info", json!({"input": out}));
+        assert_eq!(info["format_version"], 5);
+    }
+    let bad = tool_call(
+        "terrane_process",
+        json!({"input": base, "output": dir.path().join("bad.terrane"), "operator": "lava"}),
+    );
+    assert_eq!(bad["isError"], true);
+    assert!(bad["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("unknown process operator"));
+}
+
+#[test]
+fn plugin_tools_list_validate_run_and_reject_hostile_modules() {
+    let dir = tempdir().unwrap();
+    let root = repo_root();
+    let plugin_dir = root.join("examples/plugins");
+    let plugin = plugin_dir.join("terrain_terrace.wasm");
+    let list = tool_json("terrane_plugin_list", json!({"dir": plugin_dir}));
+    assert!(list["count"].as_u64().unwrap() >= 1);
+    assert!(list["valid"].as_u64().unwrap() >= 1);
+    assert!(list["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["name"] == "terrain_terrace" && p["valid"] == true));
+    let info = tool_json("terrane_plugin_validate", json!({"plugin": plugin}));
+    assert_eq!(info["valid"], true);
+    assert_eq!(info["abi_version"], 1);
+    let base = dir.path().join("base.terrane");
+    tool_json(
+        "terrane_generate",
+        json!({"out": base, "generator": "fbm", "size": 32, "seed": 2}),
+    );
+    let out = dir.path().join("plugged.terrane");
+    let v = tool_json(
+        "terrane_plugin_run",
+        json!({"plugin": plugin, "input": base, "output": out, "strength": 0.5, "frequency": 0.1}),
+    );
+    assert_eq!(v["plugin"]["plugin"], "terrain_terrace");
+    assert!(v["plugin"]["fuel_used"].as_u64().unwrap() > 0);
+    let info = tool_json("terrane_info", json!({"input": out}));
+    assert_eq!(info["format_version"], 5);
+    let missing = dir.path().join("missing.wat");
+    std::fs::write(
+        &missing,
+        "(module (func (export \"terrane_abi_version\") (result i32) i32.const 1))",
+    )
+    .unwrap();
+    let bad = tool_call("terrane_plugin_validate", json!({"plugin": missing}));
+    assert_eq!(bad["isError"], true);
+    assert!(bad["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("plugin rejected"));
+    let hostile = dir.path().join("hostile.wat");
+    std::fs::write(&hostile, "(module (memory (export \"memory\") 1) (func (export \"terrane_abi_version\") (result i32) i32.const 1) (func (export \"terrane_apply\") (param i32 i32 i64 f32 f32 f32 f32) (result i32) (loop $l (br $l)) i32.const 0))").unwrap();
+    let trapped = tool_call(
+        "terrane_plugin_run",
+        json!({"plugin": hostile, "input": base, "output": dir.path().join("hostile.terrane")}),
+    );
+    assert_eq!(trapped["isError"], true);
+    let err = trapped["content"][0]["text"].as_str().unwrap();
+    assert!(
+        err.contains("plugin trapped") || err.contains("fuel"),
+        "error: {err}"
+    );
+    assert!(!dir.path().join("hostile.terrane").exists());
 }

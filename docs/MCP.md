@@ -4,7 +4,7 @@ Terrane includes a Model Context Protocol server so AI clients and editors can
 drive terrain generation, erosion, node graphs, brush edits, masks, splats,
 textures, the albedo layer stack, colour-map baking, river and road carving,
 mesh objects, prompt-to-heightmap plans, interchange exports, tiled builds and
-rendering without the CLI. There are 42 tools.
+rendering without the CLI. There are 46 tools.
 
 Start it with either binary:
 
@@ -18,12 +18,12 @@ Both speak **newline-delimited JSON-RPC 2.0 over stdio**: one JSON object per
 line on stdin, one JSON object per line on stdout. Nothing else is written to
 stdout. The protocol version reported by `initialize` is `2024-11-05`.
 
-- `initialize` returns server info (`terrane-mcp`, version `0.7.0`), protocol
+- `initialize` returns server info (`terrane-mcp`, version `0.8.0`), protocol
   version and capabilities (`tools` only).
 - `notifications/initialized` is accepted silently (no response for a
   notification without an `id`).
 - `ping` returns an empty result object.
-- `tools/list` returns forty-two tools, each with a JSON input schema.
+- `tools/list` returns forty-six tools, each with a JSON input schema.
 - `tools/call` takes `{"name": "...", "arguments": {...}}` and returns
   `content`: a `text` block with pretty JSON, plus for `terrane_render` and
   `terrane_tile_render` (when `mosaic` is given) an `image` block with base64
@@ -638,6 +638,50 @@ printf '%s\n' \
   | terrane mcp
 ```
 
+## Extended processes and plugins (0.8.0)
+
+### terrane_process
+
+Run one of six extended deterministic processes on a `.terrane` v5 project.
+Required arguments: `input`, `output`, `operator` (`fluvial`, `coastal`,
+`wind`, `glacial`, `snow`, `debris`). Optional: `mask` (stored mask layer
+name or grayscale PNG path), `seed` (default: project metadata seed),
+`iterations`, and the operator parameters with the same names as the CLI long
+flags in snake_case (`precipitation`, `erodibility`, `m`, `n`, `dt`,
+`deposition_rate`, `max_incision`, `sea_level`, `wave_azimuth_deg`,
+`wave_height_m`, `wave_power`, `max_erosion`, `wind_azimuth_deg`, `strength`,
+`saltation_length`, `snowline`, `accumulation_rate`, `abrasion_rate`,
+`plucking_rate`, `snowfall`, `wind_strength`, `avalanche_angle_deg`,
+`initiation_angle_deg`, `deposition_angle_deg`, `yield_strength`, `flow_rate`,
+`entrainment`, `max_entrainment`). The result adds `process` (`operator`,
+`eroded_cells`, `deposited_cells`, `total_erosion`, `total_deposition`),
+`params` and `mask` to the usual project report. `.terrane` stays v5 and all
+four maps are stored. Unknown operators return a clear error. Parameters and
+limits are in [EROSION.md](EROSION.md).
+
+### terrane_plugin_list
+
+List and validate `.wasm` and `.wat` plugins in a folder. Argument: `dir`
+(optional, default `examples/plugins`). Returns `dir`, `count`, `valid` and
+`plugins` (`name`, `path`, `size_bytes`, `valid`, `abi_version`, `error`).
+
+### terrane_plugin_validate
+
+Validate one plugin file against ABI v1. Argument: `plugin` (required).
+Returns the plugin info; an invalid plugin returns `isError: true` with
+`plugin rejected: ...`.
+
+### terrane_plugin_run
+
+Run a plugin on a `.terrane` v5 heightfield. Required: `plugin`, `input`,
+`output`. Optional: `seed` (default: project metadata seed), `strength`
+(1.0), `frequency` (0.05), `aux_a` (0.0), `aux_b` (0.0). Returns `plugin`
+(`plugin`, `width`, `height`, `fuel_used`, `fuel_limit`, `mean_abs_change`)
+and `params`. The plugin runs with no imports, 64 MiB memory and a
+deterministic fuel limit; a trap, non-zero status or non-finite output returns
+`isError: true` and leaves the output unwritten. ABI and limits are in
+[PLUGINS.md](PLUGINS.md).
+
 ## Validation and errors
 
 Each tool checks argument types, required fields, enum values and numeric ranges
@@ -649,8 +693,8 @@ before doing work. Examples of error text returned with `isError: true`:
 - `file format error: CRC32 checksum mismatch ...`
 - `map 'flow' is not available: run hydraulic erosion first ...`
 
-The protocol test suite (`crates/terrane-mcp/tests/protocol.rs`, 43 tests)
-covers initialization, ping, tool listing and schemas for all 42 tools, every
+The protocol test suite (`crates/terrane-mcp/tests/protocol.rs`, 48 tests)
+covers initialization, ping, tool listing and schemas for all 46 tools, every
 tool's happy path, graph validation and execution, brush edits, mask, splat,
 texture and albedo tools, river and road carving with masks, mesh object add,
 list, move, remove, OBJ import and scene export, deterministic colour-map
@@ -660,4 +704,7 @@ project upgrades, bad arguments, unknown tools and methods, parse errors and
 notifications. Limits: the MCP server does not expose the interactive editor
 or EXR/TIFF textures; material channels reach rendered images through the
 bake and the renderer, and renders on this VM use llvmpipe. The model path was
-tested against a mock local HTTP server, not a real local LLM.
+tested against a mock local HTTP server, not a real local LLM. The process
+and plugin tools were tested end to end including hostile plugin rejection;
+the `wasmi` sandbox is an interpreter with memory and fuel limits, not a
+formally verified security boundary.

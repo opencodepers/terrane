@@ -1311,6 +1311,14 @@ fn param_rows(editor: &Editor, l: &Layout) -> Vec<ParamRow> {
                 MaskOp::Invert => {}
             }
         }
+        NodeKind::Process { params } => {
+            items.push(("operator".into(), params.name().to_string(), None));
+        }
+        NodeKind::Plugin { plugin, params } => {
+            items.push(("plugin".into(), plugin.clone(), None));
+            items.push(("strength".into(), format!("{:.2}", params.strength), None));
+            items.push(("frequency".into(), format!("{:.3}", params.frequency), None));
+        }
         NodeKind::Output => {}
     }
     let start_y = selected_y(l) + 24.0;
@@ -1638,6 +1646,8 @@ fn node_title(kind: &NodeKind) -> &'static str {
         NodeKind::Operation { .. } => "Operation",
         NodeKind::Erosion { .. } => "Erosion",
         NodeKind::Thermal { .. } => "Thermal",
+        NodeKind::Process { .. } => "Process",
+        NodeKind::Plugin { .. } => "Plugin",
         NodeKind::MaskGenerator { .. } => "Mask Gen",
         NodeKind::MaskOperation { .. } => "Mask Op",
         NodeKind::Output => "Output",

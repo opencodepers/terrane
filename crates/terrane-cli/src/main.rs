@@ -16,13 +16,15 @@ use terrane_core::interchange::{self, GeoRef, RasterFormat};
 use terrane_core::maps::{self, MapKind};
 use terrane_core::tile;
 use terrane_core::{
-    apply_brush, apply_mask_op_sized, bake_color, blend_generated_with_mask, carve_rivers,
-    carve_roads, erode_hydraulic_masked, erode_thermal_masked, format, generate, load_mask_png,
-    load_obj_file, mesh, paint_mask, presets, strata_hardness, AlbedoConfig, AlbedoKind,
-    AlbedoLayer, BlendMode, BrushStroke, BrushTool, CutFillMode, ErosionParams, Heightfield,
-    LayerMask, MaskCombine, MaskGenerator, MaskLayer, MaskOp, MeshObject, MeshObjectKind, Meta,
-    NodeGraph, NormalConfig, Pipeline, RiverSpec, RoadSpec, RoughnessConfig, SplatMap, Texture,
-    TextureKind, TextureRef, ThermalParams,
+    apply_brush, apply_mask_op_sized, apply_plugin, bake_color, blend_generated_with_mask,
+    carve_rivers, carve_roads, erode_hydraulic_masked, erode_thermal_masked, format, generate,
+    list_plugins, load_mask_png, load_obj_file, mesh, paint_mask, presets, strata_hardness,
+    validate_plugin, AlbedoConfig, AlbedoKind, AlbedoLayer, BlendMode, BrushStroke, BrushTool,
+    CoastalParams, CutFillMode, DebrisParams, ErosionParams, FluvialParams, GlacialParams,
+    Heightfield, LayerMask, MaskCombine, MaskGenerator, MaskLayer, MaskOp, MeshObject,
+    MeshObjectKind, Meta, NodeGraph, NormalConfig, Pipeline, PluginParams, ProcessParams,
+    RiverSpec, RoadSpec, RoughnessConfig, SnowParams, SplatMap, Texture, TextureKind, TextureRef,
+    ThermalParams, WindParams,
 };
 
 #[derive(Parser, Debug)]
@@ -87,6 +89,10 @@ enum Command {
     Prompt(PromptArgs),
     /// Build, split, combine and render tiled terrain sets
     Tile(TileArgs),
+    /// Run extended erosion and surface processes (fluvial, coastal, wind, glacial, snow, debris)
+    Process(ProcessArgs),
+    /// List, validate and run sandboxed WebAssembly plugin nodes
+    Plugin(PluginArgs),
 }
 
 #[derive(Args, Debug)]
@@ -1186,6 +1192,325 @@ struct PromptArgs {
 }
 
 #[derive(Args, Debug)]
+struct ProcessArgs {
+    #[command(subcommand)]
+    command: ProcessCommand,
+}
+
+#[derive(Subcommand, Debug)]
+enum ProcessCommand {
+    /// Stream-power fluvial erosion (D8 flow accumulation and incision)
+    Fluvial(FluvialArgs),
+    /// Coastal wave erosion with fetch, shoaling and shoreline attack
+    Coastal(CoastalArgs),
+    /// Wind (aeolian) erosion with downwind saltation
+    Wind(WindArgs),
+    /// Glacial erosion with ice discharge, abrasion, plucking and till
+    Glacial(GlacialArgs),
+    /// Snow accumulation with wind redistribution and avalanches
+    Snow(SnowArgs),
+    /// Debris flow with entrainment, yield strength and fan deposition
+    Debris(DebrisArgs),
+}
+
+#[derive(Args, Debug)]
+struct FluvialArgs {
+    /// Input .terrane file
+    #[arg(long = "in")]
+    input: PathBuf,
+    /// Output .terrane file
+    #[arg(long)]
+    out: PathBuf,
+    /// Mask layer name from the project, or a grayscale mask PNG
+    #[arg(long)]
+    mask: Option<String>,
+    /// Iterations (flow routing and incision passes)
+    #[arg(long, default_value_t = 16)]
+    iterations: u32,
+    /// Rainfall supply multiplier
+    #[arg(long, default_value_t = 1.0)]
+    precipitation: f32,
+    /// Stream-power erodibility K
+    #[arg(long, default_value_t = 0.04)]
+    erodibility: f32,
+    /// Drainage-area exponent m
+    #[arg(long, default_value_t = 0.5)]
+    m: f32,
+    /// Slope exponent n
+    #[arg(long, default_value_t = 1.0)]
+    n: f32,
+    /// Time step length
+    #[arg(long, default_value_t = 1.0)]
+    dt: f32,
+    /// Fraction of detached material redeposited on low slopes
+    #[arg(long, default_value_t = 0.25)]
+    deposition_rate: f32,
+    /// Maximum incision per cell per step
+    #[arg(long, default_value_t = 0.02)]
+    max_incision: f32,
+    /// Seed (default: project metadata seed)
+    #[arg(long)]
+    seed: Option<u64>,
+    /// Print JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct CoastalArgs {
+    /// Input .terrane file
+    #[arg(long = "in")]
+    input: PathBuf,
+    /// Output .terrane file
+    #[arg(long)]
+    out: PathBuf,
+    /// Mask layer name from the project, or a grayscale mask PNG
+    #[arg(long)]
+    mask: Option<String>,
+    /// Iterations
+    #[arg(long, default_value_t = 12)]
+    iterations: u32,
+    /// Sea level in normalized grid height (0 to 1)
+    #[arg(long, default_value_t = 0.35)]
+    sea_level: f32,
+    /// Direction waves travel toward in degrees (0 is +x, 90 is +y)
+    #[arg(long, default_value_t = 270.0)]
+    wave_azimuth_deg: f32,
+    /// Deep-water wave height in metres
+    #[arg(long, default_value_t = 4.0)]
+    wave_height_m: f32,
+    /// Wave power multiplier
+    #[arg(long, default_value_t = 0.6)]
+    wave_power: f32,
+    /// Maximum erosion per cell per step
+    #[arg(long, default_value_t = 0.02)]
+    max_erosion: f32,
+    /// Seed (default: project metadata seed)
+    #[arg(long)]
+    seed: Option<u64>,
+    /// Print JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct WindArgs {
+    /// Input .terrane file
+    #[arg(long = "in")]
+    input: PathBuf,
+    /// Output .terrane file
+    #[arg(long)]
+    out: PathBuf,
+    /// Mask layer name from the project, or a grayscale mask PNG
+    #[arg(long)]
+    mask: Option<String>,
+    /// Iterations
+    #[arg(long, default_value_t = 16)]
+    iterations: u32,
+    /// Direction the wind blows toward in degrees (0 is +x, 90 is +y)
+    #[arg(long, default_value_t = 270.0)]
+    wind_azimuth_deg: f32,
+    /// Entrainment strength
+    #[arg(long, default_value_t = 0.35)]
+    strength: f32,
+    /// Saltation jump length in cells
+    #[arg(long, default_value_t = 2.5)]
+    saltation_length: f32,
+    /// Maximum erosion per cell per step
+    #[arg(long, default_value_t = 0.015)]
+    max_erosion: f32,
+    /// Seed (default: project metadata seed)
+    #[arg(long)]
+    seed: Option<u64>,
+    /// Print JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct GlacialArgs {
+    /// Input .terrane file
+    #[arg(long = "in")]
+    input: PathBuf,
+    /// Output .terrane file
+    #[arg(long)]
+    out: PathBuf,
+    /// Mask layer name from the project, or a grayscale mask PNG
+    #[arg(long)]
+    mask: Option<String>,
+    /// Iterations
+    #[arg(long, default_value_t = 16)]
+    iterations: u32,
+    /// Equilibrium line in normalized grid height (0 to 1)
+    #[arg(long, default_value_t = 0.5)]
+    snowline: f32,
+    /// Accumulation multiplier above the snowline
+    #[arg(long, default_value_t = 0.12)]
+    accumulation_rate: f32,
+    /// Abrasion coefficient
+    #[arg(long, default_value_t = 0.5)]
+    abrasion_rate: f32,
+    /// Plucking coefficient
+    #[arg(long, default_value_t = 0.25)]
+    plucking_rate: f32,
+    /// Maximum erosion per cell per step
+    #[arg(long, default_value_t = 0.02)]
+    max_erosion: f32,
+    /// Seed (default: project metadata seed)
+    #[arg(long)]
+    seed: Option<u64>,
+    /// Print JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct SnowArgs {
+    /// Input .terrane file
+    #[arg(long = "in")]
+    input: PathBuf,
+    /// Output .terrane file
+    #[arg(long)]
+    out: PathBuf,
+    /// Mask layer name from the project, or a grayscale mask PNG
+    #[arg(long)]
+    mask: Option<String>,
+    /// Iterations
+    #[arg(long, default_value_t = 10)]
+    iterations: u32,
+    /// Snowline in normalized grid height (0 to 1)
+    #[arg(long, default_value_t = 0.45)]
+    snowline: f32,
+    /// Snowfall added above the snowline per step
+    #[arg(long, default_value_t = 0.02)]
+    snowfall: f32,
+    /// Direction the wind blows toward in degrees (0 is +x, 90 is +y)
+    #[arg(long, default_value_t = 270.0)]
+    wind_azimuth_deg: f32,
+    /// Fraction of snow redistributed by wind on exposed cells per step
+    #[arg(long, default_value_t = 0.2)]
+    wind_strength: f32,
+    /// Avalanche release angle in degrees
+    #[arg(long, default_value_t = 38.0)]
+    avalanche_angle_deg: f32,
+    /// Seed (default: project metadata seed)
+    #[arg(long)]
+    seed: Option<u64>,
+    /// Print JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct DebrisArgs {
+    /// Input .terrane file
+    #[arg(long = "in")]
+    input: PathBuf,
+    /// Output .terrane file
+    #[arg(long)]
+    out: PathBuf,
+    /// Mask layer name from the project, or a grayscale mask PNG
+    #[arg(long)]
+    mask: Option<String>,
+    /// Iterations
+    #[arg(long, default_value_t = 16)]
+    iterations: u32,
+    /// Slope angle in degrees that starts entrainment
+    #[arg(long, default_value_t = 32.0)]
+    initiation_angle_deg: f32,
+    /// Slope angle in degrees below which material comes to rest
+    #[arg(long, default_value_t = 12.0)]
+    deposition_angle_deg: f32,
+    /// Yield strength in 0..1; raises the effective stopping angle
+    #[arg(long, default_value_t = 0.3)]
+    yield_strength: f32,
+    /// Fraction of available material that may move per step
+    #[arg(long, default_value_t = 0.35)]
+    flow_rate: f32,
+    /// Entrainment strength
+    #[arg(long, default_value_t = 0.6)]
+    entrainment: f32,
+    /// Deposition fraction on slopes above the stopping angle
+    #[arg(long, default_value_t = 0.35)]
+    deposition_rate: f32,
+    /// Maximum entrainment per cell per step
+    #[arg(long, default_value_t = 0.02)]
+    max_entrainment: f32,
+    /// Seed (default: project metadata seed)
+    #[arg(long)]
+    seed: Option<u64>,
+    /// Print JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct PluginArgs {
+    #[command(subcommand)]
+    command: PluginCommand,
+}
+
+#[derive(Subcommand, Debug)]
+enum PluginCommand {
+    /// List and validate .wasm plugins in a folder
+    List(PluginListArgs),
+    /// Validate one plugin file
+    Validate(PluginValidateArgs),
+    /// Run a plugin on a .terrane heightfield
+    Run(PluginRunArgs),
+}
+
+#[derive(Args, Debug)]
+struct PluginListArgs {
+    /// Folder to scan for .wasm plugins
+    #[arg(long, default_value = "examples/plugins")]
+    dir: PathBuf,
+    /// Print JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct PluginValidateArgs {
+    /// Plugin .wasm or .wat file
+    plugin: PathBuf,
+    /// Print JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct PluginRunArgs {
+    /// Plugin .wasm or .wat file
+    #[arg(long)]
+    plugin: PathBuf,
+    /// Input .terrane file
+    #[arg(long = "in")]
+    input: PathBuf,
+    /// Output .terrane file
+    #[arg(long)]
+    out: PathBuf,
+    /// Seed passed to the plugin (default: project metadata seed)
+    #[arg(long)]
+    seed: Option<u64>,
+    /// Primary strength parameter
+    #[arg(long, default_value_t = 1.0)]
+    strength: f32,
+    /// Spatial frequency parameter
+    #[arg(long, default_value_t = 0.05)]
+    frequency: f32,
+    /// Free auxiliary parameter A
+    #[arg(long, default_value_t = 0.0)]
+    aux_a: f32,
+    /// Free auxiliary parameter B
+    #[arg(long, default_value_t = 0.0)]
+    aux_b: f32,
+    /// Print JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
 struct TileArgs {
     #[command(subcommand)]
     command: TileCommand,
@@ -2098,6 +2423,8 @@ fn cmd_info(args: InfoArgs) -> Result<Value> {
                 "operation": g.nodes.iter().filter(|n| matches!(n.kind, terrane_core::NodeKind::Operation { .. })).count(),
                 "erosion": g.nodes.iter().filter(|n| matches!(n.kind, terrane_core::NodeKind::Erosion { .. })).count(),
                 "thermal": g.nodes.iter().filter(|n| matches!(n.kind, terrane_core::NodeKind::Thermal { .. })).count(),
+                "process": g.nodes.iter().filter(|n| matches!(n.kind, terrane_core::NodeKind::Process { .. })).count(),
+                "plugin": g.nodes.iter().filter(|n| matches!(n.kind, terrane_core::NodeKind::Plugin { .. })).count(),
                 "scalar": g.nodes.iter().filter(|n| matches!(n.kind, terrane_core::NodeKind::Scalar { .. })).count(),
                 "mask": g.nodes.iter().filter(|n| matches!(n.kind, terrane_core::NodeKind::Mask { .. })).count(),
                 "mask_generator": g.nodes.iter().filter(|n| matches!(n.kind, terrane_core::NodeKind::MaskGenerator { .. })).count(),
@@ -4966,6 +5293,8 @@ fn cmd_batch(args: BatchArgs) -> Result<Value> {
                 || cmd == "road"
                 || cmd == "object"
                 || cmd == "tile"
+                || cmd == "process"
+                || cmd == "plugin"
             {
                 let action = obj
                     .get("action")
@@ -5011,6 +5340,254 @@ fn cmd_batch(args: BatchArgs) -> Result<Value> {
         }
     }
     Ok(value)
+}
+
+fn run_process(
+    input: &Path,
+    out: &Path,
+    mask_arg: &Option<String>,
+    params: ProcessParams,
+    json_out: bool,
+) -> Result<Value> {
+    let mut project =
+        format::load_project(input).with_context(|| format!("cannot load {}", input.display()))?;
+    let mask = match mask_arg {
+        Some(arg) => Some(resolve_mask(&project, arg)?),
+        None => None,
+    };
+    let started = Instant::now();
+    let report = params
+        .apply_masked(&mut project.heightfield, mask.as_deref())
+        .map_err(|e| anyhow!("{e}"))?;
+    let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+    let value = save_project_report(
+        &project,
+        out,
+        json!({
+            "process": report,
+            "params": params,
+            "mask": mask_arg,
+            "elapsed_ms": elapsed,
+        }),
+    )?;
+    if !print_enabled() {
+        return Ok(value);
+    }
+    if json_out {
+        println!("{}", serde_json::to_string_pretty(&value)?);
+    } else {
+        println!(
+            "Ran {} on {} -> {}: {} eroded cells, {} deposited cells, total erosion {:.5}, total deposition {:.5} in {:.0} ms",
+            report.operator,
+            input.display(),
+            out.display(),
+            report.eroded_cells,
+            report.deposited_cells,
+            report.total_erosion,
+            report.total_deposition,
+            elapsed
+        );
+    }
+    Ok(value)
+}
+
+fn seed_or_project(seed: Option<u64>, input: &Path) -> Result<u64> {
+    match seed {
+        Some(s) => Ok(s),
+        None => Ok(format::load_project(input)?.heightfield.meta.seed),
+    }
+}
+
+fn cmd_process(args: ProcessArgs) -> Result<Value> {
+    match args.command {
+        ProcessCommand::Fluvial(a) => {
+            let p = FluvialParams {
+                iterations: a.iterations,
+                precipitation: a.precipitation,
+                erodibility: a.erodibility,
+                m: a.m,
+                n: a.n,
+                dt: a.dt,
+                deposition_rate: a.deposition_rate,
+                max_incision: a.max_incision,
+                seed: seed_or_project(a.seed, &a.input)?,
+            };
+            run_process(&a.input, &a.out, &a.mask, ProcessParams::Fluvial(p), a.json)
+        }
+        ProcessCommand::Coastal(a) => {
+            let p = CoastalParams {
+                iterations: a.iterations,
+                sea_level: a.sea_level,
+                wave_azimuth_deg: a.wave_azimuth_deg,
+                wave_height_m: a.wave_height_m,
+                wave_power: a.wave_power,
+                max_erosion: a.max_erosion,
+                seed: seed_or_project(a.seed, &a.input)?,
+            };
+            run_process(&a.input, &a.out, &a.mask, ProcessParams::Coastal(p), a.json)
+        }
+        ProcessCommand::Wind(a) => {
+            let p = WindParams {
+                iterations: a.iterations,
+                wind_azimuth_deg: a.wind_azimuth_deg,
+                strength: a.strength,
+                saltation_length: a.saltation_length,
+                max_erosion: a.max_erosion,
+                seed: seed_or_project(a.seed, &a.input)?,
+            };
+            run_process(&a.input, &a.out, &a.mask, ProcessParams::Wind(p), a.json)
+        }
+        ProcessCommand::Glacial(a) => {
+            let p = GlacialParams {
+                iterations: a.iterations,
+                snowline: a.snowline,
+                accumulation_rate: a.accumulation_rate,
+                abrasion_rate: a.abrasion_rate,
+                plucking_rate: a.plucking_rate,
+                max_erosion: a.max_erosion,
+                seed: seed_or_project(a.seed, &a.input)?,
+            };
+            run_process(&a.input, &a.out, &a.mask, ProcessParams::Glacial(p), a.json)
+        }
+        ProcessCommand::Snow(a) => {
+            let p = SnowParams {
+                iterations: a.iterations,
+                snowline: a.snowline,
+                snowfall: a.snowfall,
+                wind_azimuth_deg: a.wind_azimuth_deg,
+                wind_strength: a.wind_strength,
+                avalanche_angle_deg: a.avalanche_angle_deg,
+                seed: seed_or_project(a.seed, &a.input)?,
+            };
+            run_process(&a.input, &a.out, &a.mask, ProcessParams::Snow(p), a.json)
+        }
+        ProcessCommand::Debris(a) => {
+            let p = DebrisParams {
+                iterations: a.iterations,
+                initiation_angle_deg: a.initiation_angle_deg,
+                deposition_angle_deg: a.deposition_angle_deg,
+                yield_strength: a.yield_strength,
+                flow_rate: a.flow_rate,
+                entrainment: a.entrainment,
+                deposition_rate: a.deposition_rate,
+                max_entrainment: a.max_entrainment,
+                seed: seed_or_project(a.seed, &a.input)?,
+            };
+            run_process(&a.input, &a.out, &a.mask, ProcessParams::Debris(p), a.json)
+        }
+    }
+}
+
+fn cmd_plugin(args: PluginArgs) -> Result<Value> {
+    match args.command {
+        PluginCommand::List(a) => {
+            let plugins = list_plugins(&a.dir).map_err(|e| anyhow!("{e}"))?;
+            let value = json!({
+                "dir": a.dir.display().to_string(),
+                "count": plugins.len(),
+                "valid": plugins.iter().filter(|p| p.valid).count(),
+                "plugins": plugins,
+            });
+            if !print_enabled() {
+                return Ok(value);
+            }
+            if a.json {
+                println!("{}", serde_json::to_string_pretty(&value)?);
+            } else {
+                println!("{} plugin(s) in {}", plugins.len(), a.dir.display());
+                for p in &plugins {
+                    if p.valid {
+                        println!(
+                            "  {} ({} bytes, ABI {}) {}",
+                            p.name,
+                            p.size_bytes,
+                            p.abi_version.unwrap_or(0),
+                            p.path
+                        );
+                    } else {
+                        println!(
+                            "  {} ({} bytes, INVALID: {}) {}",
+                            p.name,
+                            p.size_bytes,
+                            p.error.as_deref().unwrap_or("unknown error"),
+                            p.path
+                        );
+                    }
+                }
+            }
+            Ok(value)
+        }
+        PluginCommand::Validate(a) => {
+            let info = validate_plugin(&a.plugin).map_err(|e| anyhow!("{e}"))?;
+            let value = serde_json::to_value(&info)?;
+            if !info.valid {
+                bail!(
+                    "plugin '{}' is invalid: {}",
+                    a.plugin.display(),
+                    info.error.as_deref().unwrap_or("unknown error")
+                );
+            }
+            if !print_enabled() {
+                return Ok(value);
+            }
+            if a.json {
+                println!("{}", serde_json::to_string_pretty(&value)?);
+            } else {
+                println!(
+                    "Plugin {} is valid: ABI {}, {} bytes, {}",
+                    info.name,
+                    info.abi_version.unwrap_or(0),
+                    info.size_bytes,
+                    info.path
+                );
+            }
+            Ok(value)
+        }
+        PluginCommand::Run(a) => {
+            let mut project = format::load_project(&a.input)
+                .with_context(|| format!("cannot load {}", a.input.display()))?;
+            let params = PluginParams {
+                seed: a.seed.unwrap_or(project.heightfield.meta.seed),
+                strength: a.strength,
+                frequency: a.frequency,
+                aux_a: a.aux_a,
+                aux_b: a.aux_b,
+            };
+            let started = Instant::now();
+            let report = apply_plugin(&mut project.heightfield, &a.plugin, &params)
+                .map_err(|e| anyhow!("{e}"))?;
+            let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+            let value = save_project_report(
+                &project,
+                &a.out,
+                json!({
+                    "plugin": report,
+                    "params": params,
+                    "elapsed_ms": elapsed,
+                }),
+            )?;
+            if !print_enabled() {
+                return Ok(value);
+            }
+            if a.json {
+                println!("{}", serde_json::to_string_pretty(&value)?);
+            } else {
+                println!(
+                    "Ran plugin {} on {} -> {}: {}x{}, fuel {} of {}, mean change {:.5} in {:.0} ms",
+                    report.plugin,
+                    a.input.display(),
+                    a.out.display(),
+                    report.width,
+                    report.height,
+                    report.fuel_used,
+                    report.fuel_limit,
+                    report.mean_abs_change,
+                    elapsed
+                );
+            }
+            Ok(value)
+        }
+    }
 }
 
 fn cmd_tile_build(args: TileBuildArgs) -> Result<Value> {
@@ -5325,6 +5902,8 @@ fn run(cli: Cli) -> Result<Option<Value>> {
             TileCommand::Combine(c) => cmd_tile_combine(c)?,
             TileCommand::Render(r) => cmd_tile_render(r)?,
         })),
+        Command::Process(a) => Ok(Some(cmd_process(a)?)),
+        Command::Plugin(a) => Ok(Some(cmd_plugin(a)?)),
         Command::Graph(a) => Ok(Some(match a.command {
             GraphCommand::Validate(v) => cmd_graph_validate(v)?,
             GraphCommand::Run(r) => cmd_graph_run(r)?,

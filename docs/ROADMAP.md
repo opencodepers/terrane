@@ -102,14 +102,17 @@ Shipped 2026-12-19.
 - [x] 317 tests, fmt and clippy clean, VM benchmarks, 43 showcase renders, docs
 - [x] CI and Release green on the v0.7.0 commit with 9 verified assets
 
-## v0.8.0 - Wider erosion, plugins and stability (next)
+## v0.8.0 - Wider erosion, plugins and stability (shipped 2026-12-19)
 
-- [ ] Erosion suite beyond hydraulic and thermal: fluvial variants, coastal/wave, wind, glaciers, snow accumulation, debris flow
-- [ ] WASM plugin or script interface for custom nodes
-- [ ] API stability guarantees and a compatibility policy
-- [ ] Tests, benchmarks, showcase renders and docs for the new erosion and plugin paths
+Shipped 2026-12-19.
 
-## v1.0.0 - Parity with the big tools (after v0.8.0)
+- [x] Erosion suite beyond hydraulic and thermal: fluvial stream-power, coastal/wave, wind, glacial, snow accumulation, debris flow
+- [x] WASM plugin or script interface for custom nodes: sandboxed `wasmi`, ABI v1, example plugin, CLI and MCP
+- [x] API stability guarantees and a compatibility policy (`docs/COMPATIBILITY.md`)
+- [x] Tests, benchmarks, showcase renders and docs for the new erosion and plugin paths
+- [x] CI, Showcase and Release green on the v0.8.0 commit with 9 verified assets
+
+## v1.0.0 - Parity with the big tools (next)
 
 The parity target against World Machine, Gaea and World Creator:
 

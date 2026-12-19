@@ -5,6 +5,98 @@ All notable changes to Terrane are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 Terrane uses [Semantic Versioning](https://semver.org/).
 
+## [0.8.0] - 2026-12-19
+
+Eighth release: **Wider erosion, plugins and stability**. This completes the
+second stage of the v1.0.0 parity list.
+
+### Added
+
+- **Extended erosion and surface processes** (`terrane process`, MCP
+  `terrane_process`, graph node `process`): six new deterministic seeded
+  operators in `crates/terrane-core/src/erosion_extra.rs`:
+  - `fluvial`: priority-flood depression fill, D8 flow accumulation and
+    stream-power incision `K * A^m * S^n * dt` with low-slope redeposition.
+  - `coastal`: upwind fetch, shoaling wave energy and shoreline attack with
+    deposition on adjacent lower or submerged cells.
+  - `wind`: upwind exposure entrainment and bilinear downwind saltation.
+  - `glacial`: D8 ice discharge above the snowline, abrasion and plucking,
+    sediment routing and terminus deposition.
+  - `snow`: snowfall above the snowline, wind redistribution, avalanche
+    relaxation and snow depth added to heights (heights never decrease).
+  - `debris`: steep-slope entrainment, yield-raised stopping angle and fan
+    deposition.
+  - All operators validate parameters and an optional mask (project mask
+    layer or grayscale PNG), write into the existing `erosion`, `deposition`,
+    `flow` and `wetness` maps, and keep `.terrane` v5 payload unchanged.
+- **Sandboxed WASM plugin nodes** (`terrane plugin`, MCP `terrane_plugin_*`,
+  graph node `plugin`): pure-Rust `wasmi` 0.46 interpreter with no imports
+  (no WASI, filesystem or network), a 64 MiB memory limit and a deterministic
+  fuel limit (`200,000 + 512 * width * height`, capped at 1,000,000,000).
+  ABI v1 exports `memory`, `terrane_abi_version() -> i32` (= 1) and
+  `terrane_apply(width, height, seed, strength, frequency, aux_a, aux_b) ->
+  i32`, transforming little-endian f32 heights in place. A trap, error status,
+  bad ABI or non-finite height rejects the run and leaves the heightfield
+  unchanged. Example plugin `examples/plugins/terrain_terrace.wat` and
+  prebuilt 560-byte `.wasm`, plus `cargo run -p terrane-core --example
+  build_plugin` to rebuild it.
+- **Compatibility policy**: new `docs/COMPATIBILITY.md` (semver rules for the
+  five crates, `.terrane` v1 to v5 compatibility promise, CLI and MCP
+  backward-compatibility rules, stability markers and plugin ABI policy).
+- **Docs**: new `docs/EROSION.md` (all eight erosion and process operators
+  with parameters, invariants and limits) and `docs/PLUGINS.md` (ABI, limits,
+  CLI, MCP and graph usage); README, SPEC, DECISIONS (D48 to D52), CLI, MCP,
+  PERFORMANCE, ROADMAP and CONTRIBUTING updated.
+- **CLI, MCP and batch**: new top-level `process` command with `fluvial`,
+  `coastal`, `wind`, `glacial`, `snow` and `debris` subcommands; new top-level
+  `plugin` command with `list`, `validate` and `run` (26 top-level commands);
+  4 new MCP tools `terrane_process`, `terrane_plugin_list`,
+  `terrane_plugin_validate` and `terrane_plugin_run` (46 tools total); batch
+  `process` and `plugin` jobs.
+- **Showcase and benchmarks**: 7 new showcase renders (`erosion-fluvial.png`,
+  `erosion-coastal.png`, `erosion-wind.png`, `erosion-glacial.png`,
+  `erosion-snow.png`, `erosion-debris.png` and `plugin-terrace-graph.png`,
+  50 total); `scripts/bench-erosion.sh` measures all six operators and the
+  example plugin and is wired into `scripts/bench-all.sh`.
+
+### Changed
+
+- Version 0.8.0 across the workspace; minimum Rust version is 1.83 for the
+  `wasmi` dependency (pinned toolchain is still 1.88.0).
+- `.terrane` stays at v5: v1 to v5 load and v5 is written. Process and plugin
+  nodes are stored in the existing graph header, not as new payload channels.
+- Node graph adds `process` and `plugin` node kinds; the editor shows their
+  parameters in the node panel.
+- Roadmap: v0.8.0 shipped; v1.0.0 (stable format with compatibility, full
+  editor, signed installers with Homebrew and Scoop, public hardware GPU
+  performance suite) is next.
+
+### Tests and limits
+
+- 333 tests: 183 core, 57 CLI, 48 MCP, 17 render and 28 app. New core tests
+  cover determinism and seed sensitivity, masks, parameter validation, mass
+  conservation for coastal, wind, glacial and debris flow, monotonic heights
+  for snow, hostile plugin modules (imports, missing exports, wrong ABI,
+  infinite loop, memory growth, non-finite output, error status), plugin nodes
+  in a graph and v5 graph round trips. CLI and MCP tests cover every process
+  operator and plugin list/validate/run plus hostile rejection.
+- Limits of the new operators: D8 flow routing on the grid; coastal and wind
+  use one direction per run with no refraction or grain-size classes; glacial
+  is a discharge field, not a full ice-sheet model; snow is depth added to
+  heights (not a separate material) and can move below the snowline; debris
+  flow is single-phase and depth-averaged. These are approximations, not
+  research-grade geophysical models.
+- Limits of the plugin sandbox: `wasmi` is an interpreter with memory and fuel
+  caps, not a formally verified isolation boundary; use it for trusted or
+  semi-trusted local plugins. The example plugin runs on a 64 MiB cap; memory
+  and fuel limits were tested with hostile modules.
+- Compatibility policy is a documented promise from 0.8.0; pre-1.0 Rust API
+  breaks are still possible in minor releases and are listed in the changelog.
+- Benchmarks ran on the Freebuff cloud VM (host `tl9amwnysw`, 2 vCPU Ryzen 7
+  3800X, 3.8 GiB RAM, llvmpipe for renders); numbers are in
+  `docs/PERFORMANCE.md`. macOS and Windows archives are built by CI but were
+  not run in the VM; hardware GPU rendering is unverified.
+
 ## [0.7.0] - 2026-12-19
 
 Seventh release: **Interchange and tiles**. This is the first stage of the

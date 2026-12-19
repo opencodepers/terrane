@@ -28,6 +28,8 @@ Commands:
   river     Carve and manage rivers in a project (carve, list, remove)
   road      Carve and manage roads in a project (carve, list, remove)
   object    Place, list, move and remove mesh objects (add, list, move, remove)
+  process   Run extended erosion and surface processes (fluvial, coastal, wind, glacial, snow, debris)
+  plugin    List, validate and run sandboxed WASM plugin nodes (list, validate, run)
   bake      Bake colour, roughness and normal maps at grid resolution
   batch     Run a JSON file of jobs
   mcp       Run the built-in MCP server over stdio
@@ -698,6 +700,63 @@ and
   ]
 }
 ```
+
+## process
+
+Run one of the six extended deterministic process operators on a `.terrane`
+project. All flags have defaults; `--seed` defaults to the project metadata
+seed; `--mask` takes a stored mask layer name or a grayscale mask PNG.
+
+```bash
+terrane process fluvial --in alpine.terrane --out fluvial.terrane --iterations 24 --mask painted --json
+terrane process coastal --in alpine.terrane --out coastal.terrane --wave-azimuth-deg 270 --json
+terrane process wind --in alpine.terrane --out wind.terrane --strength 0.5 --json
+terrane process glacial --in alpine.terrane --out glacial.terrane --snowline 0.5 --json
+terrane process snow --in alpine.terrane --out snow.terrane --snowfall 0.02 --json
+terrane process debris --in alpine.terrane --out debris.terrane --initiation-angle-deg 32 --json
+```
+
+Each subcommand accepts `--in`, `--out`, `--mask`, `--seed`, `--json` and its
+operator flags: `fluvial` (`--iterations`, `--precipitation`, `--erodibility`,
+`--m`, `--n`, `--dt`, `--deposition-rate`, `--max-incision`); `coastal`
+(`--iterations`, `--sea-level`, `--wave-azimuth-deg`, `--wave-height-m`,
+`--wave-power`, `--max-erosion`); `wind` (`--iterations`, `--wind-azimuth-deg`,
+`--strength`, `--saltation-length`, `--max-erosion`); `glacial`
+(`--iterations`, `--snowline`, `--accumulation-rate`, `--abrasion-rate`,
+`--plucking-rate`, `--max-erosion`); `snow` (`--iterations`, `--snowline`,
+`--snowfall`, `--wind-azimuth-deg`, `--wind-strength`, `--avalanche-angle-deg`);
+`debris` (`--iterations`, `--initiation-angle-deg`, `--deposition-angle-deg`,
+`--yield-strength`, `--flow-rate`, `--entrainment`, `--deposition-rate`,
+`--max-entrainment`). The JSON result adds `process` (`operator`,
+`eroded_cells`, `deposited_cells`, `total_erosion`, `total_deposition`),
+`params`, `mask` and `elapsed_ms` to the usual save report. Parameters and
+limits are listed in [EROSION.md](EROSION.md).
+
+## plugin
+
+List, validate and run sandboxed WebAssembly plugins.
+
+```bash
+terrane plugin list --dir examples/plugins --json
+terrane plugin validate examples/plugins/terrain_terrace.wasm --json
+terrane plugin run --plugin examples/plugins/terrain_terrace.wasm \
+  --in alpine.terrane --out terraced.terrane --strength 0.85 --frequency 0.004 \
+  --aux-a 8 --aux-b 0.012 --seed 7 --json
+```
+
+`plugin list` scans a folder for `.wasm` and `.wat` files and returns `dir`,
+`count`, `valid` and `plugins` (`name`, `path`, `size_bytes`, `valid`,
+`abi_version`, `error`). `plugin validate` prints the plugin info or exits
+non-zero with `plugin rejected: ...`. `plugin run` accepts `--seed`
+(default: project metadata seed), `--strength` (1.0), `--frequency` (0.05),
+`--aux-a` (0.0), `--aux-b` (0.0) and returns `plugin` (`plugin`, `width`,
+`height`, `fuel_used`, `fuel_limit`, `mean_abs_change`) plus `params` and
+`elapsed_ms`. A trap, error status or non-finite output exits non-zero and
+writes nothing. ABI and limits are in [PLUGINS.md](PLUGINS.md).
+
+Batch jobs use `{"cmd": "process", "action": "fluvial", "in": ..., "out": ...}`
+and `{"cmd": "plugin", "action": "run", "plugin": ..., "in": ..., "out": ...}`
+(also `action: "list"` and `action: "validate"`).
 
 ## presets
 

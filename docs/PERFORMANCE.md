@@ -475,3 +475,32 @@ count, tile size and driver; no speedup is claimed for hardware GPUs.
 - Not built in 0.6.0 and therefore not measured: constructive solid geometry
   (subtract/union) for mesh objects, erosion masks for roads and rivers,
   EXR/TIFF exports, a normal-map generator and STL import.
+
+## Extended erosion processes and plugins
+
+VM: **Freebuff cloud VM `tl9amwnysw` - 2 vCPU AMD Ryzen 7 3800X, 3.8 GiB RAM,
+Linux x86_64, no GPU**. Command: `scripts/bench-erosion.sh`. Base terrain is
+fBm (frequency 2.6, 8 octaves, seed 7); each operator uses its default
+parameters with seed 7. Each row is wall clock from the shell and includes
+loading the input and saving the output with its four maps; the binary's own
+`elapsed_ms` is in the same table. Single runs in one session on a shared VM.
+The plugin row is `terrane plugin run` with `examples/plugins/terrain_terrace.wasm`
+(strength 1.0, frequency 0.05, aux_a 6, aux_b 0.02); its 1024 row uses
+37,748,788 fuel of 537,070,912 and its 2048 row uses 150,994,996 of
+1,000,000,000.
+
+| Task (VM `tl9amwnysw`, 2 vCPU Ryzen 7 3800X, 3.8 GiB RAM, llvmpipe not used) | 1024x1024 wall (JSON ms) | 2048x2048 wall (JSON ms) |
+| --- | --- | --- |
+| `process fluvial` | 3.398 s (3,365 ms) | 17.211 s (16,987 ms) |
+| `process coastal` | 0.697 s (651 ms) | 3.041 s (2,821 ms) |
+| `process wind` | 0.562 s (504 ms) | 2.286 s (2,038 ms) |
+| `process glacial` | 2.377 s (2,318 ms) | 13.649 s (13,407 ms) |
+| `process snow` | 3.027 s (2,763 ms) | 16.279 s (15,981 ms) |
+| `process debris` | 2.992 s (2,930 ms) | 17.082 s (16,840 ms) |
+| `plugin run terrain_terrace.wasm` | 0.145 s (122 ms) | 0.517 s (450 ms) |
+
+Output project sizes: 1024x1024 with four maps is 20,971,747 bytes; the
+plugin run writes height only (4,194,491 bytes). The plugin runs in the
+`wasmi` interpreter on the CPU; no GPU is involved. These are software
+numbers for one VM class, not hardware GPU timings.
+

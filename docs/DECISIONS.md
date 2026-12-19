@@ -553,3 +553,70 @@ PNG stitches equal-size tile renders. Tile rendering scales `world_size_m` by
 `tile_width / world_width` so slopes match the combined world. This is a
 single-machine farm: no cross-machine queue, no partial-tile resume and no
 automatic retry. A failed tile is reported and the command exits non-zero.
+
+## D48. Six separate process operators share the four existing maps
+
+The v0.8.0 erosion suite lives in `terrane-core::erosion_extra` as six typed
+operators (`fluvial`, `coastal`, `wind`, `glacial`, `snow`, `debris`) with
+their own parameter structs and validation, exposed together through
+`ProcessParams` and a graph `process` node. They write into the existing
+`erosion`, `deposition`, `flow` and `wetness` maps, normalized to `0..=1`, so
+the `.terrane` v5 payload, maps export and interchange code need no new
+channels. Each operator is a deterministic, seeded CPU algorithm with an
+optional mask; none reuses the droplet hydraulic or thermal code. Fluvial uses
+D8 flow accumulation and a stream-power law instead of droplets; coastal, wind,
+glacial, snow and debris each model a different transport process. The limits
+(single wave/wind direction, discharge-field glacier, depth-added snow,
+single-phase debris) are documented in `docs/EROSION.md`.
+
+## D49. The plugin runtime is pure-Rust wasmi with no imports
+
+A WASM plugin path was required without breaking the locked offline build.
+`wasmi` 0.46 is a pure-Rust interpreter that builds on all three targets with
+no C toolchain, no JIT and no platform-specific code. Modules are instantiated
+with an empty linker, so they cannot import WASI, the filesystem, clocks,
+randomness or the network. Determinism and safety come from two explicit
+limits: a 64 MiB `StoreLimits` memory cap with `trap_on_grow_failure`, and a
+fuel budget of `200,000 + 512 * width * height` capped at 1,000,000,000. A
+trap, error status, missing export, wrong ABI or non-finite output rejects the
+run and leaves the heightfield unchanged. `wasmi` 2.0.6 was tried first and
+overflowed the stack on loops of about 2000 iterations instead of trapping on
+fuel; 0.46.0 traps correctly, which is why 0.46.0 is pinned and the workspace
+minimum Rust version is 1.83. The sandbox is an interpreter with limits, not a
+formally verified security boundary; `docs/PLUGINS.md` says so.
+
+## D50. Plugin ABI v1 passes heights in the module's linear memory
+
+The ABI is deliberately small: `terrane_abi_version() -> 1`,
+`terrane_apply(width, height, seed, strength, frequency, aux_a, aux_b) -> i32`
+and an exported `memory`. The host writes row-major little-endian f32 heights
+at offset 0, calls the function and reads the same region back. Five scalar
+parameters cover most custom operators without a complex parameter encoding;
+`aux_a` and `aux_b` are free for plugin-specific use. The example
+`terrain_terrace.wat` is readable WAT with a prebuilt 560-byte `.wasm` and a
+small `wat`-based build example. A plugin node stores its path and params in
+the v5 graph header; the path is resolved relative to the process working
+directory.
+
+## D51. Compatibility is a documented policy, not a format change
+
+`docs/COMPATIBILITY.md` records semver rules, stability markers on public
+APIs, the `.terrane` v1 to v5 loading promise, CLI and MCP backward
+compatibility, and the plugin ABI contract. It is intentionally a policy
+document: 0.8.0 keeps `.terrane` at v5 and keeps every existing command and
+tool, so no migration or format bump is needed. Pre-1.0 minor releases can
+still break Rust APIs when listed in the changelog; 1.0.0 introduces the
+stable format v2 and the full editor. Enums that may gain variants in a minor
+release are marked as additive growth, so downstream code should use wildcard
+arms.
+
+## D52. Showcase renders use gentler scenes for snow and debris flow
+
+The default high-frequency fBm terrain plus strong snow wind or debris
+entrainment produced noisy or flattened renders that hid the process. The
+showcase uses smooth, lower-frequency terrain, no snow wind for the snow scene
+(so the snow layer is coherent instead of per-cell noisy), and gentle debris
+parameters so scars and fans stay visible. Snowfall supply now uses a smooth
+seed-dependent variation instead of per-cell hash jitter; the seed still
+changes wind gusts and the supply phase. All showcase renders come from the
+release binary through `scripts/build-showcase.sh`.

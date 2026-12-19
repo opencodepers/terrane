@@ -48,7 +48,7 @@ fn gpu_available() -> bool {
 fn version_prints_crate_version() {
     let out = run_ok(&["--version"]);
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("0.7.0"), "version output: {text}");
+    assert!(text.contains("0.8.0"), "version output: {text}");
     assert!(text.contains("terrane"));
 }
 
@@ -59,7 +59,7 @@ fn help_lists_all_commands() {
     for cmd in [
         "new", "gen", "erode", "thermal", "info", "maps", "export", "render", "set-meta", "graph",
         "brush", "mask", "splat", "texture", "albedo", "bake", "batch", "mcp", "presets", "prompt",
-        "river", "road", "object", "tile",
+        "river", "road", "object", "tile", "process", "plugin",
     ] {
         assert!(text.contains(cmd), "help is missing command {cmd}");
     }
@@ -3963,4 +3963,172 @@ fn tile_render_farm_cli_resumes_parallel_and_mosaics() {
     assert_eq!(v3["jobs"], 2);
     assert!(mosaic2.exists());
     assert!(!v3["adapter"].as_str().unwrap().is_empty());
+}
+
+fn repo_root() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf()
+}
+
+#[test]
+fn process_cli_runs_all_operators_deterministically() {
+    let dir = tempdir().unwrap();
+    let base = dir.path().join("base.terrane");
+    run_ok(&[
+        "gen",
+        "--out",
+        &s(&base),
+        "--generator",
+        "fbm",
+        "--size",
+        "32",
+        "--seed",
+        "9",
+    ]);
+    for op in ["fluvial", "coastal", "wind", "glacial", "snow", "debris"] {
+        let out = dir.path().join(format!("{op}.terrane"));
+        let v = run_json(&[
+            "process",
+            op,
+            "--in",
+            &s(&base),
+            "--out",
+            &s(&out),
+            "--iterations",
+            "3",
+            "--json",
+        ]);
+        assert_eq!(v["process"]["operator"], op, "{op}: {v}");
+        assert!(out.exists());
+        let info = run_json(&["info", "--in", &s(&out), "--json"]);
+        assert_eq!(info["format_version"], 5);
+        assert_eq!(info["maps"]["erosion"], true);
+    }
+    // Same seed and input give byte-identical output.
+    let a = dir.path().join("f1.terrane");
+    let b = dir.path().join("f2.terrane");
+    run_ok(&[
+        "process",
+        "fluvial",
+        "--in",
+        &s(&base),
+        "--out",
+        &s(&a),
+        "--iterations",
+        "3",
+        "--seed",
+        "4",
+    ]);
+    run_ok(&[
+        "process",
+        "fluvial",
+        "--in",
+        &s(&base),
+        "--out",
+        &s(&b),
+        "--iterations",
+        "3",
+        "--seed",
+        "4",
+    ]);
+    assert_eq!(fs::read(&a).unwrap(), fs::read(&b).unwrap());
+    // Invalid parameter is rejected.
+    let bad = run(&[
+        "process",
+        "fluvial",
+        "--in",
+        &s(&base),
+        "--out",
+        &s(&dir.path().join("bad.terrane")),
+        "--iterations",
+        "0",
+    ]);
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("invalid input"));
+}
+
+#[test]
+fn plugin_cli_lists_validates_runs_and_rejects_hostile_modules() {
+    let dir = tempdir().unwrap();
+    let root = repo_root();
+    let plugin_dir = root.join("examples/plugins");
+    let plugin = plugin_dir.join("terrain_terrace.wasm");
+    let list = run_json(&["plugin", "list", "--dir", &s(&plugin_dir), "--json"]);
+    assert!(list["count"].as_u64().unwrap() >= 1);
+    assert!(list["valid"].as_u64().unwrap() >= 1);
+    assert!(list["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["name"] == "terrain_terrace" && p["valid"] == true));
+    let info = run_json(&["plugin", "validate", &s(&plugin), "--json"]);
+    assert_eq!(info["valid"], true);
+    assert_eq!(info["abi_version"], 1);
+    let base = dir.path().join("base.terrane");
+    run_ok(&[
+        "gen",
+        "--out",
+        &s(&base),
+        "--generator",
+        "fbm",
+        "--size",
+        "32",
+        "--seed",
+        "2",
+    ]);
+    let out = dir.path().join("plugged.terrane");
+    let v = run_json(&[
+        "plugin",
+        "run",
+        "--plugin",
+        &s(&plugin),
+        "--in",
+        &s(&base),
+        "--out",
+        &s(&out),
+        "--strength",
+        "0.5",
+        "--frequency",
+        "0.1",
+        "--json",
+    ]);
+    assert_eq!(v["plugin"]["plugin"], "terrain_terrace");
+    assert!(v["plugin"]["fuel_used"].as_u64().unwrap() > 0);
+    let info = run_json(&["info", "--in", &s(&out), "--json"]);
+    assert_eq!(info["format_version"], 5);
+    // A module missing required exports is rejected.
+    let missing = dir.path().join("missing.wat");
+    fs::write(
+        &missing,
+        "(module (func (export \"terrane_abi_version\") (result i32) i32.const 1))",
+    )
+    .unwrap();
+    let bad = run(&["plugin", "validate", &s(&missing), "--json"]);
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("plugin rejected"));
+    // An infinite loop traps on the fuel limit and leaves the output unwritten.
+    let hostile = dir.path().join("hostile.wat");
+    fs::write(&hostile, "(module (memory (export \"memory\") 1) (func (export \"terrane_abi_version\") (result i32) i32.const 1) (func (export \"terrane_apply\") (param i32 i32 i64 f32 f32 f32 f32) (result i32) (loop $l (br $l)) i32.const 0))").unwrap();
+    let trapped = run(&[
+        "plugin",
+        "run",
+        "--plugin",
+        &s(&hostile),
+        "--in",
+        &s(&base),
+        "--out",
+        &s(&dir.path().join("hostile.terrane")),
+        "--json",
+    ]);
+    assert!(!trapped.status.success());
+    let err = String::from_utf8_lossy(&trapped.stderr);
+    assert!(
+        err.contains("plugin trapped") || err.contains("fuel"),
+        "stderr: {err}"
+    );
+    assert!(!dir.path().join("hostile.terrane").exists());
 }

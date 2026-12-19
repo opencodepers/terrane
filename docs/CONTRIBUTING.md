@@ -92,13 +92,15 @@ editor smoke test under Xvfb on `ubuntu-24.04`.
   render only; do not put UI logic in them. Graph evaluation must go through
   `terrane-core::graph` so the editor, CLI and MCP stay bit-for-bit identical.
 
-## Tests (317 tests in 0.7.0)
+## Tests (333 tests in 0.8.0)
 
 - Core tests live in `crates/terrane-core/tests/` and cover heightfields,
   file format v1 to v5 corruption and project round trips, texture import
   and sampling, albedo layers and blend modes, material channels and
   deterministic bake, river and road carving, mesh objects and scene export,
   generator and
+  process and plugin operators (determinism, masks, mass conservation,
+  monotonic snow, hostile plugin rejection, plugin graph round trips),
   operation rules, erosion determinism across thread counts, thermal erosion
   and hardness, map sanity, mesh geometry, node graph validation/evaluation,
   brush tools, every mask generator and operation, mask inputs on generator,

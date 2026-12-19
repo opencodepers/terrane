@@ -1,6 +1,6 @@
 # Terrane
 
-**A free, MIT, native terrain studio: procedural heightfields, erosion, editable masks, splat maps, PNG textures, an albedo colour layer stack, baked material channels, river and road carving, mesh objects, prompt-to-heightmap plans (offline keyword rules plus an optional local model), 16-bit/32-bit EXR, TIFF and GeoTIFF exports, tiled builds and a tile render farm, node graph, brush tools, a desktop editor, maps, meshes and offscreen renders. Rust + wgpu. No web wrapper, no Python.**
+**A free, MIT, native terrain studio: procedural heightfields, hydraulic and thermal erosion plus fluvial, coastal, wind, glacial, snow and debris-flow processes, sandboxed WASM plugin nodes, editable masks, splat maps, PNG textures, an albedo colour layer stack, baked material channels, river and road carving, mesh objects, prompt-to-heightmap plans (offline keyword rules plus an optional local model), 16-bit/32-bit EXR, TIFF and GeoTIFF exports, tiled builds and a tile render farm, node graph, brush tools, a desktop editor, maps, meshes and offscreen renders. Rust + wgpu. No web wrapper, no Python.**
 
 [![CI](https://github.com/opencodepers/terrane/actions/workflows/ci.yml/badge.svg)](https://github.com/opencodepers/terrane/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/opencodepers/terrane)](https://github.com/opencodepers/terrane/releases)
@@ -15,63 +15,52 @@ Terrane is a terrain tool in the class of World Machine, Gaea and World Creator,
 built as a native desktop editor, a command line program and a stdio MCP server
 in one Rust workspace of five crates.
 
-Version 0.7.0 is **Interchange and tiles**:
+Version 0.8.0 is **Wider erosion, plugins and stability**:
 
-- **EXR, TIFF and GeoTIFF exports**: `terrane export` writes uncompressed
-  scanline OpenEXR (`exr16` half float, `exr32` float), uncompressed classic
-  TIFF (`tiff16` unsigned 16-bit, `tiff32` float) and GeoTIFF-style
-  georeferenced TIFF (`geotiff16`, `geotiff32`) for the heightmap and the maps
-  that make sense (shaded, colour, flow, erosion, deposition, wetness). Files
-  are written directly as bytes with no GPU and no image library. GeoTIFF
-  writes real ModelPixelScaleTag, ModelTiepointTag, GeoKeyDirectoryTag and
-  GeoAsciiParamsTag headers with a user-defined projected CRS in metres.
-  Independent parser tests in `crates/terrane-core/tests/interchange.rs` read
-  the headers and decode the samples. Only uncompressed scanline EXR and
-  classic TIFF are written; no external viewer was available in the VM, so
-  third-party app compatibility is not claimed from a test. See
-  [docs/INTERCHANGE.md](docs/INTERCHANGE.md).
-- **Tiled builds for large worlds**: `terrane tile build` evaluates the
-  generator pipeline at global world coordinates, so borders are seamless.
-  Without `AutoLevel` the combined tiles are bit-identical to a full-world
-  `gen`; `AutoLevel` shares one deterministic global sample across tiles.
-  Total world is capped at 8192x8192, peak memory is one tile, and tiled
-  builds do not run erosion. `terrane tile split` and `terrane tile combine`
-  round-trip heights and erosion maps byte for byte through a `tiles.json`
-  manifest; graph, masks, splat, textures, albedo, rivers, roads and objects
-  are not split.
-- **Render farm**: `terrane tile render` and MCP `terrane_tile_render` render
-  every tile to PNG, skip existing PNGs unless `--force` is given, run
-  `--jobs` OS threads (1 to 64), update `render-manifest.json` after each
-  tile and can stitch a mosaic PNG. It is a single-machine farm: no
-  cross-machine queue, no partial-tile resume and no automatic retry.
-- **CLI, MCP and batch**: new top-level `tile` command with `build`, `split`,
-  `combine` and `render` (**24 top-level commands**), **4 new MCP tools**
-  (**42 total**) and batch `tile` jobs. `terrane export` gains the six raster
-  formats and GeoTIFF flags. Everything runs through the same deterministic
-  `terrane-core` code.
-- **`.terrane` stays v5**: v1 to v5 files load and v5 is written. Tile sets
-  add a separate `terrane-tiles` v1 manifest, not a project format change.
-- **317 tests**, fmt and clippy clean; 171 core, 55 CLI, 46 MCP, 17 render and
-  28 app tests. **43 showcase renders**; VM benchmark timings for interchange
-  exports, tiled builds, split/combine and the render farm.
-- Still here from 0.6.0 to 0.1.0: prompt-to-heightmap plans (offline keyword
-  rules and an optional loopback local model, preview/accept/edit, disclosure),
-  river and road carving, mesh objects (box, cylinder, cone, OBJ), the albedo
-  layer stack, PNG textures, baked material channels, editable masks and splat
-  maps, the node graph, brush tools, dense float32 heightfields (16x16 to
-  8192x8192), procedural generators, ten heightfield operations, hydraulic and
-  thermal erosion with stored maps, PNG/RAW/OBJ/STL exports, and the wgpu
-  offscreen renderer (hillshade, self-shadow, horizon AO, materials, water,
-  haze, wireframe, mesh objects).
+- **Six new erosion and surface processes**: `terrane process` (MCP
+  `terrane_process`, graph node `process`) adds `fluvial` stream-power
+  erosion, `coastal` wave erosion, `wind` aeolian erosion, `glacial` erosion,
+  `snow` accumulation and `debris` flow. Each is a real deterministic, seeded
+  operator with its own transport law, parameter validation, optional mask
+  support and tests. All write into the existing four maps so `.terrane` v5
+  payload is unchanged. `docs/EROSION.md` documents every operator with its
+  parameters, invariants and honest limits.
+- **Sandboxed WASM plugin nodes**: `terrane plugin list|validate|run` (MCP
+  `terrane_plugin_list`, `terrane_plugin_validate`, `terrane_plugin_run`,
+  graph node `plugin`) run `.wasm`/`.wat` modules in the pure-Rust `wasmi`
+  interpreter with no imports (no WASI, filesystem or network), a 64 MiB
+  memory cap and a deterministic fuel limit. A trap, error status or
+  non-finite output rejects the run and leaves the heightfield unchanged. The
+  example `examples/plugins/terrain_terrace.wasm` (560 bytes) ships with its
+  `.wat` source and build script. ABI, limits and security notes are in
+  `docs/PLUGINS.md`.
+- **Compatibility policy**: `docs/COMPATIBILITY.md` states semver rules for
+  the crates, the `.terrane` compatibility promise (v1 to v5 load, v5
+  written, older versions never break), CLI and MCP backward-compatibility
+  rules, stability markers and the plugin ABI policy.
+- **CLI, MCP and batch**: new top-level `process` and `plugin` commands
+  (**26 top-level commands**), **4 new MCP tools** (**46 total**) and batch
+  `process`/`plugin` jobs.
+- **`.terrane` stays v5**: v1 to v5 files load and v5 is written; process and
+  plugin nodes live in the existing graph header, not in new payload channels.
+- **333 tests**, fmt and clippy clean; 183 core, 57 CLI, 48 MCP, 17 render and
+  28 app tests. **50 showcase renders** (7 new for the erosion suite and the
+  plugin graph); VM benchmark timings for all six processes and the example
+  plugin.
+- Still here from 0.7.0 to 0.1.0: EXR/TIFF/GeoTIFF exports, tiled builds,
+  split/combine and the tile render farm, prompt-to-heightmap plans, river and
+  road carving, mesh objects, the albedo layer stack, PNG textures, baked
+  material channels, editable masks and splat maps, the node graph, brush
+  tools, dense float32 heightfields (16x16 to 8192x8192), procedural
+  generators, ten heightfield operations, hydraulic and thermal erosion with
+  stored maps, PNG/RAW/OBJ/STL exports, and the wgpu offscreen renderer.
 
-Not in 0.7.0 yet: wider erosion (fluvial variants, coastal/wave, wind,
-glaciers, snow accumulation, debris flow), a WASM plugin or script interface
-for custom nodes, API stability guarantees and a compatibility policy, signed
-installers with Homebrew and Scoop formulas, constructive solid geometry for
-mesh objects, erosion masks that protect roads and rivers, a normal-map
-generator and STL import. Those are later milestones on the
-[roadmap](docs/ROADMAP.md); v0.8.0 is next, then v1.0.0 "Parity with the big
-tools".
+Not in 0.8.0 yet: signed installers with Homebrew and Scoop formulas, the full
+editor with every graph/mask/splat/texture/road/river/mesh control, a stable
+`.terrane` format v2, a public hardware GPU performance suite, constructive
+solid geometry for mesh objects, erosion masks that protect roads and rivers
+and STL import. Those are the v1.0.0 milestone on the
+[roadmap](docs/ROADMAP.md).
 
 ## Editor quick start
 
@@ -80,8 +69,8 @@ Build the workspace from source with Rust 1.88.0 (pinned in
 
 ```bash
 cargo build --release --locked
-./target/release/terrane --version       # terrane 0.7.0
-./target/release/terrane-app --version   # terrane-app 0.7.0
+./target/release/terrane --version       # terrane 0.8.0
+./target/release/terrane-app --version   # terrane-app 0.8.0
 ./target/release/terrane-app             # open the editor on the demo graph
 ```
 
@@ -139,27 +128,27 @@ splat map (`grass`, `rock`, `sand`, `snow`).
   the preview path and mask/splat painting; `--smoke --frames 3` opens the real
   window, renders frames and tests a brush dab and undo.
 
-The editor is not in the prebuilt archives in 0.7.0; the archives keep the
+The editor is not in the prebuilt archives in 0.8.0; the archives keep the
 layout `terrane`, `terrane-mcp`, `LICENSE`, `README.md`. Build `terrane-app`
 from source as above.
 
 ## Install
 
-Prebuilt archives are on the [Releases page](https://github.com/opencodepers/terrane/releases/tag/v0.7.0):
+Prebuilt archives are on the [Releases page](https://github.com/opencodepers/terrane/releases/tag/v0.8.0):
 
 | Platform | Asset |
 | --- | --- |
-| Linux x86_64 | `terrane-v0.7.0-linux-x86_64.tar.gz` |
-| macOS arm64 (Apple silicon) | `terrane-v0.7.0-macos-arm64.tar.gz` |
-| Windows x86_64 | `terrane-v0.7.0-windows-x86_64.zip` |
-| Source | `terrane-v0.7.0-source.tar.gz` |
+| Linux x86_64 | `terrane-v0.8.0-linux-x86_64.tar.gz` |
+| macOS arm64 (Apple silicon) | `terrane-v0.8.0-macos-arm64.tar.gz` |
+| Windows x86_64 | `terrane-v0.8.0-windows-x86_64.zip` |
+| Source | `terrane-v0.8.0-source.tar.gz` |
 
-Each archive has a `.sha256` file and `terrane-v0.7.0-SHA256SUMS.txt` lists all
+Each archive has a `.sha256` file and `terrane-v0.8.0-SHA256SUMS.txt` lists all
 four. Unpack, then check the binary:
 
 ```bash
-tar -xzf terrane-v0.7.0-linux-x86_64.tar.gz
-./terrane-v0.7.0-linux-x86_64/terrane --version   # terrane 0.7.0
+tar -xzf terrane-v0.8.0-linux-x86_64.tar.gz
+./terrane-v0.8.0-linux-x86_64/terrane --version   # terrane 0.8.0
 ```
 
 The archives contain `terrane` and `terrane-mcp` (plus `LICENSE` and this
@@ -260,26 +249,59 @@ terrane tile split --in tiled.terrane --out-dir parts --cols 4 --rows 4 --json
 terrane tile render --in-dir tiles --out-dir renders --width 720 --height 450 \
   --jobs 2 --mosaic mosaic.png --json
 
-# MCP server over stdio (42 tools)
+# Extended erosion processes and sandboxed WASM plugins (0.8.0)
+terrane process fluvial --in alpine.terrane --out fluvial.terrane --iterations 24 --mask painted --json
+terrane process coastal --in alpine.terrane --out coastal.terrane --wave-azimuth-deg 270 --json
+terrane process wind --in alpine.terrane --out wind.terrane --wind-azimuth-deg 270 --json
+terrane process glacial --in alpine.terrane --out glacial.terrane --snowline 0.5 --json
+terrane process snow --in alpine.terrane --out snow.terrane --snowfall 0.02 --json
+terrane process debris --in alpine.terrane --out debris.terrane --initiation-angle-deg 32 --json
+terrane plugin list --dir examples/plugins --json
+terrane plugin validate examples/plugins/terrain_terrace.wasm --json
+terrane plugin run --plugin examples/plugins/terrain_terrace.wasm \
+  --in alpine.terrane --out terraced.terrane --strength 0.85 --frequency 0.004 \
+  --aux-a 8 --aux-b 0.012 --json
+
+# MCP server over stdio (46 tools)
 terrane mcp
 ```
 
 All commands accept `--json`. `terrane batch --file plan.json` runs a list of
 jobs in one process, including `graph`, `brush`, `mask`, `splat`, `texture`,
-`albedo`, `river`, `road`, `object`, `prompt`, `tile` and `bake` jobs. See
+`albedo`, `river`, `road`, `object`, `prompt`, `tile`, `process`, `plugin` and
+`bake` jobs. See
 [docs/CLI.md](docs/CLI.md), [docs/MCP.md](docs/MCP.md),
 [docs/PROMPT.md](docs/PROMPT.md), [docs/INTERCHANGE.md](docs/INTERCHANGE.md)
-and [docs/SPEC.md](docs/SPEC.md) for the prompt, interchange, tile, carving,
-object, texture, albedo, mask, splat and graph schemas.
+[docs/EROSION.md](docs/EROSION.md), [docs/PLUGINS.md](docs/PLUGINS.md),
+[docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) and [docs/SPEC.md](docs/SPEC.md)
+for the erosion, plugin, compatibility and project schemas.
 
 ## Showcase
 
-All 43 images come from the release binary through
+All 50 images come from the release binary through
 [`scripts/build-showcase.sh`](scripts/build-showcase.sh). The editor images are
 rendered by `terrane-app --snapshot` with the same layout and draw code as the
 window.
 
-New in 0.7.0 (tiled build, tile render farm mosaic and georeferenced map preview):
+New in 0.8.0 (the six process operators and a plugin node graph):
+
+| Fluvial stream-power erosion | Coastal wave erosion |
+| --- | --- |
+| ![Fluvial erosion](examples/renders/erosion-fluvial.png) | ![Coastal erosion](examples/renders/erosion-coastal.png) |
+
+| Wind (aeolian) erosion | Glacial erosion |
+| --- | --- |
+| ![Wind erosion](examples/renders/erosion-wind.png) | ![Glacial erosion](examples/renders/erosion-glacial.png) |
+
+| Snow accumulation | Debris flow |
+| --- | --- |
+| ![Snow accumulation](examples/renders/erosion-snow.png) | ![Debris flow](examples/renders/erosion-debris.png) |
+
+Plugin node graph (fBm -> `terrain_terrace` WASM plugin -> output):
+
+![Plugin terrace graph](examples/renders/plugin-terrace-graph.png)
+
+From 0.7.0 (tiled build, tile render farm mosaic and georeferenced map preview):
 
 | Tiled 2048x2048 world built as 2x2 tiles, combined and rendered | Tile render farm mosaic (2x2 tiles, 2 jobs) |
 | --- | --- |
@@ -397,6 +419,18 @@ Prompt to heightmap (0.6.0, same VM, offline rules and mock loopback model; no r
 | Deterministic repeat 512x512 | 3.2 s, byte-identical project files |
 | `info` load prompt-built 1024x1024 project (37.8 MB) | 87 ms |
 
+Extended erosion processes and plugins (0.8.0, same VM, release binary; fBm terrain, defaults, seed 7, each row includes load and save with maps):
+
+| Task (Freebuff cloud VM: 2 vCPU Ryzen 7 3800X, 3.8 GiB RAM) | 1024x1024 | 2048x2048 |
+| --- | --- | --- |
+| `process fluvial` | 3.40 s | 17.21 s |
+| `process coastal` | 0.70 s | 3.04 s |
+| `process wind` | 0.56 s | 2.29 s |
+| `process glacial` | 2.38 s | 13.65 s |
+| `process snow` | 3.03 s | 16.28 s |
+| `process debris` | 2.99 s | 17.08 s |
+| `plugin run terrain_terrace.wasm` | 0.145 s (37.7M fuel) | 0.517 s (151.0M fuel) |
+
 Interchange and tiles (0.7.0, same VM, release binary; renders on llvmpipe):
 
 | Task (Freebuff cloud VM: 2 vCPU Ryzen 7 3800X, 3.8 GiB RAM) | Time |
@@ -511,6 +545,22 @@ Hardware GPU timing (render or editor) has **not** been measured.
   and erosion maps only; graph, masks, splat, textures, albedo, rivers, roads
   and objects stay out of tiles. The render farm is single-machine: no
   cross-machine queue, no partial-tile resume and no automatic retry.
+- **Erosion suite limits.** Fluvial uses D8 flow routing and a priority-flood
+  depression fill; coastal and wind use one wave or wind direction per run
+  (no refraction, diffraction, longshore drift or grain-size classes); glacial
+  is a D8 ice-discharge field, not an ice-sheet model; snow is depth added to
+  heights (not a separate material) and wind or avalanches can move it below
+  the snowline; debris flow is single-phase and depth-averaged. All six are
+  deterministic approximations, not research-grade geophysical models. See
+  `docs/EROSION.md`.
+- **Plugin limits.** Plugins run in the `wasmi` interpreter with no imports,
+  64 MiB memory and a deterministic fuel cap. This is an interpreter sandbox,
+  not a formally verified security boundary; treat plugins like local code
+  from a trusted source. A trapped or invalid plugin leaves the heightfield
+  unchanged.
+- **Compatibility limits.** `docs/COMPATIBILITY.md` is a policy promise from
+  0.8.0. Pre-1.0 minor releases can still break Rust APIs when listed in the
+  changelog; `.terrane` v1 to v5 all load and v5 is written.
 - **Prompt limits.** The offline path is deterministic keyword matching over a
   small fixed vocabulary (see `docs/PROMPT.md`). It is not language
   understanding: unknown descriptions fall back to `rolling-hills`, and plans
@@ -536,7 +586,7 @@ Hardware GPU timing (render or editor) has **not** been measured.
   dialog; graph parameter rows have no scrolling, so long lists show the rows
   that fit above the status line at the 960x640 minimum.
 - **Platforms.** The Linux archive was unpacked and run on this VM
-  (`terrane --version` prints `terrane 0.7.0`). The macOS arm64 and Windows
+  (`terrane --version` prints `terrane 0.8.0`). The macOS arm64 and Windows
   x86_64 archives are built by GitHub Actions runners and were not executed on
   this VM, so they are unverified at runtime. Binaries are not code-signed or
   notarised. The prebuilt archives contain `terrane` and `terrane-mcp`;
@@ -565,14 +615,17 @@ Hardware GPU timing (render or editor) has **not** been measured.
 
 ## Documentation
 
+- [docs/EROSION.md](docs/EROSION.md) - all erosion and surface process operators, parameters, invariants and limits
+- [docs/PLUGINS.md](docs/PLUGINS.md) - sandboxed WASM plugin ABI v1, limits, CLI, MCP and graph usage
+- [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) - semver, `.terrane` format, CLI, MCP and plugin compatibility policy
 - [docs/SPEC.md](docs/SPEC.md) - formats (v1 to v5), prompt plans, interchange rasters, tile sets, carving, mesh object, texture, albedo, mask and splat schema, graph schema, brush formulas, algorithms and guarantees
 - [docs/INTERCHANGE.md](docs/INTERCHANGE.md) - EXR/TIFF/GeoTIFF headers and limits, tiled builds, split/combine and the render farm
 - [docs/PROMPT.md](docs/PROMPT.md) - prompt rules, presets, local model setup, disclosure and proposal schema
 - [docs/ROADMAP.md](docs/ROADMAP.md) - what shipped and what ships next, up to v1.0.0
-- [docs/CHANGELOG.md](docs/CHANGELOG.md) - release notes for 0.7.0, 0.6.0, 0.5.0, 0.4.0, 0.3.0, 0.2.0 and 0.1.0
+- [docs/CHANGELOG.md](docs/CHANGELOG.md) - release notes for 0.8.0, 0.7.0, 0.6.0, 0.5.0, 0.4.0, 0.3.0, 0.2.0 and 0.1.0
 - [docs/DECISIONS.md](docs/DECISIONS.md) - design choices and why
 - [docs/CLI.md](docs/CLI.md) - every command and flag
-- [docs/MCP.md](docs/MCP.md) - MCP protocol and all 42 tools
+- [docs/MCP.md](docs/MCP.md) - MCP protocol and all 46 tools
 - [docs/PERFORMANCE.md](docs/PERFORMANCE.md) - benchmark method and full results
 - [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) - build, test and style rules
 - [docs/BRAND.md](docs/BRAND.md) - Meridian palette, editor look and brand rules

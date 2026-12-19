@@ -1,7 +1,8 @@
 #![recursion_limit = "512"]
 //! Terrane MCP server: Model Context Protocol over stdio (newline-delimited JSON-RPC 2.0).
 //!
-//! Tools cover generation, hydraulic and thermal erosion, metadata, maps, mesh
+//! Tools cover generation, hydraulic, thermal and extended erosion processes,
+//! sandboxed WebAssembly plugins, metadata, maps, mesh
 //! export and offscreen rendering. Every tool validates its arguments and
 //! returns clear, actionable error messages.
 
@@ -23,10 +24,12 @@ use terrane_core::mask::{
 };
 use terrane_core::tile;
 use terrane_core::{
-    apply_brush, carve_rivers, carve_roads, erode_hydraulic, erode_thermal, format, generate,
-    load_obj_file, mesh, presets, strata_hardness, validate_objects, validate_rivers,
-    validate_roads, BrushStroke, BrushTool, CutFillMode, ErosionParams, Heightfield, MeshObject,
-    MeshObjectKind, Meta, NodeGraph, Pipeline, RiverSpec, RoadSpec, ThermalParams, VERSION,
+    apply_brush, apply_plugin, carve_rivers, carve_roads, erode_hydraulic, erode_thermal, format,
+    generate, list_plugins, load_mask_png, load_obj_file, mesh, presets, strata_hardness,
+    validate_objects, validate_plugin, validate_rivers, validate_roads, BrushStroke, BrushTool,
+    CoastalParams, CutFillMode, DebrisParams, ErosionParams, FluvialParams, GlacialParams,
+    Heightfield, MeshObject, MeshObjectKind, Meta, NodeGraph, Pipeline, PluginParams,
+    ProcessParams, RiverSpec, RoadSpec, SnowParams, ThermalParams, WindParams, VERSION,
 };
 
 /// MCP protocol version implemented by this server.
@@ -1076,6 +1079,198 @@ fn tool_graph_run(args: &Value) -> Result<ToolOutput, String> {
                 "evaluated_nodes": result.evaluated_nodes,
                 "order": result.order,
             }
+        }),
+    )?;
+    Ok(ToolOutput { value, image: None })
+}
+
+fn process_params_from_args(
+    operator: &str,
+    args: &Value,
+    default_seed: u64,
+) -> Result<ProcessParams, String> {
+    let seed = opt_u64(args, "seed")?.unwrap_or(default_seed);
+    match operator {
+        "fluvial" => {
+            let d = FluvialParams::default();
+            Ok(ProcessParams::Fluvial(FluvialParams {
+                iterations: opt_u32(args, "iterations")?.unwrap_or(d.iterations),
+                precipitation: opt_f32(args, "precipitation")?.unwrap_or(d.precipitation),
+                erodibility: opt_f32(args, "erodibility")?.unwrap_or(d.erodibility),
+                m: opt_f32(args, "m")?.unwrap_or(d.m),
+                n: opt_f32(args, "n")?.unwrap_or(d.n),
+                dt: opt_f32(args, "dt")?.unwrap_or(d.dt),
+                deposition_rate: opt_f32(args, "deposition_rate")?.unwrap_or(d.deposition_rate),
+                max_incision: opt_f32(args, "max_incision")?.unwrap_or(d.max_incision),
+                seed,
+            }))
+        }
+        "coastal" => {
+            let d = CoastalParams::default();
+            Ok(ProcessParams::Coastal(CoastalParams {
+                iterations: opt_u32(args, "iterations")?.unwrap_or(d.iterations),
+                sea_level: opt_f32(args, "sea_level")?.unwrap_or(d.sea_level),
+                wave_azimuth_deg: opt_f32(args, "wave_azimuth_deg")?.unwrap_or(d.wave_azimuth_deg),
+                wave_height_m: opt_f32(args, "wave_height_m")?.unwrap_or(d.wave_height_m),
+                wave_power: opt_f32(args, "wave_power")?.unwrap_or(d.wave_power),
+                max_erosion: opt_f32(args, "max_erosion")?.unwrap_or(d.max_erosion),
+                seed,
+            }))
+        }
+        "wind" => {
+            let d = WindParams::default();
+            Ok(ProcessParams::Wind(WindParams {
+                iterations: opt_u32(args, "iterations")?.unwrap_or(d.iterations),
+                wind_azimuth_deg: opt_f32(args, "wind_azimuth_deg")?.unwrap_or(d.wind_azimuth_deg),
+                strength: opt_f32(args, "strength")?.unwrap_or(d.strength),
+                saltation_length: opt_f32(args, "saltation_length")?.unwrap_or(d.saltation_length),
+                max_erosion: opt_f32(args, "max_erosion")?.unwrap_or(d.max_erosion),
+                seed,
+            }))
+        }
+        "glacial" => {
+            let d = GlacialParams::default();
+            Ok(ProcessParams::Glacial(GlacialParams {
+                iterations: opt_u32(args, "iterations")?.unwrap_or(d.iterations),
+                snowline: opt_f32(args, "snowline")?.unwrap_or(d.snowline),
+                accumulation_rate: opt_f32(args, "accumulation_rate")?
+                    .unwrap_or(d.accumulation_rate),
+                abrasion_rate: opt_f32(args, "abrasion_rate")?.unwrap_or(d.abrasion_rate),
+                plucking_rate: opt_f32(args, "plucking_rate")?.unwrap_or(d.plucking_rate),
+                max_erosion: opt_f32(args, "max_erosion")?.unwrap_or(d.max_erosion),
+                seed,
+            }))
+        }
+        "snow" => {
+            let d = SnowParams::default();
+            Ok(ProcessParams::Snow(SnowParams {
+                iterations: opt_u32(args, "iterations")?.unwrap_or(d.iterations),
+                snowline: opt_f32(args, "snowline")?.unwrap_or(d.snowline),
+                snowfall: opt_f32(args, "snowfall")?.unwrap_or(d.snowfall),
+                wind_azimuth_deg: opt_f32(args, "wind_azimuth_deg")?.unwrap_or(d.wind_azimuth_deg),
+                wind_strength: opt_f32(args, "wind_strength")?.unwrap_or(d.wind_strength),
+                avalanche_angle_deg: opt_f32(args, "avalanche_angle_deg")?
+                    .unwrap_or(d.avalanche_angle_deg),
+                seed,
+            }))
+        }
+        "debris" => {
+            let d = DebrisParams::default();
+            Ok(ProcessParams::Debris(DebrisParams {
+                iterations: opt_u32(args, "iterations")?.unwrap_or(d.iterations),
+                initiation_angle_deg: opt_f32(args, "initiation_angle_deg")?
+                    .unwrap_or(d.initiation_angle_deg),
+                deposition_angle_deg: opt_f32(args, "deposition_angle_deg")?
+                    .unwrap_or(d.deposition_angle_deg),
+                yield_strength: opt_f32(args, "yield_strength")?.unwrap_or(d.yield_strength),
+                flow_rate: opt_f32(args, "flow_rate")?.unwrap_or(d.flow_rate),
+                entrainment: opt_f32(args, "entrainment")?.unwrap_or(d.entrainment),
+                deposition_rate: opt_f32(args, "deposition_rate")?.unwrap_or(d.deposition_rate),
+                max_entrainment: opt_f32(args, "max_entrainment")?.unwrap_or(d.max_entrainment),
+                seed,
+            }))
+        }
+        other => Err(format!(
+            "unknown process operator '{other}' (expected fluvial, coastal, wind, glacial, snow or debris)"
+        )),
+    }
+}
+
+fn resolve_process_mask(project: &format::Project, arg: &str) -> Result<Vec<f32>, String> {
+    let path = Path::new(arg);
+    let is_png = path
+        .extension()
+        .map(|e| e.eq_ignore_ascii_case("png"))
+        .unwrap_or(false);
+    if is_png || path.is_file() {
+        let m = load_mask_png(
+            path,
+            project.heightfield.width,
+            project.heightfield.height,
+            "mask",
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(m.data)
+    } else {
+        let layer = MaskLayer::find(&project.masks, arg).map_err(|e| e.to_string())?;
+        Ok(layer.data.clone())
+    }
+}
+
+fn tool_process(args: &Value) -> Result<ToolOutput, String> {
+    let input = req_str(args, "input")?;
+    let out = req_str(args, "output")?;
+    let operator = req_str(args, "operator")?;
+    let mut project = format::load_project(Path::new(&input)).map_err(|e| e.to_string())?;
+    let mask_arg = opt_str(args, "mask")?;
+    let mask = match &mask_arg {
+        Some(m) => Some(resolve_process_mask(&project, m)?),
+        None => None,
+    };
+    let params = process_params_from_args(&operator, args, project.heightfield.meta.seed)?;
+    let report = params
+        .apply_masked(&mut project.heightfield, mask.as_deref())
+        .map_err(|e| e.to_string())?;
+    let value = save_full_project_report(
+        &project,
+        &out,
+        json!({
+            "process": report,
+            "params": params,
+            "mask": mask_arg,
+        }),
+    )?;
+    Ok(ToolOutput { value, image: None })
+}
+
+fn tool_plugin_list(args: &Value) -> Result<ToolOutput, String> {
+    let dir = opt_str(args, "dir")?.unwrap_or_else(|| "examples/plugins".to_string());
+    let plugins = list_plugins(Path::new(&dir)).map_err(|e| e.to_string())?;
+    let valid = plugins.iter().filter(|p| p.valid).count();
+    Ok(ToolOutput {
+        value: json!({
+            "dir": dir,
+            "count": plugins.len(),
+            "valid": valid,
+            "plugins": plugins,
+        }),
+        image: None,
+    })
+}
+
+fn tool_plugin_validate(args: &Value) -> Result<ToolOutput, String> {
+    let plugin = req_str(args, "plugin")?;
+    let info = validate_plugin(Path::new(&plugin)).map_err(|e| e.to_string())?;
+    if !info.valid {
+        return Err(format!(
+            "plugin '{plugin}' is invalid: {}",
+            info.error.as_deref().unwrap_or("unknown error")
+        ));
+    }
+    let value = serde_json::to_value(&info).map_err(|e| e.to_string())?;
+    Ok(ToolOutput { value, image: None })
+}
+
+fn tool_plugin_run(args: &Value) -> Result<ToolOutput, String> {
+    let plugin = req_str(args, "plugin")?;
+    let input = req_str(args, "input")?;
+    let out = req_str(args, "output")?;
+    let mut project = format::load_project(Path::new(&input)).map_err(|e| e.to_string())?;
+    let params = PluginParams {
+        seed: opt_u64(args, "seed")?.unwrap_or(project.heightfield.meta.seed),
+        strength: opt_f32(args, "strength")?.unwrap_or(1.0),
+        frequency: opt_f32(args, "frequency")?.unwrap_or(0.05),
+        aux_a: opt_f32(args, "aux_a")?.unwrap_or(0.0),
+        aux_b: opt_f32(args, "aux_b")?.unwrap_or(0.0),
+    };
+    let report = apply_plugin(&mut project.heightfield, Path::new(&plugin), &params)
+        .map_err(|e| e.to_string())?;
+    let value = save_full_project_report(
+        &project,
+        &out,
+        json!({
+            "plugin": report,
+            "params": params,
         }),
     )?;
     Ok(ToolOutput { value, image: None })
@@ -2926,6 +3121,72 @@ pub fn tool_definitions() -> Vec<Value> {
                 "height": {"type": "integer", "minimum": 16, "maximum": 8192, "description": "Grid height (overrides size)"},
             }), &["text", "out"]),
         }),
+        json!({
+            "name": "terrane_process",
+            "description": "Run an extended deterministic erosion or surface process on a .terrane v5 project: fluvial (stream-power), coastal (waves), wind (aeolian), glacial, snow accumulation or debris flow. Writes process fields into the existing erosion, deposition, flow and wetness maps. Optional mask is a stored mask layer name or a grayscale PNG path.",
+            "inputSchema": obj_schema(json!({
+                "input": string, "output": string,
+                "operator": {"type": "string", "enum": ["fluvial", "coastal", "wind", "glacial", "snow", "debris"], "description": "Process operator"},
+                "mask": {"type": "string", "description": "Optional mask layer name or grayscale mask PNG path"},
+                "seed": {"type": "integer", "minimum": 0, "description": "Seed (default: project metadata seed)"},
+                "iterations": {"type": "integer", "minimum": 1, "description": "Iterations"},
+                "precipitation": {"type": "number", "description": "Fluvial rainfall supply multiplier"},
+                "erodibility": {"type": "number", "description": "Fluvial stream-power erodibility K"},
+                "m": {"type": "number", "description": "Fluvial drainage-area exponent m"},
+                "n": {"type": "number", "description": "Fluvial slope exponent n"},
+                "dt": {"type": "number", "description": "Fluvial time step"},
+                "deposition_rate": {"type": "number", "description": "Fluvial or debris deposition fraction"},
+                "max_incision": {"type": "number", "description": "Fluvial maximum incision per cell per step"},
+                "sea_level": {"type": "number", "description": "Coastal sea level in normalized grid height (0 to 1)"},
+                "wave_azimuth_deg": {"type": "number", "description": "Coastal direction waves travel toward in degrees"},
+                "wave_height_m": {"type": "number", "description": "Coastal deep-water wave height in metres"},
+                "wave_power": {"type": "number", "description": "Coastal wave power multiplier"},
+                "max_erosion": {"type": "number", "description": "Coastal, wind or glacial maximum erosion per cell per step"},
+                "wind_azimuth_deg": {"type": "number", "description": "Wind or snow direction the wind blows toward in degrees"},
+                "strength": {"type": "number", "description": "Wind entrainment strength"},
+                "saltation_length": {"type": "number", "description": "Wind saltation jump length in cells"},
+                "snowline": {"type": "number", "description": "Glacial or snow equilibrium line in normalized grid height (0 to 1)"},
+                "accumulation_rate": {"type": "number", "description": "Glacial accumulation multiplier above the snowline"},
+                "abrasion_rate": {"type": "number", "description": "Glacial abrasion coefficient"},
+                "plucking_rate": {"type": "number", "description": "Glacial plucking coefficient"},
+                "snowfall": {"type": "number", "description": "Snow added above the snowline per step"},
+                "wind_strength": {"type": "number", "description": "Snow fraction redistributed by wind per step"},
+                "avalanche_angle_deg": {"type": "number", "description": "Snow avalanche release angle in degrees"},
+                "initiation_angle_deg": {"type": "number", "description": "Debris flow slope angle in degrees that starts entrainment"},
+                "deposition_angle_deg": {"type": "number", "description": "Debris flow slope angle in degrees below which material stops"},
+                "yield_strength": {"type": "number", "description": "Debris yield strength in 0..1"},
+                "flow_rate": {"type": "number", "description": "Debris fraction of material moved per step"},
+                "entrainment": {"type": "number", "description": "Debris entrainment strength"},
+                "max_entrainment": {"type": "number", "description": "Debris maximum entrainment per cell per step"},
+            }), &["input", "output", "operator"]),
+        }),
+        json!({
+            "name": "terrane_plugin_list",
+            "description": "List and validate sandboxed WebAssembly plugin nodes (.wasm or .wat) in a folder. Each entry reports validity, ABI version, size and any error.",
+            "inputSchema": obj_schema(json!({
+                "dir": {"type": "string", "description": "Folder to scan (default 'examples/plugins')"},
+            }), &[]),
+        }),
+        json!({
+            "name": "terrane_plugin_validate",
+            "description": "Validate one sandboxed WebAssembly plugin file against Terrane plugin ABI v1. Returns plugin info or a clear error when the module is malformed, has imports, or does not export the required functions.",
+            "inputSchema": obj_schema(json!({
+                "plugin": {"type": "string", "description": "Plugin .wasm or .wat file path"},
+            }), &["plugin"]),
+        }),
+        json!({
+            "name": "terrane_plugin_run",
+            "description": "Run a sandboxed WebAssembly plugin node on a .terrane v5 heightfield. The plugin runs with no imports, no network, a 64 MiB memory limit and a deterministic fuel limit; a trap, error status or non-finite output leaves the heightfield unchanged.",
+            "inputSchema": obj_schema(json!({
+                "plugin": {"type": "string", "description": "Plugin .wasm or .wat file path"},
+                "input": string, "output": string,
+                "seed": {"type": "integer", "minimum": 0, "description": "Seed passed to the plugin (default: project metadata seed)"},
+                "strength": {"type": "number", "description": "Primary strength parameter (default 1.0)"},
+                "frequency": {"type": "number", "description": "Spatial frequency parameter (default 0.05)"},
+                "aux_a": {"type": "number", "description": "Free auxiliary parameter A (default 0.0)"},
+                "aux_b": {"type": "number", "description": "Free auxiliary parameter B (default 0.0)"},
+            }), &["plugin", "input", "output"]),
+        }),
     ]
 }
 
@@ -2945,6 +3206,10 @@ pub fn call_tool(name: &str, args: &Value) -> Result<ToolOutput, RpcError> {
         "terrane_generate" => tool_generate(&args).map_err(map_err),
         "terrane_erode" => tool_erode(&args).map_err(map_err),
         "terrane_thermal" => tool_thermal(&args).map_err(map_err),
+        "terrane_process" => tool_process(&args).map_err(map_err),
+        "terrane_plugin_list" => tool_plugin_list(&args).map_err(map_err),
+        "terrane_plugin_validate" => tool_plugin_validate(&args).map_err(map_err),
+        "terrane_plugin_run" => tool_plugin_run(&args).map_err(map_err),
         "terrane_info" => tool_info(&args).map_err(map_err),
         "terrane_set_meta" => tool_set_meta(&args).map_err(map_err),
         "terrane_maps" => tool_maps(&args).map_err(map_err),
@@ -3049,7 +3314,7 @@ pub fn handle_request(req: &Value) -> Option<Value> {
                 "protocolVersion": PROTOCOL_VERSION,
                 "capabilities": { "tools": { "listChanged": false } },
                 "serverInfo": { "name": "terrane", "version": VERSION },
-                "instructions": "Terrane terrain studio. Use terrane_prompt_propose to preview a text-to-terrain plan and terrane_prompt_apply to build and save it; both use offline keyword rules by default and call a local OpenAI-compatible model only when model_endpoint is explicitly given (loopback http:// only, no API keys or environment variables). Other tools: terrane_generate, terrane_erode, terrane_thermal, terrane_info, terrane_set_meta, terrane_maps, terrane_export, terrane_render, terrane_graph_validate, terrane_graph_run, terrane_brush, terrane_mask_generate, terrane_mask_op, terrane_mask_paint, terrane_splat_assign, terrane_splat_paint, terrane_splat_export, terrane_texture_import, terrane_texture_list, terrane_albedo_layer, terrane_albedo_list, terrane_albedo_roughness, terrane_albedo_normal, terrane_albedo_clear, terrane_bake, terrane_river_carve, terrane_river_list, terrane_river_remove, terrane_road_carve, terrane_road_list, terrane_road_remove, terrane_object_add, terrane_object_list, terrane_object_move, terrane_object_remove, terrane_tile_build, terrane_tile_split, terrane_tile_combine and terrane_tile_render. terrane_export also writes uncompressed EXR (exr16/exr32), TIFF (tiff16/tiff32) and GeoTIFF-style georeferenced TIFF (geotiff16/geotiff32). All paths are on the local machine. Renders are offscreen and work on llvmpipe."
+                "instructions": "Terrane terrain studio. Use terrane_prompt_propose to preview a text-to-terrain plan and terrane_prompt_apply to build and save it; both use offline keyword rules by default and call a local OpenAI-compatible model only when model_endpoint is explicitly given (loopback http:// only, no API keys or environment variables). Other tools: terrane_generate, terrane_erode, terrane_thermal, terrane_info, terrane_set_meta, terrane_maps, terrane_export, terrane_render, terrane_process, terrane_plugin_list, terrane_plugin_validate, terrane_plugin_run, terrane_graph_validate, terrane_graph_run, terrane_brush, terrane_mask_generate, terrane_mask_op, terrane_mask_paint, terrane_splat_assign, terrane_splat_paint, terrane_splat_export, terrane_texture_import, terrane_texture_list, terrane_albedo_layer, terrane_albedo_list, terrane_albedo_roughness, terrane_albedo_normal, terrane_albedo_clear, terrane_bake, terrane_river_carve, terrane_river_list, terrane_river_remove, terrane_road_carve, terrane_road_list, terrane_road_remove, terrane_object_add, terrane_object_list, terrane_object_move, terrane_object_remove, terrane_tile_build, terrane_tile_split, terrane_tile_combine and terrane_tile_render. terrane_export also writes uncompressed EXR (exr16/exr32), TIFF (tiff16/tiff32) and GeoTIFF-style georeferenced TIFF (geotiff16/geotiff32). All paths are on the local machine. Renders are offscreen and work on llvmpipe."
             }),
         )),
         "ping" => Some(rpc_result(id, json!({}))),

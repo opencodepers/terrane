@@ -1,6 +1,6 @@
-# Terrane specification (v0.7.0)
+# Terrane specification (v0.8.0)
 
-This document describes what Terrane 0.7.0 stores, computes and guarantees. It
+This document describes what Terrane 0.8.0 stores, computes and guarantees. It
 matches the code in `crates/terrane-core`, `crates/terrane-render`,
 `crates/terrane-cli`, `crates/terrane-mcp` and `crates/terrane-app`.
 
@@ -804,7 +804,7 @@ underscores (`--max-vertices` becomes `max_vertices`, `--out-dir` becomes
 `out_dir`). `batch` and `mcp` cannot be nested.
 
 The MCP server (`terrane mcp` or `terrane-mcp`) speaks newline-delimited
-JSON-RPC 2.0 over stdio with protocol version `2024-11-05`. It has 42 tools:
+JSON-RPC 2.0 over stdio with protocol version `2024-11-05`. It has 46 tools:
 `terrane_list_presets`, `terrane_generate`, `terrane_erode`, `terrane_thermal`,
 `terrane_info`, `terrane_set_meta`, `terrane_maps`, `terrane_export`,
 `terrane_render`, `terrane_graph_validate`, `terrane_graph_run`, `terrane_brush`,
@@ -891,7 +891,7 @@ the workspace only; it adds no UI logic to the other crates.
   the Prompt panel; `--prompt TEXT` also proposes a plan (offline by default),
   with `--prompt-seed N` and optional explicit loopback
   `--prompt-model-endpoint URL` / `--prompt-model NAME`. `--version` prints
-  `terrane-app 0.7.0`.
+  `terrane-app 0.8.0`.
 - **Prompt panel**: the top-bar `Prompt` button opens a panel in the left
   area. Type a description, use seed `-`/`+` or Enter/Propose to build a
   proposal without changing the document. The panel shows source, disclosure,
@@ -920,3 +920,55 @@ the workspace only; it adds no UI logic to the other crates.
 - Errors are plain messages: `invalid input: ...`, `I/O error: ...`,
   `file format error: ...`, `PNG error: ...` and a specific message for missing
   erosion maps. CLI errors exit with status 1 and print to stderr.
+
+## 10. Extended processes, plugins and compatibility (v0.8.0)
+
+The `.terrane` format remains **v5**; nothing in this section changes the file
+payload or header channels. Details and limits are in `docs/EROSION.md`,
+`docs/PLUGINS.md` and `docs/COMPATIBILITY.md`.
+
+### 10.1 Process node kind
+
+`NodeKind::Process { params: ProcessParams }` has one `height` input (optional
+`mask` input) and one `height` output. `ProcessParams` is tagged by `operator`:
+
+| Operator | Parameters (defaults) | Fields written |
+| --- | --- | --- |
+| `fluvial` | `iterations` 16, `precipitation` 1.0, `erodibility` 0.04, `m` 0.5, `n` 1.0, `dt` 1.0, `deposition_rate` 0.25, `max_incision` 0.02, `seed` | erosion, deposition, flow, wetness |
+| `coastal` | `iterations` 12, `sea_level` 0.35, `wave_azimuth_deg` 270, `wave_height_m` 4.0, `wave_power` 0.6, `max_erosion` 0.02, `seed` | erosion, deposition, flow, wetness |
+| `wind` | `iterations` 16, `wind_azimuth_deg` 270, `strength` 0.35, `saltation_length` 2.5, `max_erosion` 0.015, `seed` | erosion, deposition, flow, wetness |
+| `glacial` | `iterations` 16, `snowline` 0.5, `accumulation_rate` 0.12, `abrasion_rate` 0.5, `plucking_rate` 0.25, `max_erosion` 0.02, `seed` | erosion, deposition, flow, wetness |
+| `snow` | `iterations` 10, `snowline` 0.45, `snowfall` 0.02, `wind_azimuth_deg` 270, `wind_strength` 0.2, `avalanche_angle_deg` 38, `seed` | erosion, deposition, flow, wetness |
+| `debris` | `iterations` 16, `initiation_angle_deg` 32, `deposition_angle_deg` 12, `yield_strength` 0.3, `flow_rate` 0.35, `entrainment` 0.6, `deposition_rate` 0.35, `max_entrainment` 0.02, `seed` | erosion, deposition, flow, wetness |
+
+Each operator validates its parameters and an optional mask in `0..=1`; mask 0
+protects a cell. All four maps are normalized to `0..=1`; `ProcessReport`
+returns `operator`, `eroded_cells`, `deposited_cells`, `total_erosion` and
+`total_deposition`.
+
+### 10.2 Plugin node kind and ABI v1
+
+`NodeKind::Plugin { plugin: String, params: PluginParams }` has one `height`
+input (optional `mask` input) and one `height` output. The plugin's delta
+(output minus input) is scaled by the mask. `PluginParams` fields are `seed`
+(u64), `strength`, `frequency`, `aux_a`, `aux_b` (finite f32; `strength`
+0..=100, `frequency` 0..=1000, aux -1000..=1000; defaults 1, 1.0, 0.05, 0, 0).
+
+A valid ABI v1 module exports `memory`, `terrane_abi_version() -> i32` (= 1)
+and `terrane_apply(i32 width, i32 height, i64 seed, f32 strength, f32
+frequency, f32 aux_a, f32 aux_b) -> i32`. Heights are little-endian f32 at
+memory offset 0, row-major `width * height`, transformed in place. Modules
+with imports are rejected. Limits: 64 MiB memory, fuel
+`200,000 + 512 * width * height` capped at 1,000,000,000, no network or
+filesystem. Any trap, non-zero status or non-finite output leaves the
+heightfield unchanged.
+
+### 10.3 Stability markers and compatibility
+
+The public `terrane-core` items documented here are stable or grow additively
+in minor releases; enums that may gain variants are `NodeKind`,
+`ProcessParams`, `Op`, `Generator`, `MapKind` and `RasterFormat`. `.terrane`
+v1 to v5 load and v5 is written; any future format must read all older
+versions. CLI commands, flags and documented JSON fields are kept within a
+minor series, and MCP tool names, required arguments and documented result
+fields are kept. The full policy is in `docs/COMPATIBILITY.md`.

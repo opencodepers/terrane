@@ -9,6 +9,7 @@ pub mod brush;
 pub mod carve;
 pub mod color;
 pub mod erosion;
+pub mod erosion_extra;
 pub mod format;
 pub mod generator;
 pub mod graph;
@@ -20,6 +21,7 @@ pub mod mesh;
 pub mod noise;
 pub mod objects;
 pub mod palette;
+pub mod plugin;
 pub mod presets;
 pub mod prompt;
 pub mod tile;
@@ -37,6 +39,12 @@ pub use erosion::{
     erode_hydraulic, erode_hydraulic_masked, erode_thermal, erode_thermal_masked, strata_hardness,
     ErosionParams, ErosionReport, ThermalParams, ThermalReport,
 };
+pub use erosion_extra::{
+    accumulate_snow, accumulate_snow_masked, erode_coastal, erode_coastal_masked, erode_debris,
+    erode_debris_masked, erode_fluvial, erode_fluvial_masked, erode_glacial, erode_glacial_masked,
+    erode_wind, erode_wind_masked, CoastalParams, DebrisParams, FluvialParams, GlacialParams,
+    ProcessParams, ProcessReport, SnowParams, WindParams,
+};
 pub use format::{load, load_project, save, save_project, Project};
 pub use generator::{apply_op, apply_ops, generate, Generator, Op, OpInputs, Operand, Pipeline};
 pub use graph::{Connection, Endpoint, GraphOutput, Node, NodeGraph, NodeKind, Port, PortType};
@@ -50,6 +58,12 @@ pub use mesh::{export_obj, export_obj_scene, export_stl, export_stl_scene, mesh_
 pub use objects::{
     load_obj_file, object_footprint_mask, parse_obj, render_meshes, scene_meshes, validate_objects,
     MeshObject, MeshObjectKind, WorldMesh,
+};
+pub use plugin::{
+    apply_plugin, apply_plugin_bytes, list_plugins, validate_plugin, validate_plugin_bytes,
+    PluginInfo, PluginParams, PluginReport, PLUGIN_ABI_EXPORT, PLUGIN_ABI_VERSION,
+    PLUGIN_APPLY_EXPORT, PLUGIN_FUEL_BASE, PLUGIN_FUEL_PER_CELL, PLUGIN_MAX_FUEL,
+    PLUGIN_MAX_MEMORY_BYTES, PLUGIN_MEMORY_EXPORT,
 };
 pub use prompt::{
     model_plan, offline_plan, plan_for, validate_local_endpoint, PromptPlan, PromptSplat,
