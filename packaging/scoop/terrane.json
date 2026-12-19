@@ -6,7 +6,7 @@
     "architecture": {
         "64bit": {
             "url": "https://github.com/opencodepers/terrane/releases/download/v1.0.0/terrane-v1.0.0-windows-x86_64.zip",
-            "hash": "PENDING_RELEASE_SHA256",
+            "hash": "693807380bc33121dd46f3f6d6b5f181e8caf84ed945a32638dcc6d06fe2566d",
             "extract_dir": "terrane-v1.0.0-windows-x86_64"
         }
     },
