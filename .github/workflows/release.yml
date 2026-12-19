@@ -34,6 +34,10 @@ jobs:
             asset: windows-x86_64
             kind: zip
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -51,7 +55,7 @@ jobs:
       - name: Build release binaries
         shell: bash
         run: |
-          cargo build --release --locked --target "${{ matrix.target }}" -p terrane-cli -p terrane-mcp
+          cargo build --release --locked --target "${{ matrix.target }}" -p terrane-cli -p terrane-mcp -p terrane-app
           ls -la "target/${{ matrix.target }}/release"
 
       - name: Package archive
@@ -64,14 +68,27 @@ jobs:
           if [ "${{ runner.os }}" = "Windows" ]; then EXT=".exe"; fi
           cp "target/${{ matrix.target }}/release/terrane${EXT}" "dist/$NAME/"
           cp "target/${{ matrix.target }}/release/terrane-mcp${EXT}" "dist/$NAME/"
+          cp "target/${{ matrix.target }}/release/terrane-app${EXT}" "dist/$NAME/"
           cp LICENSE README.md "dist/$NAME/"
           if [ "${{ matrix.kind }}" = "tar" ]; then
             tar -czf "dist/${NAME}.tar.gz" -C dist "$NAME"
           else
             powershell -NoProfile -Command "Compress-Archive -Path 'dist/$NAME' -DestinationPath 'dist/$NAME.zip' -Force"
-            python -c "import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); print(z.namelist()); assert any(n.endswith('terrane.exe') for n in z.namelist()); assert any(n.endswith('terrane-mcp.exe') for n in z.namelist())" "dist/${NAME}.zip"
+            python -c "import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); print(z.namelist()); assert any(n.endswith('terrane.exe') for n in z.namelist()); assert any(n.endswith('terrane-mcp.exe') for n in z.namelist()); assert any(n.endswith('terrane-app.exe') for n in z.namelist())" "dist/${NAME}.zip"
           fi
           ls -la dist
+
+      - name: Attest build provenance (tar.gz)
+        if: matrix.kind == 'tar'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/terrane-v*-${{ matrix.asset }}.tar.gz
+
+      - name: Attest build provenance (zip)
+        if: matrix.kind == 'zip'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/terrane-v*-${{ matrix.asset }}.zip
 
       - name: Upload archive artifact
         uses: actions/upload-artifact@v4
@@ -86,6 +103,10 @@ jobs:
     name: Checksums, notes and release assets
     needs: build
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -103,6 +124,11 @@ jobs:
           VERSION="${TAG#v}"
           NAME="terrane-v${VERSION}"
           git archive --format=tar.gz --prefix="${NAME}/" -o "dist/${NAME}-source.tar.gz" "${TAG}"
+
+      - name: Attest build provenance (source archive)
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/terrane-v*-source.tar.gz
 
       - name: Write .sha256 files and SHA256SUMS.txt
         run: |
@@ -176,6 +202,10 @@ jobs:
           ls -la "smoke/${NAME}"
           file "smoke/${NAME}/terrane" || true
           "./smoke/${NAME}/terrane" --version
+          "./smoke/${NAME}/terrane-app" --version
           "./smoke/${NAME}/terrane-mcp" --help >/dev/null 2>&1 || true
-          tar -tzf "dist/${BASE}-macos-arm64.tar.gz"
-          python3 -c "import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); print(z.namelist()); assert z.testzip() is None; assert any(n.endswith('terrane.exe') for n in z.namelist()); assert any(n.endswith('terrane-mcp.exe') for n in z.namelist())" "dist/${BASE}-windows-x86_64.zip"
+          tar -tzf "dist/${BASE}-macos-arm64.tar.gz" | tee macos-list.txt
+          grep -q "/terrane-app$" macos-list.txt
+          grep -q "/terrane-mcp$" macos-list.txt
+          grep -q "/terrane$" macos-list.txt
+          python3 -c "import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); print(z.namelist()); assert z.testzip() is None; assert any(n.endswith('terrane.exe') for n in z.namelist()); assert any(n.endswith('terrane-mcp.exe') for n in z.namelist()); assert any(n.endswith('terrane-app.exe') for n in z.namelist())" "dist/${BASE}-windows-x86_64.zip"
