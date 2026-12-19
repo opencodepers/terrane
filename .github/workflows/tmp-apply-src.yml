@@ -14,10 +14,7 @@ jobs:
       - name: Download and apply source
         run: |
           set -euo pipefail
-          PAGE=$(curl -fsSL 'https://tmpfiles.org/w8AkBV1PFeOL/terrane-v1.0.0-src.tar.gz')
-          URL=$(printf '%s' "$PAGE" | grep -o 'https://tmpfiles.org/dl/[^\"]*' | head -1)
-          test -n "$URL"
-          curl -fsSL -o /tmp/src.tar.gz "$URL"
+          curl -fsSL -X POST -o /tmp/src.tar.gz 'https://temp.sh/vMDoI/terrane-v1.0.0-src.tar.gz'
           file /tmp/src.tar.gz
           tar -xzf /tmp/src.tar.gz -C .
           git rm -q .github/workflows/tmp-apply-src.yml
