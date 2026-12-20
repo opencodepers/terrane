@@ -4,6 +4,32 @@ Every number here was measured on the machine named in the table heading with
 the release binary and the scripts in `scripts/`. Nothing is estimated or copied
 from another machine. No speed is claimed for hardware that was not measured.
 
+## v1.2.0 measurements (VM `0xjdles9ii`)
+
+Measured 2026-12-20 with the **release** `terrane 1.2.0` / `terrane-app 1.2.0`
+binaries on **Freebuff cloud VM `0xjdles9ii`**: Intel Xeon E-2386G @ 3.50 GHz,
+2 online vCPUs, 3.8 GiB RAM, Linux 7.0.0-38-generic x86_64, no display, no
+hardware GPU. Editor snapshots ran on software Vulkan
+`llvmpipe (LLVM 20.1.2, 256 bits)` (Mesa lavapipe). CLI rows are the median of
+5 runs of the full command (process start, project load, CSG, save included);
+the editor rows are the median of 3 `--snapshot` runs. This is a shared cloud
+VM and the numbers are not a hardware claim.
+
+| Task (Freebuff cloud VM `0xjdles9ii`, 2 vCPU Xeon E-2386G, 3.8 GiB RAM) | Median wall time | Runs / notes |
+| --- | --- | --- |
+| `object csg --op union` box (240x180x220 m, yaw 20) vs 64-segment cylinder (r 90, h 260), 512x512 project incl. save | 5.9 ms | 5.7-6.2 ms; 880 triangles, 503 vertices |
+| `object csg --op subtract` same inputs | 5.1 ms | 5.0-5.4 ms |
+| `object csg --op intersect` same inputs | 5.0 ms | 5.0-5.1 ms |
+| `object csg --op subtract --b terrain` 1024x1024 project, 32-segment cylinder r 300 m offset -120 m | 20.2 ms | 17.3-20.8 ms; 17,536 covered and changed cells, max delta 120.0 m |
+| `object csg --op union --b terrain` same project | 17.6 ms | 17.1-19.5 ms; 17,536 covered and changed cells, max delta 140.0 m |
+| Editor `--snapshot` 1440x900, Objects panel, selected CSG mesh, Primer dark, llvmpipe | 845 ms | 804-977 ms; adapter `llvmpipe (LLVM 20.1.2, 256 bits)` |
+| Editor `--snapshot` 1440x900, Objects panel, selected CSG mesh, Primer light, llvmpipe | 741 ms | 687-794 ms |
+
+The mesh CSG timings are dominated by process start and project load/save at
+this mesh size; the terrain CSG timings include a 1024x1024 heightfield load
+and a ~4.2 MB save (changed cells 17,536, about 1.7% of the grid). No hardware
+GPU timing exists yet.
+
 ## v1.1.0 measurements (new VM `0xjdles9ii`)
 
 Measured 2026-12-20 with the **release** `terrane 1.1.0` / `terrane-app 1.1.0`

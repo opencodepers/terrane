@@ -741,3 +741,54 @@ unchanged, so v1.1.0 stays format-compatible with v1.0.0. The Primer UI uses
 real `@primer/octicons` SVG paths and vendored Inter TTFs rather than adding a
 webview or system font dependency; light and dark themes are two token tables
 over one drawing layer, selected by a runtime `ThemeMode`.
+
+## D63. Mesh CSG uses a BSP solid solver, terrain CSG uses a column envelope
+
+Mesh-vs-mesh CSG is a csg.js-style BSP plane-splitting solver on world-space
+triangles rather than a general polygon clipping library or an external mesh
+kernel. It keeps the workspace pure Rust with no new heavy dependency, returns
+a deterministic `obj` mesh and handles arbitrary concave triangle soups. The
+trade-off is a 1 mm plane epsilon (`1e-3 m`): good for metre-scale terrain
+props, but coplanar faces within that tolerance are merged and meshes with
+sub-millimetre features are out of scope. Limits (20,000 triangles per input,
+200,000 output vertices, 400,000 output triangles) keep the BSP bounded.
+Terrain CSG is deliberately not a 3D boolean: heightfields cannot store
+overhangs, so mesh vs terrain uses a vertical-column envelope (union max,
+subtract min, intersect clamp; flatten outside for intersect). That matches
+what a heightfield can represent and makes undo a plain heightfield snapshot.
+
+## D64. Extended object transforms stay additive, and scale fields show totals
+
+`rotation_x_deg`, `rotation_z_deg`, `scale_x`, `scale_y` and `scale_z` were
+added to `MeshObject` with serde defaults 0/0/1/1/1. Old project files load
+without migration and old builds ignore the fields, keeping project schema v2
+and envelope 6 unchanged. The Objects panel edits per-axis scale as the total
+multiplier (`scale * scale_axis`); typing a total divides by the uniform
+`scale` so the existing uniform-scale actions and the numbers stay consistent.
+`Duplicate`, `Rename` and both CSG operations record one editor snapshot, so
+undo/redo restores objects and heights together. Rename rejects empty,
+duplicate and `:` names, updates the selection and the CSG target, and keeps
+the edit open on error.
+
+## D65. Native OS dialogs use rfd 0.17.2 with a visible text-path fallback
+
+`rfd` 0.17.2 was chosen over newer 0.18 because the workspace pins Rust 1.88
+and rfd 0.18 requires Rust 1.92. The editor enables only the `xdg-portal`
+feature on Linux (no GTK or Wayland client dependency) and uses the native
+Windows/macOS dialogs on those targets. Native dialogs are called only from
+UI event handlers, never from headless tests or snapshots. Shift-click on any
+file action and the `TERRANE_FILE_DIALOG=text` environment variable open the
+old text-path modals, so the editor stays usable on systems without a desktop
+portal and the fallback is covered by tests.
+
+## D66. Live viewport objects use a height-texture occlusion test, not a depth buffer
+
+The live viewport's terrain is a fullscreen raymarch pass with no depth buffer.
+Mesh objects are drawn after it in the same pass with a shader that samples the
+existing height texture and discards fragments below the terrain surface; the
+selected object's bounding box and RGB axis gizmo are drawn with a line-list
+pipeline that skips occlusion so a buried object remains selectable from the
+list. Object vertex and line buffers are cached by comparing the object list
+and selection name, so static frames rebuild nothing. This keeps the existing
+terrain pipeline intact and gives viewport object renders consistent with the
+offline depth-tested renderer at the selected-object level.

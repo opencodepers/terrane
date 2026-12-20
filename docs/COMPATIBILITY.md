@@ -75,6 +75,12 @@ Consumers should ignore unknown fields.
   `terrane-tile-renders` v1 manifest. Neither changes the project schema.
 - The process, plugin and tile node kinds store their parameters in the graph
   header and add no payload channels; they remain valid in project schema v2.
+- Terrane 1.2.0 keeps envelope 6 and `schema_version: 2` unchanged. Mesh
+  objects gain additive serde-default fields `rotation_x_deg`, `rotation_z_deg`,
+  `scale_x`, `scale_y` and `scale_z`; files without non-default transforms stay
+  byte-compatible with 1.1.0 and older builds ignore the unknown fields. CSG
+  results are ordinary `obj` mesh objects and terrain CSG changes only height
+  cells, so no new channels or kinds were added.
 - Terrane 1.1.0 keeps envelope 6 and `schema_version: 2` unchanged. It adds the
   `stl` mesh object kind, the `protect` mask generator, and a `normal` map in
   CLI/MCP exports; all are additive within existing fields and flags, so 1.0.0
@@ -88,7 +94,9 @@ Consumers should ignore unknown fields.
   are additive. 1.0.0 has 27 top-level commands; 1.1.0 adds no top-level
   commands and adds `--protect`, `--protect-margin-m`, `--protect-feather-m`,
   `--normal-strength`, `--stl` and the `protect` mask kind plus `stl` object
-  kind.
+  kind. 1.2.0 keeps 27 top-level commands, adds `object duplicate` and
+  `object csg` subcommands, and adds `--rotation-x`, `--rotation-z`,
+  `--scale-x`, `--scale-y`, `--scale-z` to `object add`/`object move`.
 - Removing or renaming a command or flag, or changing the meaning of an
   existing flag, requires a major release and is listed in the changelog.
 - Human-readable output may change wording; `--json` output keeps documented
@@ -103,7 +111,9 @@ Consumers should ignore unknown fields.
   additive (1.0.0 adds `terrane_migrate`, 47 tools total; 1.1.0 keeps 47 tools
   and adds optional `protect`, `protect_margin_m`, `protect_feather_m`,
   `normal_strength` and `stl_path` arguments plus `protect` mask and `stl`
-  object kinds).
+  object kinds; 1.2.0 adds `terrane_object_duplicate` and `terrane_object_csg`
+  for 49 tools total, plus optional rotation/scale arguments on
+  `terrane_object_add` and `terrane_object_move`).
 - Unknown arguments are rejected or ignored as documented per tool; consumers
   should ignore unknown result fields.
 - The JSON-RPC protocol version (`2024-11-05`) and stdio transport stay

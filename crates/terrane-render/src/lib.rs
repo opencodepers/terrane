@@ -249,6 +249,9 @@ pub struct RenderOptions {
     /// Mesh objects rendered in Colour and Shaded modes with depth testing
     /// against the terrain. Ignored in wireframe mode.
     pub objects: Vec<RenderObject>,
+    /// Selected mesh object name. The live editor viewport draws a bounding
+    /// box outline and axis gizmo around this object; offline renders ignore it.
+    pub selected_object: Option<String>,
 }
 
 impl Default for RenderOptions {
@@ -274,6 +277,7 @@ impl Default for RenderOptions {
             backend: RenderBackend::Auto,
             material: None,
             objects: Vec::new(),
+            selected_object: None,
         }
     }
 }

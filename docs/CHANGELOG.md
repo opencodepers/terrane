@@ -5,6 +5,81 @@ All notable changes to Terrane are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 Terrane uses [Semantic Versioning](https://semver.org/).
 
+## [1.2.0] - 2026-12-20
+
+Eleventh release: **Mesh CSG, native file dialogs and live object editing**.
+Project schema v2 and envelope 6 are unchanged; object rotation X/Z and
+per-axis scale are additive serde defaults, so v1.2.0 opens v1.0.0 and v1.1.0
+projects and older Terrane builds ignore the new fields.
+
+### Added
+
+- **CSG for mesh objects and terrain**: union, subtract and intersect between
+  two mesh objects with a deterministic BSP solid solver on world-space
+  triangles (plane epsilon 1 mm; 20,000 input triangles per object, 200,000
+  output vertices and 400,000 output triangles). Both inputs are kept and the
+  result is added as a new `obj` mesh object at identity transform. Mesh vs
+  terrain CSG is a vertical-column envelope: union raises covered cells to the
+  mesh top, subtract lowers them to the mesh bottom, intersect clamps inside
+  the footprint and flattens outside; errors when no cell is covered. CLI:
+  `terrane object csg --op union|subtract|intersect --a NAME --b NAME|terrain
+  [--name RESULT]`. MCP: `terrane_object_csg`. Editor: CSG target selector
+  (terrain or another object) plus **Union**, **Subtract** and **Intersect** in
+  the Objects panel. Both CSG kinds are one undo step and redo restores them.
+- **Mesh object transform editing**: `MeshObject` gains `rotation_x_deg`,
+  `rotation_z_deg`, `scale_x`, `scale_y` and `scale_z` (defaults 0/0/1/1/1;
+  Euler order Y then X then Z). CLI `object add`/`object move` accept
+  `--rotation-x`, `--rotation-z`, `--scale-x`, `--scale-y`, `--scale-z`; MCP
+  `terrane_object_add`/`terrane_object_move` accept `rotation_x(_deg)`,
+  `rotation_z(_deg)`, `scale_x/y/z`; object summaries include the fields. The
+  Objects panel has editable numeric fields for Pos X, Pos Z, Offset Y, Rot
+  X/Y/Z and Scale X/Y/Z (click, type, Enter/Tab commits, Esc cancels) and a
+  **Duplicate** button, a **Rename** button and an inline **Name** field (Enter/Tab commits, Esc cancels, one undo step, updates the CSG target). CLI `object duplicate` and MCP
+  `terrane_object_duplicate` duplicate an object under a unique name.
+- **Live viewport mesh objects, selection outline and gizmo**: the editor's
+  `LiveTerrain` now renders mesh objects in Colour and Shaded modes with
+  terrain height-texture occlusion and cached GPU buffers, and draws a
+  selected-object bounding box plus RGB transform-axis gizmo. The Objects
+  panel takes the full left column (object list, creation/duplicate/import
+  actions, transform grid, CSG, Close) and the floating mask/colour panels
+  hide while it is open. `--select-object NAME` selects an object for
+  snapshots and a missing name is an error.
+- **Native OS file dialogs**: `rfd` 0.17.2 (XDG desktop portal on Linux,
+  `NSOpenPanel` on macOS, common file dialogs on Windows) backs Open, Save,
+  Import OBJ, Import STL, Render PNG and Export OBJ with file filters,
+  current-folder and file-name suggestions and extension completion. The
+  text-path modals remain as a fallback on Shift-click or with
+  `TERRANE_FILE_DIALOG=text`; cancelling a native dialog reports
+  "File dialog cancelled" without changing the document.
+- Tests for CSG volumes, determinism, primitives and limits, terrain CSG
+  envelope operations, transform fields and serialization, undo/redo of
+  duplicate and CSG, CLI and MCP command flows, live viewport object and
+  outline pixels, dialog helpers, rename assertions in the editor object test and the Objects panel layout;
+  400 tests in total (217 core, 62 CLI, 53 MCP, 19 render, 49 app), fmt and
+  clippy clean.
+- New showcase renders `csg-mesh.png`, `csg-terrain.png`,
+  `editor-objects-csg-dark.png` and `editor-objects-csg-light.png`, a measured
+  v1.2.0 benchmark section on the VM named in `docs/PERFORMANCE.md`, and 47
+  Octicons (added `copy`).
+
+### Changed
+
+- The Objects panel replaces the left-column tool list and sliders while open;
+  close it with **Close objects** to return to the tools. Mask and colour
+  overlay panels are hidden while it is open so the selected object and
+  outline stay visible.
+- MCP server now exposes 49 tools (was 47); the CLI still has 27 top-level
+  commands (`object` gains `duplicate` and `csg` subcommands).
+- Version bumped to `1.2.0` in the workspace and packaging refreshed for the
+  v1.2.0 archives.
+
+### Fixed
+
+- Mesh objects no longer disappear from the editor viewport; they render with
+  terrain occlusion and follow transform edits live.
+- BSP CSG plane classification uses a 1 mm epsilon so nearly coplanar faces on
+  curved primitives (cylinders, cones) do not cause runaway splitting.
+
 ## [1.1.0] - 2026-12-20
 
 Tenth release: **Erosion guard, normal maps and STL import**, plus a full

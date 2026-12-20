@@ -24,13 +24,13 @@ use terrane_core::mask::{
 };
 use terrane_core::tile;
 use terrane_core::{
-    apply_brush, apply_plugin, carve_rivers, carve_roads, erode_hydraulic_masked,
-    erode_thermal_masked, format, generate, list_plugins, load_mask_png, load_obj_file, mesh,
-    presets, strata_hardness, validate_objects, validate_plugin, validate_rivers, validate_roads,
-    BrushStroke, BrushTool, CoastalParams, CutFillMode, DebrisParams, ErosionParams, FluvialParams,
-    GlacialParams, Heightfield, MeshObject, MeshObjectKind, Meta, NodeGraph, Pipeline,
-    PluginParams, ProcessParams, RiverSpec, RoadSpec, SnowParams, ThermalParams, WindParams,
-    VERSION,
+    apply_brush, apply_plugin, carve_rivers, carve_roads, csg_mesh_objects,
+    csg_terrain_heightfield, erode_hydraulic_masked, erode_thermal_masked, format, generate,
+    list_plugins, load_mask_png, load_obj_file, mesh, presets, strata_hardness, validate_objects,
+    validate_plugin, validate_rivers, validate_roads, BrushStroke, BrushTool, CoastalParams, CsgOp,
+    CutFillMode, DebrisParams, ErosionParams, FluvialParams, GlacialParams, Heightfield,
+    MeshObject, MeshObjectKind, Meta, NodeGraph, Pipeline, PluginParams, ProcessParams, RiverSpec,
+    RoadSpec, SnowParams, ThermalParams, WindParams, VERSION,
 };
 
 /// MCP protocol version implemented by this server.
@@ -2370,7 +2370,12 @@ fn mesh_object_summary(o: &MeshObject) -> Value {
         "kind": kind,
         "position": o.position,
         "rotation_deg": o.rotation_deg,
+        "rotation_x_deg": o.rotation_x_deg,
+        "rotation_z_deg": o.rotation_z_deg,
         "scale": o.scale,
+        "scale_x": o.scale_x,
+        "scale_y": o.scale_y,
+        "scale_z": o.scale_z,
         "snap_to_terrain": o.snap_to_terrain,
         "offset_m": o.offset_m,
         "vertices": verts.len(),
@@ -2554,6 +2559,29 @@ fn tool_road_remove(args: &Value) -> Result<ToolOutput, String> {
     Ok(ToolOutput { value, image: None })
 }
 
+fn opt_f32_any(args: &Value, keys: &[&str]) -> Result<Option<f32>, String> {
+    for k in keys {
+        if let Some(v) = opt_f32(args, k)? {
+            return Ok(Some(v));
+        }
+    }
+    Ok(None)
+}
+
+fn unique_copy_name(base: &str, taken: impl Fn(&str) -> bool) -> String {
+    let first = format!("{base}_copy");
+    if !taken(&first) {
+        return first;
+    }
+    for i in 2..=9999 {
+        let candidate = format!("{first}{i}");
+        if !taken(&candidate) {
+            return candidate;
+        }
+    }
+    format!("{first}_extra")
+}
+
 fn tool_object_add(args: &Value) -> Result<ToolOutput, String> {
     let (mut project, _input, out) = load_project_args(args)?;
     let name = req_str(args, "name")?;
@@ -2607,10 +2635,14 @@ fn tool_object_add(args: &Value) -> Result<ToolOutput, String> {
         name: name.clone(),
         kind,
         position,
-        rotation_deg: opt_f32(args, "rotation")?
-            .or(opt_f32(args, "rotation_deg")?)
+        rotation_deg: opt_f32_any(args, &["rotation", "rotation_deg", "rotation_y"])?
             .unwrap_or(0.0),
+        rotation_x_deg: opt_f32_any(args, &["rotation_x", "rotation_x_deg"])?.unwrap_or(0.0),
+        rotation_z_deg: opt_f32_any(args, &["rotation_z", "rotation_z_deg"])?.unwrap_or(0.0),
         scale: opt_f32(args, "scale")?.unwrap_or(1.0),
+        scale_x: opt_f32(args, "scale_x")?.unwrap_or(1.0),
+        scale_y: opt_f32(args, "scale_y")?.unwrap_or(1.0),
+        scale_z: opt_f32(args, "scale_z")?.unwrap_or(1.0),
         snap_to_terrain: opt_bool(args, "snap_to_terrain")?.unwrap_or(true),
         offset_m: opt_f32(args, "offset")?
             .or(opt_f32(args, "offset_m")?)
@@ -2646,24 +2678,51 @@ fn tool_object_move(args: &Value) -> Result<ToolOutput, String> {
         return Err(format!("object '{name}' not found in project"));
     };
     let has_pos = arg(args, "position").is_some();
-    let has_rot = arg(args, "rotation").is_some() || arg(args, "rotation_deg").is_some();
-    let has_scale = arg(args, "scale").is_some();
+    let has_rot = [
+        "rotation",
+        "rotation_deg",
+        "rotation_y",
+        "rotation_x",
+        "rotation_x_deg",
+        "rotation_z",
+        "rotation_z_deg",
+    ]
+    .iter()
+    .any(|k| arg(args, k).is_some());
+    let has_scale = ["scale", "scale_x", "scale_y", "scale_z"]
+        .iter()
+        .any(|k| arg(args, k).is_some());
     let has_offset = arg(args, "offset").is_some() || arg(args, "offset_m").is_some();
     let has_snap = arg(args, "snap_to_terrain").is_some();
     if !(has_pos || has_rot || has_scale || has_offset || has_snap) {
         return Err(
-            "give at least one of position, rotation, scale, offset or snap_to_terrain".to_string(),
+            "give at least one of position, rotation, rotation_x, rotation_z, scale, scale_x, scale_y, scale_z, offset or snap_to_terrain".to_string(),
         );
     }
     let obj = &mut project.objects[i];
     if has_pos {
         obj.position = position_arg(args)?;
     }
-    if let Some(r) = opt_f32(args, "rotation")?.or(opt_f32(args, "rotation_deg")?) {
+    if let Some(r) = opt_f32_any(args, &["rotation", "rotation_deg", "rotation_y"])? {
         obj.rotation_deg = r;
+    }
+    if let Some(r) = opt_f32_any(args, &["rotation_x", "rotation_x_deg"])? {
+        obj.rotation_x_deg = r;
+    }
+    if let Some(r) = opt_f32_any(args, &["rotation_z", "rotation_z_deg"])? {
+        obj.rotation_z_deg = r;
     }
     if let Some(s) = opt_f32(args, "scale")? {
         obj.scale = s;
+    }
+    if let Some(s) = opt_f32(args, "scale_x")? {
+        obj.scale_x = s;
+    }
+    if let Some(s) = opt_f32(args, "scale_y")? {
+        obj.scale_y = s;
+    }
+    if let Some(s) = opt_f32(args, "scale_z")? {
+        obj.scale_z = s;
     }
     if let Some(o) = opt_f32(args, "offset")?.or(opt_f32(args, "offset_m")?) {
         obj.offset_m = o;
@@ -2696,6 +2755,101 @@ fn tool_object_remove(args: &Value) -> Result<ToolOutput, String> {
         json!({ "removed": name, "object_count": count }),
     )?;
     Ok(ToolOutput { value, image: None })
+}
+
+fn tool_object_duplicate(args: &Value) -> Result<ToolOutput, String> {
+    let (mut project, _input, out) = load_project_args(args)?;
+    let name = req_str(args, "name")?;
+    let Some(src) = project.objects.iter().find(|o| o.name == name).cloned() else {
+        return Err(format!("object '{name}' not found in project"));
+    };
+    let new_name = match opt_str(args, "new_name")? {
+        Some(n) if n == name => return Err(format!("new name '{n}' must differ from the source")),
+        Some(n) if project.objects.iter().any(|o| o.name == n) => {
+            return Err(format!("object '{n}' already exists in project"))
+        }
+        Some(n) => n,
+        None => unique_copy_name(&name, |n| project.objects.iter().any(|o| o.name == n)),
+    };
+    let mut copy = src;
+    copy.name = new_name.clone();
+    copy.validate().map_err(|e| e.to_string())?;
+    project.objects.push(copy);
+    let count = project.objects.len();
+    let summary = mesh_object_summary(&project.objects[count - 1]);
+    let value = save_edit_project(
+        &project,
+        &out,
+        json!({ "source": name, "object": summary, "object_count": count }),
+    )?;
+    Ok(ToolOutput { value, image: None })
+}
+
+fn tool_object_csg(args: &Value) -> Result<ToolOutput, String> {
+    let (mut project, _input, out) = load_project_args(args)?;
+    let op_name = req_str(args, "op")?;
+    let op = CsgOp::parse(&op_name).ok_or_else(|| {
+        format!("unknown CSG op '{op_name}' (choose union, subtract or intersect)")
+    })?;
+    let a_name = req_str(args, "a")?;
+    let b_name = req_str(args, "b")?;
+    let Some(a_obj) = project.objects.iter().find(|o| o.name == a_name).cloned() else {
+        return Err(format!("object '{a_name}' not found in project"));
+    };
+    if b_name.eq_ignore_ascii_case("terrain") {
+        let report = csg_terrain_heightfield(&mut project.heightfield, &a_obj, op)
+            .map_err(|e| e.to_string())?;
+        let summary = mesh_object_summary(&a_obj);
+        let count = project.objects.len();
+        let value = save_edit_project(
+            &project,
+            &out,
+            json!({
+                "op": op.as_str(),
+                "target": "terrain",
+                "object": summary,
+                "report": {
+                    "covered_cells": report.covered_cells,
+                    "changed_cells": report.changed_cells,
+                    "max_delta_m": report.max_delta_m,
+                },
+                "object_count": count,
+            }),
+        )?;
+        Ok(ToolOutput { value, image: None })
+    } else {
+        let Some(b_obj) = project.objects.iter().find(|o| o.name == b_name).cloned() else {
+            return Err(format!("object '{b_name}' not found in project"));
+        };
+        let result_name =
+            opt_str(args, "name")?.unwrap_or_else(|| format!("{a_name}_{}_{b_name}", op.as_str()));
+        if result_name == a_name || result_name == b_name {
+            return Err(format!(
+                "result name '{result_name}' must differ from the input objects"
+            ));
+        }
+        if project.objects.iter().any(|o| o.name == result_name) {
+            return Err(format!("object '{result_name}' already exists in project"));
+        }
+        let result = csg_mesh_objects(&project.heightfield, &a_obj, &b_obj, op, &result_name)
+            .map_err(|e| e.to_string())?;
+        project.objects.push(result);
+        let count = project.objects.len();
+        let summary = mesh_object_summary(&project.objects[count - 1]);
+        let value = save_edit_project(
+            &project,
+            &out,
+            json!({
+                "op": op.as_str(),
+                "target": "object",
+                "a": a_name,
+                "b": b_name,
+                "result": summary,
+                "object_count": count,
+            }),
+        )?;
+        Ok(ToolOutput { value, image: None })
+    }
 }
 
 fn tool_list_presets() -> Result<ToolOutput, String> {
@@ -3211,7 +3365,12 @@ pub fn tool_definitions() -> Vec<Value> {
                 "obj_path": {"type": "string", "description": "Wavefront OBJ file path for kind 'obj'"},
                 "stl_path": {"type": "string", "description": "Binary or ASCII STL file path for kind 'stl'"},
                 "rotation": {"type": "number", "description": "Yaw rotation around Y in degrees (default 0)"},
+                "rotation_x_deg": {"type": "number", "description": "Pitch rotation around X in degrees (default 0)"},
+                "rotation_z_deg": {"type": "number", "description": "Roll rotation around Z in degrees (default 0)"},
                 "scale": {"type": "number", "description": "Uniform scale multiplier (default 1)"},
+                "scale_x": {"type": "number", "description": "Extra local X scale multiplier (default 1)"},
+                "scale_y": {"type": "number", "description": "Extra local Y scale multiplier (default 1)"},
+                "scale_z": {"type": "number", "description": "Extra local Z scale multiplier (default 1)"},
                 "offset": {"type": "number", "description": "Extra vertical offset in metres after snapping (default 0)"},
                 "snap_to_terrain": {"type": "boolean", "description": "Snap the base to terrain height at position (default true)"},
             }), &["input", "name", "kind", "position"]),
@@ -3232,7 +3391,12 @@ pub fn tool_definitions() -> Vec<Value> {
                     {"type": "string", "description": "'x,y' normalized coordinates"}
                 ]},
                 "rotation": {"type": "number", "description": "Yaw rotation around Y in degrees"},
+                "rotation_x": {"type": "number", "description": "Pitch rotation around X in degrees"},
+                "rotation_z": {"type": "number", "description": "Roll rotation around Z in degrees"},
                 "scale": {"type": "number", "description": "Uniform scale multiplier (positive)"},
+                "scale_x": {"type": "number", "description": "Extra local X scale multiplier (positive)"},
+                "scale_y": {"type": "number", "description": "Extra local Y scale multiplier (positive)"},
+                "scale_z": {"type": "number", "description": "Extra local Z scale multiplier (positive)"},
                 "offset": {"type": "number", "description": "Extra vertical offset in metres"},
                 "snap_to_terrain": {"type": "boolean", "description": "Snap the base to terrain height at position"},
             }), &["input", "name"]),
@@ -3241,6 +3405,26 @@ pub fn tool_definitions() -> Vec<Value> {
             "name": "terrane_object_remove",
             "description": "Remove a stored mesh object by name from a .terrane v5 project. Writes in place unless output is given.",
             "inputSchema": obj_schema(json!({ "input": string, "output": string, "name": string }), &["input", "name"]),
+        }),
+        json!({
+            "name": "terrane_object_duplicate",
+            "description": "Duplicate a stored mesh object, keeping its kind and full transform (position, rotations, scale, offset, snap). The copy gets new_name, or NAME_copy with a numeric suffix when new_name is omitted. Writes in place unless output is given.",
+            "inputSchema": obj_schema(json!({
+                "input": string, "output": string,
+                "name": {"type": "string", "description": "Name of the stored object to copy"},
+                "new_name": {"type": "string", "description": "Name for the copy (optional; default NAME_copy)"},
+            }), &["input", "name"]),
+        }),
+        json!({
+            "name": "terrane_object_csg",
+            "description": "Apply constructive solid geometry to mesh objects. op is union, subtract or intersect. With b set to another object name, the result is a new embedded obj mesh object named name (default A_op_B) and both inputs stay in the project. With b set to 'terrain', the heightfield is edited in place: union raises covered cells to the mesh top, subtract cuts them to the mesh bottom, and intersect clamps cells inside the footprint between bottom and top and flattens cells outside it to zero. Writes in place unless output is given.",
+            "inputSchema": obj_schema(json!({
+                "input": string, "output": string,
+                "op": {"type": "string", "enum": ["union", "subtract", "intersect"]},
+                "a": {"type": "string", "description": "First mesh object name"},
+                "b": {"type": "string", "description": "Second mesh object name, or 'terrain'"},
+                "name": {"type": "string", "description": "Name for the mesh-to-mesh result object (default A_op_B)"},
+            }), &["input", "op", "a", "b"]),
         }),
         json!({
             "name": "terrane_prompt_propose",
@@ -3400,6 +3584,8 @@ pub fn call_tool(name: &str, args: &Value) -> Result<ToolOutput, RpcError> {
         "terrane_object_list" => tool_object_list(&args).map_err(map_err),
         "terrane_object_move" => tool_object_move(&args).map_err(map_err),
         "terrane_object_remove" => tool_object_remove(&args).map_err(map_err),
+        "terrane_object_duplicate" => tool_object_duplicate(&args).map_err(map_err),
+        "terrane_object_csg" => tool_object_csg(&args).map_err(map_err),
         "terrane_prompt_propose" => tool_prompt_propose(&args).map_err(map_err),
         "terrane_prompt_apply" => tool_prompt_apply(&args).map_err(map_err),
         "terrane_tile_build" => tool_tile_build(&args).map_err(map_err),
@@ -3472,7 +3658,7 @@ pub fn handle_request(req: &Value) -> Option<Value> {
                 "protocolVersion": PROTOCOL_VERSION,
                 "capabilities": { "tools": { "listChanged": false } },
                 "serverInfo": { "name": "terrane", "version": VERSION },
-                "instructions": "Terrane terrain studio. Use terrane_prompt_propose to preview a text-to-terrain plan and terrane_prompt_apply to build and save it; both use offline keyword rules by default and call a local OpenAI-compatible model only when model_endpoint is explicitly given (loopback http:// only, no API keys or environment variables). Other tools: terrane_generate, terrane_erode, terrane_thermal, terrane_migrate, terrane_info, terrane_set_meta, terrane_maps, terrane_export, terrane_render, terrane_process, terrane_plugin_list, terrane_plugin_validate, terrane_plugin_run, terrane_graph_validate, terrane_graph_run, terrane_brush, terrane_mask_generate, terrane_mask_op, terrane_mask_paint, terrane_splat_assign, terrane_splat_paint, terrane_splat_export, terrane_texture_import, terrane_texture_list, terrane_albedo_layer, terrane_albedo_list, terrane_albedo_roughness, terrane_albedo_normal, terrane_albedo_clear, terrane_bake, terrane_river_carve, terrane_river_list, terrane_river_remove, terrane_road_carve, terrane_road_list, terrane_road_remove, terrane_object_add, terrane_object_list, terrane_object_move, terrane_object_remove, terrane_tile_build, terrane_tile_split, terrane_tile_combine and terrane_tile_render. terrane_export also writes uncompressed EXR (exr16/exr32), TIFF (tiff16/tiff32) and GeoTIFF-style georeferenced TIFF (geotiff16/geotiff32). All paths are on the local machine. Renders are offscreen and work on llvmpipe."
+                "instructions": "Terrane terrain studio. Use terrane_prompt_propose to preview a text-to-terrain plan and terrane_prompt_apply to build and save it; both use offline keyword rules by default and call a local OpenAI-compatible model only when model_endpoint is explicitly given (loopback http:// only, no API keys or environment variables). Other tools: terrane_generate, terrane_erode, terrane_thermal, terrane_migrate, terrane_info, terrane_set_meta, terrane_maps, terrane_export, terrane_render, terrane_process, terrane_plugin_list, terrane_plugin_validate, terrane_plugin_run, terrane_graph_validate, terrane_graph_run, terrane_brush, terrane_mask_generate, terrane_mask_op, terrane_mask_paint, terrane_splat_assign, terrane_splat_paint, terrane_splat_export, terrane_texture_import, terrane_texture_list, terrane_albedo_layer, terrane_albedo_list, terrane_albedo_roughness, terrane_albedo_normal, terrane_albedo_clear, terrane_bake, terrane_river_carve, terrane_river_list, terrane_river_remove, terrane_road_carve, terrane_road_list, terrane_road_remove, terrane_object_add, terrane_object_list, terrane_object_move, terrane_object_remove, terrane_object_duplicate, terrane_object_csg, terrane_tile_build, terrane_tile_split, terrane_tile_combine and terrane_tile_render. terrane_export also writes uncompressed EXR (exr16/exr32), TIFF (tiff16/tiff32) and GeoTIFF-style georeferenced TIFF (geotiff16/geotiff32). All paths are on the local machine. Renders are offscreen and work on llvmpipe."
             }),
         )),
         "ping" => Some(rpc_result(id, json!({}))),

@@ -28,7 +28,7 @@ Commands:
   albedo    Edit the albedo colour layer stack and material channels
   river     Carve and manage rivers in a project (carve, list, remove)
   road      Carve and manage roads in a project (carve, list, remove)
-  object    Place, list, move and remove mesh objects (add, list, move, remove)
+  object    Place, list, move, duplicate, remove and CSG mesh objects (add, list, move, duplicate, remove, csg)
   process   Run extended erosion and surface processes (fluvial, coastal, wind, glacial, snow, debris)
   plugin    List, validate and run sandboxed WASM plugin nodes (list, validate, run)
   bake      Bake colour, roughness and normal maps at grid resolution
@@ -546,6 +546,13 @@ terrane object add --in scene.terrane --name monument --kind stl --position 0.5,
 terrane object list --in scene.terrane --json
 terrane object move --in scene.terrane --name tower --position 0.5,0.5 --rotation 45 --no-snap --json
 terrane object remove --in scene.terrane --name spire --json
+
+# 1.2.0: extended transforms, duplicate and CSG
+terrane object move --in scene.terrane --name tower --rotation-x 12 --rotation-z -8 \
+  --scale-x 1.2 --scale-y 1 --scale-z 0.9 --json
+terrane object duplicate --in scene.terrane --name tower --new-name tower_b --json
+terrane object csg --in scene.terrane --op union --a tower --b tower_b --name towers --json
+terrane object csg --in scene.terrane --op subtract --a towers --b terrain --json
 ```
 
 Kinds are `box` (`--width`, `--depth`, `--height`), `cylinder` and `cone`
@@ -559,11 +566,34 @@ Common flags: `--in`, `--out` (default overwrite input), `--name` (unique for
 (metres after snapping, default 0), `--no-snap` (keep the base at y = 0
 instead of snapping to terrain; snapping is on by default), `--json`.
 
-`object move` takes `--name` and any of `--position`, `--rotation`, `--scale`,
-`--offset`, `--snap`, `--no-snap`; omitted fields stay unchanged. `object list`
-and `object remove` take `--in` and `--json` (`remove` also takes `--out`).
-Stored objects are rendered by `render` and included by default in OBJ/STL
-`export`.
+`object add` and `object move` accept the additive transform flags
+`--rotation-x` (pitch around X, degrees), `--rotation-z` (roll around Z,
+degrees), `--scale-x`, `--scale-y` and `--scale-z` (per-axis multipliers on top
+of uniform `--scale`); rotation order is Y then X then Z. `object move` takes
+`--name` and any of `--position`, `--rotation`, `--rotation-x`,
+`--rotation-z`, `--scale`, `--scale-x`, `--scale-y`, `--scale-z`, `--offset`,
+`--snap`, `--no-snap`; omitted fields stay unchanged. Summaries include all
+transform fields plus `vertices` and `triangles` for `obj`/`stl` objects.
+
+`object duplicate --in FILE [--out FILE] --name NAME [--new-name NEW] [--json]`
+copies an object with its shape and transform under the default unique name
+`<name>_copy` (or `<name>_copy_2`, ... when taken; `--new-name` must be free and
+differ from the source). JSON: `command`, `source`, `object`, `objects`.
+
+`object csg --in FILE [--out FILE] --op union|subtract|intersect --a NAME --b NAME|terrain [--name RESULT] [--json]`
+combines two mesh objects into a new `obj` object (inputs kept; default result
+name `<a>_<op>_<b>`, numeric suffix if taken; `--name` must differ from the
+inputs and be free) or combines mesh A with the terrain heightfield when `--b
+terrain`. Mesh CSG limits: 20,000 triangles per input, 200,000 output vertices
+and 400,000 output triangles. Terrain CSG applies a vertical-column envelope
+(union raises covered cells to the mesh top, subtract lowers them to the mesh
+bottom, intersect clamps inside the footprint and flattens outside) and errors
+when no cell is covered. JSON: `command`, `op`, `target` (`object` or
+`terrain`), `a`, `b`, `result` (mesh target) or `object` + `report`
+(`covered_cells`, `changed_cells`, `max_delta_m`, terrain target), `objects`,
+`output` and project summary fields. `object list` and `object remove` take
+`--in` and `--json` (`remove` also takes `--out`). Stored objects are rendered
+by `render` and included by default in OBJ/STL `export`.
 
 ## prompt
 

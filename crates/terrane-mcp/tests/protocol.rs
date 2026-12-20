@@ -61,7 +61,7 @@ fn ping_returns_empty_object() {
 fn tools_list_contains_all_tools_with_schemas() {
     let resp = handle_request(&rpc("tools/list", json!({}))).unwrap();
     let tools = resp["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 47);
+    assert_eq!(tools.len(), 49);
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     for expected in [
         "terrane_list_presets",
@@ -104,6 +104,8 @@ fn tools_list_contains_all_tools_with_schemas() {
         "terrane_object_list",
         "terrane_object_move",
         "terrane_object_remove",
+        "terrane_object_duplicate",
+        "terrane_object_csg",
         "terrane_prompt_propose",
         "terrane_prompt_apply",
         "terrane_process",
@@ -534,7 +536,7 @@ fn binary_session_over_stdio() {
     assert_eq!(lines.len(), 4, "notification must not get a response");
     assert_eq!(lines[0]["id"], 1);
     assert_eq!(lines[1]["id"], 2);
-    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 47);
+    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 49);
     assert_eq!(lines[2]["result"]["isError"], false);
     assert_eq!(lines[3]["result"]["isError"], false);
     assert!(out_file.exists());
@@ -2522,4 +2524,110 @@ fn object_add_imports_stl_via_tool() {
             .contains("no facets"),
         "{err}"
     );
+}
+
+#[test]
+fn object_duplicate_transform_args_and_csg_tools() {
+    let dir = tempdir().unwrap();
+    let input = dir.path().join("csg.terrane");
+    tool_json(
+        "terrane_generate",
+        json!({"out": input, "size": 32, "seed": 5}),
+    );
+
+    let a = tool_json(
+        "terrane_object_add",
+        json!({"input": input, "name": "block", "kind": "box", "position": [0.45, 0.5],
+               "width": 700.0, "depth": 700.0, "height": 400.0, "snap_to_terrain": false,
+               "offset": 80.0}),
+    );
+    assert_eq!(a["object"]["rotation_x_deg"], 0.0);
+    assert_eq!(a["object"]["scale_z"], 1.0);
+
+    let moved = tool_json(
+        "terrane_object_move",
+        json!({"input": input, "name": "block", "rotation_x": 12.0, "rotation_z": -8.0,
+               "scale_x": 1.1, "scale_y": 0.9, "scale_z": 1.2}),
+    );
+    assert_eq!(moved["object"]["rotation_x_deg"], 12.0);
+    assert_eq!(moved["object"]["rotation_z_deg"], -8.0);
+    assert!((moved["object"]["scale_x"].as_f64().unwrap() - 1.1).abs() < 1e-5);
+    assert!((moved["object"]["scale_y"].as_f64().unwrap() - 0.9).abs() < 1e-5);
+    assert!((moved["object"]["scale_z"].as_f64().unwrap() - 1.2).abs() < 1e-5);
+
+    let dup = tool_json(
+        "terrane_object_duplicate",
+        json!({"input": input, "name": "block"}),
+    );
+    assert_eq!(dup["source"], "block");
+    assert_eq!(dup["object"]["name"], "block_copy");
+    assert_eq!(dup["object"]["rotation_x_deg"], 12.0);
+    assert_eq!(dup["object_count"], 2);
+    let dup2 = tool_json(
+        "terrane_object_duplicate",
+        json!({"input": input, "name": "block"}),
+    );
+    assert_eq!(dup2["object"]["name"], "block_copy2");
+    assert_eq!(dup2["object_count"], 3);
+
+    tool_json(
+        "terrane_object_move",
+        json!({"input": input, "name": "block_copy", "position": [0.6, 0.5], "rotation": 20.0}),
+    );
+
+    let union = tool_json(
+        "terrane_object_csg",
+        json!({"input": input, "op": "union", "a": "block", "b": "block_copy", "name": "merged"}),
+    );
+    assert_eq!(union["op"], "union");
+    assert_eq!(union["target"], "object");
+    assert_eq!(union["result"]["name"], "merged");
+    assert_eq!(union["result"]["kind"]["type"], "obj");
+    assert!(union["result"]["kind"]["triangles"].as_u64().unwrap() > 12);
+    assert_eq!(union["object_count"], 4);
+
+    let intersect = tool_json(
+        "terrane_object_csg",
+        json!({"input": input, "op": "intersect", "a": "block", "b": "block_copy"}),
+    );
+    assert_eq!(intersect["target"], "object");
+    assert_eq!(intersect["result"]["name"], "block_intersect_block_copy");
+    assert_eq!(intersect["object_count"], 5);
+
+    let first = tool_json(
+        "terrane_object_csg",
+        json!({"input": input, "op": "subtract", "a": "block", "b": "terrain"}),
+    );
+    assert_eq!(first["target"], "terrain");
+    assert_eq!(first["op"], "subtract");
+    assert!(first["report"]["covered_cells"].as_u64().unwrap() > 0);
+    assert!(first["report"]["changed_cells"].as_u64().unwrap() > 0);
+    assert!(first["report"]["max_delta_m"].as_f64().unwrap() > 0.0);
+    assert_eq!(first["object_count"], 5);
+    let second = tool_json(
+        "terrane_object_csg",
+        json!({"input": input, "op": "subtract", "a": "block", "b": "terrain"}),
+    );
+    assert!(second["report"]["covered_cells"].as_u64().unwrap() > 0);
+    assert_eq!(second["report"]["changed_cells"], 0);
+
+    for (args, needle) in [
+        (
+            json!({"input": input, "op": "explode", "a": "block", "b": "terrain"}),
+            "unknown CSG op",
+        ),
+        (
+            json!({"input": input, "op": "union", "a": "block", "b": "missing"}),
+            "not found",
+        ),
+        (
+            json!({"input": input, "op": "union", "a": "block", "b": "block_copy", "name": "merged"}),
+            "already exists",
+        ),
+    ] {
+        let r = tool_call("terrane_object_csg", args);
+        assert_eq!(r["isError"], true, "expected error: {r}");
+        let text = r["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains(needle), "expected '{needle}' in '{text}'");
+    }
 }

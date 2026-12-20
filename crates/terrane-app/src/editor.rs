@@ -325,6 +325,12 @@ pub struct Editor {
     pub prompt_model: Option<String>,
     /// Selected object name for the Objects panel and placement tool.
     pub selected_object: Option<String>,
+    /// Active numeric transform field edit in the Objects panel.
+    pub object_field_edit: Option<(ObjectField, String, bool)>,
+    /// Active object rename text edit in the Objects panel.
+    pub object_name_edit: Option<String>,
+    /// CSG target object name; `None` means the terrain heightfield.
+    pub csg_target: Option<String>,
     /// Points of the river path being drawn.
     pub river_points: Vec<[f32; 2]>,
     /// River name used when the path is finished.
@@ -393,6 +399,99 @@ fn undo_limit(hf: &Heightfield, masks: &[MaskLayer], splat: Option<&SplatMap>) -
     (UNDO_MEMORY_BUDGET / bytes).clamp(1, MAX_UNDO)
 }
 
+/// A numeric transform field in the Objects panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ObjectField {
+    PosX,
+    PosZ,
+    Offset,
+    RotX,
+    RotY,
+    RotZ,
+    ScaleX,
+    ScaleY,
+    ScaleZ,
+}
+
+impl ObjectField {
+    pub const ALL: [ObjectField; 9] = [
+        ObjectField::PosX,
+        ObjectField::PosZ,
+        ObjectField::Offset,
+        ObjectField::RotX,
+        ObjectField::RotY,
+        ObjectField::RotZ,
+        ObjectField::ScaleX,
+        ObjectField::ScaleY,
+        ObjectField::ScaleZ,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ObjectField::PosX => "Pos X",
+            ObjectField::PosZ => "Pos Z",
+            ObjectField::Offset => "Offset Y",
+            ObjectField::RotX => "Rot X",
+            ObjectField::RotY => "Rot Y",
+            ObjectField::RotZ => "Rot Z",
+            ObjectField::ScaleX => "Scale X",
+            ObjectField::ScaleY => "Scale Y",
+            ObjectField::ScaleZ => "Scale Z",
+        }
+    }
+
+    /// Current value shown in the field. Position is normalized 0..1,
+    /// offset and rotation are in metres/degrees, scale is the total
+    /// per-axis multiplier.
+    pub fn value(self, o: &MeshObject) -> f32 {
+        match self {
+            ObjectField::PosX => o.position[0],
+            ObjectField::PosZ => o.position[1],
+            ObjectField::Offset => o.offset_m,
+            ObjectField::RotX => o.rotation_x_deg,
+            ObjectField::RotY => o.rotation_deg,
+            ObjectField::RotZ => o.rotation_z_deg,
+            ObjectField::ScaleX => o.scale * o.scale_x,
+            ObjectField::ScaleY => o.scale * o.scale_y,
+            ObjectField::ScaleZ => o.scale * o.scale_z,
+        }
+    }
+
+    pub fn apply(self, o: &mut MeshObject, v: f32) {
+        match self {
+            ObjectField::PosX => o.position[0] = v.clamp(0.0, 1.0),
+            ObjectField::PosZ => o.position[1] = v.clamp(0.0, 1.0),
+            ObjectField::Offset => o.offset_m = v.clamp(-1000.0, 1000.0),
+            ObjectField::RotX => o.rotation_x_deg = v.clamp(-360.0, 360.0),
+            ObjectField::RotY => o.rotation_deg = v.clamp(-360.0, 360.0),
+            ObjectField::RotZ => o.rotation_z_deg = v.clamp(-360.0, 360.0),
+            ObjectField::ScaleX => {
+                let s = v.clamp(0.01, 100.0);
+                o.scale_x = if o.scale.abs() > 1e-6 { s / o.scale } else { s };
+            }
+            ObjectField::ScaleY => {
+                let s = v.clamp(0.01, 100.0);
+                o.scale_y = if o.scale.abs() > 1e-6 { s / o.scale } else { s };
+            }
+            ObjectField::ScaleZ => {
+                let s = v.clamp(0.01, 100.0);
+                o.scale_z = if o.scale.abs() > 1e-6 { s / o.scale } else { s };
+            }
+        }
+    }
+
+    pub fn format(self, v: f32) -> String {
+        match self {
+            ObjectField::PosX | ObjectField::PosZ => format!("{v:.3}"),
+            ObjectField::Offset => format!("{v:.1}"),
+            ObjectField::RotX | ObjectField::RotY | ObjectField::RotZ => format!("{v:.1}"),
+            ObjectField::ScaleX | ObjectField::ScaleY | ObjectField::ScaleZ => {
+                format!("{v:.2}")
+            }
+        }
+    }
+}
+
 impl Editor {
     /// Create the default demo project: an alpine-style node graph evaluated
     /// at 512x512.
@@ -436,6 +535,9 @@ impl Editor {
             prompt_model_endpoint: None,
             prompt_model: None,
             selected_object: None,
+            object_field_edit: None,
+            object_name_edit: None,
+            csg_target: None,
             river_points: Vec::new(),
             river_name: "river".to_string(),
             river_width: 60.0,
@@ -543,6 +645,9 @@ impl Editor {
             prompt_model_endpoint: None,
             prompt_model: None,
             selected_object: None,
+            object_field_edit: None,
+            object_name_edit: None,
+            csg_target: None,
             river_points: Vec::new(),
             river_name: "river".to_string(),
             river_width: 60.0,
@@ -2212,6 +2317,191 @@ impl Editor {
                 o.snap_to_terrain = snap;
             }
         })
+    }
+
+    /// Set one numeric transform field on an object as one undo step.
+    pub fn set_object_field(
+        &mut self,
+        name: &str,
+        field: ObjectField,
+        value: f32,
+    ) -> Result<(), String> {
+        if !value.is_finite() {
+            return Err("transform value must be a finite number".to_string());
+        }
+        self.edit_object(name, |o| field.apply(o, value))
+    }
+
+    /// Duplicate an object as one undo step. The copy gets a unique name and
+    /// the same transform and shape. Returns the new name.
+    pub fn duplicate_object(&mut self, name: &str) -> Result<String, String> {
+        let source = self
+            .objects
+            .iter()
+            .find(|o| o.name == name)
+            .cloned()
+            .ok_or_else(|| format!("no object '{name}'"))?;
+        let new_name = self.unique_named_object(&format!("{name}_copy"), &[]);
+        let mut copy = source;
+        copy.name = new_name.clone();
+        let mut next = self.objects.clone();
+        next.push(copy);
+        validate_objects(&next).map_err(|e| e.to_string())?;
+        self.record();
+        self.objects = next;
+        self.selected_object = Some(new_name.clone());
+        self.show_objects_panel = true;
+        self.heightfield_rev += 1;
+        self.dirty = true;
+        self.status = format!("Duplicated {name} to {new_name}");
+        Ok(new_name)
+    }
+
+    /// Rename an object as one undo step. Names must be non-empty, unique and
+    /// must not contain ':'. Returns the trimmed new name.
+    pub fn rename_object(&mut self, old: &str, new: &str) -> Result<String, String> {
+        let trimmed = new.trim();
+        if trimmed.is_empty() {
+            return Err("object name must not be empty".to_string());
+        }
+        if trimmed.contains(':') {
+            return Err("object name must not contain ':'".to_string());
+        }
+        if !self.objects.iter().any(|o| o.name == old) {
+            return Err(format!("no object '{old}'"));
+        }
+        if trimmed == old {
+            return Ok(old.to_string());
+        }
+        if self.objects.iter().any(|o| o.name == trimmed) {
+            return Err(format!("object '{trimmed}' already exists"));
+        }
+        let mut next = self.objects.clone();
+        for o in &mut next {
+            if o.name == old {
+                o.name = trimmed.to_string();
+            }
+        }
+        validate_objects(&next).map_err(|e| e.to_string())?;
+        self.record();
+        self.objects = next;
+        if self.selected_object.as_deref() == Some(old) {
+            self.selected_object = Some(trimmed.to_string());
+        }
+        if self.csg_target.as_deref() == Some(old) {
+            self.csg_target = Some(trimmed.to_string());
+        }
+        self.heightfield_rev += 1;
+        self.dirty = true;
+        self.status = format!("Renamed {old} to {trimmed}");
+        Ok(trimmed.to_string())
+    }
+
+    fn unique_named_object(&self, base: &str, exclude: &[&str]) -> String {
+        let taken = |candidate: &str| {
+            exclude.contains(&candidate) || self.objects.iter().any(|o| o.name == candidate)
+        };
+        if !taken(base) {
+            return base.to_string();
+        }
+        for i in 2..=9999 {
+            let candidate = format!("{base}_{i}");
+            if !taken(&candidate) {
+                return candidate;
+            }
+        }
+        format!("{base}_{}", self.objects.len() + 2)
+    }
+
+    /// CSG between two mesh objects (A and B) as one undo step. Both inputs
+    /// stay in the scene; the result is added as a new object and selected.
+    /// Returns the result object name and a summary.
+    pub fn csg_mesh_objects(
+        &mut self,
+        a_name: &str,
+        b_name: &str,
+        op: terrane_core::CsgOp,
+        result_name: Option<&str>,
+    ) -> Result<(String, usize), String> {
+        if a_name == b_name {
+            return Err("CSG needs two different objects".to_string());
+        }
+        let a = self
+            .objects
+            .iter()
+            .find(|o| o.name == a_name)
+            .cloned()
+            .ok_or_else(|| format!("no object '{a_name}'"))?;
+        let b = self
+            .objects
+            .iter()
+            .find(|o| o.name == b_name)
+            .cloned()
+            .ok_or_else(|| format!("no object '{b_name}'"))?;
+        let base = match result_name {
+            Some(n) if !n.trim().is_empty() => n.trim().to_string(),
+            _ => format!("{a_name}_{}_{b_name}", op.as_str()),
+        };
+        if result_name.is_some() && (base == a_name || base == b_name) {
+            return Err("CSG result name must differ from the inputs".to_string());
+        }
+        let name = self.unique_named_object(&base, &[a_name, b_name]);
+        let obj = terrane_core::csg_mesh_objects(&self.heightfield, &a, &b, op, &name)
+            .map_err(|e| e.to_string())?;
+        let triangles = match &obj.kind {
+            terrane_core::MeshObjectKind::Obj { triangles, .. } => triangles.len(),
+            _ => 0,
+        };
+        let mut next = self.objects.clone();
+        next.push(obj);
+        validate_objects(&next).map_err(|e| e.to_string())?;
+        self.record();
+        self.objects = next;
+        self.selected_object = Some(name.clone());
+        self.show_objects_panel = true;
+        self.heightfield_rev += 1;
+        self.dirty = true;
+        self.status = format!(
+            "CSG {}: {} + {} -> {} ({} triangles)",
+            op.as_str(),
+            a_name,
+            b_name,
+            name,
+            triangles
+        );
+        Ok((name, triangles))
+    }
+
+    /// CSG between one mesh object and the terrain heightfield as one undo
+    /// step. Union raises covered cells to the mesh top, subtract lowers them
+    /// to the mesh bottom and intersect clamps inside the footprint.
+    pub fn csg_terrain(
+        &mut self,
+        object_name: &str,
+        op: terrane_core::CsgOp,
+    ) -> Result<terrane_core::CsgTerrainReport, String> {
+        let obj = self
+            .objects
+            .iter()
+            .find(|o| o.name == object_name)
+            .cloned()
+            .ok_or_else(|| format!("no object '{object_name}'"))?;
+        let mut next = self.heightfield.clone();
+        let report = terrane_core::csg_terrain_heightfield(&mut next, &obj, op)
+            .map_err(|e| e.to_string())?;
+        self.record();
+        self.heightfield = next;
+        self.selected_object = Some(object_name.to_string());
+        self.show_objects_panel = true;
+        self.heightfield_rev += 1;
+        self.dirty = true;
+        self.status = format!(
+            "Terrain CSG {}: {} cells changed, max delta {:.2} m",
+            op.as_str(),
+            report.changed_cells,
+            report.max_delta_m
+        );
+        Ok(report)
     }
 
     /// Remove an object by name as one undo step.
@@ -3896,6 +4186,137 @@ mod tests {
         assert_eq!(ed.objects.len(), 3);
         assert!(ed.redo());
         assert_eq!(ed.objects.len(), 2);
+    }
+
+    #[test]
+    fn objects_duplicate_transform_fields_and_csg_undo_redo() {
+        let mut ed = Editor::new_default_for_test();
+        ed.masks.clear();
+        let a = ed.add_primitive("box").unwrap();
+        let b = ed.add_primitive("cylinder").unwrap();
+        assert_eq!((a.as_str(), b.as_str()), ("box1", "cylinder1"));
+        ed.move_object(
+            "box1",
+            Some([0.42, 0.5]),
+            None,
+            Some(2.0),
+            None,
+            Some(false),
+        )
+        .unwrap();
+        ed.move_object("cylinder1", Some([0.58, 0.5]), None, None, None, None)
+            .unwrap();
+
+        // Editable per-object number fields.
+        ed.set_object_field("box1", ObjectField::RotX, 30.0)
+            .unwrap();
+        ed.set_object_field("box1", ObjectField::RotZ, -15.0)
+            .unwrap();
+        ed.set_object_field("box1", ObjectField::ScaleX, 2.5)
+            .unwrap();
+        ed.set_object_field("box1", ObjectField::ScaleY, 1.5)
+            .unwrap();
+        ed.set_object_field("box1", ObjectField::Offset, 4.0)
+            .unwrap();
+        let o = ed.objects.iter().find(|o| o.name == "box1").unwrap();
+        assert_eq!(o.rotation_x_deg, 30.0);
+        assert_eq!(o.rotation_z_deg, -15.0);
+        assert!((o.scale * o.scale_x - 2.5).abs() < 1e-5);
+        assert!((o.scale * o.scale_y - 1.5).abs() < 1e-5);
+        assert_eq!(o.offset_m, 4.0);
+        let depth = ed.undo_depth();
+        assert!(ed
+            .set_object_field("box1", ObjectField::RotY, f32::NAN)
+            .is_err());
+        assert!(ed
+            .set_object_field("missing", ObjectField::RotY, 5.0)
+            .is_err());
+        assert_eq!(ed.undo_depth(), depth);
+        assert!(ed.undo());
+        assert_eq!(
+            ed.objects
+                .iter()
+                .find(|o| o.name == "box1")
+                .unwrap()
+                .offset_m,
+            0.0
+        );
+        assert!(ed.redo());
+
+        // Duplicate as one undo step with a unique name.
+        let depth = ed.undo_depth();
+        let copy = ed.duplicate_object("box1").unwrap();
+        assert_eq!(copy, "box1_copy");
+        assert_eq!(ed.objects.len(), 3);
+        assert_eq!(ed.selected_object.as_deref(), Some("box1_copy"));
+        assert_eq!(ed.undo_depth(), depth + 1);
+        let copy2 = ed.duplicate_object("box1").unwrap();
+        assert_eq!(copy2, "box1_copy_2");
+        assert!(ed.undo());
+        assert_eq!(ed.objects.len(), 3);
+        assert!(ed.undo());
+        assert_eq!(ed.objects.len(), 2);
+        assert!(ed.redo());
+        assert_eq!(ed.objects.len(), 3);
+
+        // Rename as one undo step; validates name and updates selection/target.
+        let depth = ed.undo_depth();
+        ed.selected_object = Some(copy.clone());
+        ed.csg_target = Some(copy.clone());
+        assert_eq!(ed.rename_object(&copy, "  tower  ").unwrap(), "tower");
+        assert!(ed.objects.iter().any(|o| o.name == "tower"));
+        assert_eq!(ed.selected_object.as_deref(), Some("tower"));
+        assert_eq!(ed.csg_target.as_deref(), Some("tower"));
+        assert_eq!(ed.undo_depth(), depth + 1);
+        assert!(ed.rename_object("tower", "box1").is_err());
+        assert!(ed.rename_object("tower", "   ").is_err());
+        assert!(ed.rename_object("tower", "bad:name").is_err());
+        assert!(ed.rename_object("missing", "other").is_err());
+        assert_eq!(ed.undo_depth(), depth + 1);
+        assert_eq!(ed.rename_object("tower", "tower").unwrap(), "tower");
+        assert_eq!(ed.undo_depth(), depth + 1);
+        assert!(ed.undo());
+        assert_eq!(ed.objects.len(), 3);
+        assert!(ed.objects.iter().any(|o| o.name == "box1_copy"));
+        assert!(ed.redo());
+        assert!(ed.objects.iter().any(|o| o.name == "tower"));
+
+        // Mesh vs mesh CSG: result is a new Obj object, inputs stay.
+        let depth = ed.undo_depth();
+        let (name, tris) = ed
+            .csg_mesh_objects("box1", "cylinder1", terrane_core::CsgOp::Union, None)
+            .unwrap();
+        assert_eq!(name, "box1_union_cylinder1");
+        assert!(tris > 0);
+        assert_eq!(ed.objects.len(), 4);
+        let result = ed.objects.iter().find(|o| o.name == name).unwrap();
+        assert_eq!(result.kind.as_str(), "obj");
+        assert_eq!(ed.selected_object.as_deref(), Some(name.as_str()));
+        assert_eq!(ed.undo_depth(), depth + 1);
+        assert!(ed
+            .csg_mesh_objects("box1", "box1", terrane_core::CsgOp::Union, None)
+            .is_err());
+        assert!(ed.undo());
+        assert_eq!(ed.objects.len(), 3);
+        assert!(ed.redo());
+        assert_eq!(ed.objects.len(), 4);
+
+        // Terrain CSG subtract edits heights as one undo step.
+        let before = ed.heightfield.data.clone();
+        let report = ed
+            .csg_terrain("box1", terrane_core::CsgOp::Subtract)
+            .unwrap();
+        assert!(report.changed_cells > 0);
+        assert_ne!(ed.heightfield.data, before);
+        assert_eq!(ed.undo_depth(), depth + 2);
+        assert!(ed.undo());
+        assert_eq!(ed.heightfield.data, before);
+        assert!(ed.redo());
+        assert_ne!(ed.heightfield.data, before);
+        let second = ed
+            .csg_terrain("box1", terrane_core::CsgOp::Subtract)
+            .unwrap();
+        assert_eq!(second.changed_cells, 0);
     }
 
     #[test]

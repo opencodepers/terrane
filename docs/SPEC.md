@@ -1,6 +1,6 @@
-# Terrane specification (v1.1.0)
+# Terrane specification (v1.2.0)
 
-This document describes what Terrane 1.1.0 stores, computes and guarantees. It
+This document describes what Terrane 1.2.0 stores, computes and guarantees. It
 matches the code in `crates/terrane-core`, `crates/terrane-render`,
 `crates/terrane-cli`, `crates/terrane-mcp` and `crates/terrane-app`.
 
@@ -148,8 +148,11 @@ Example channel list for that header: `["height", "erosion", "deposition",
   true).
 - `objects` is optional in version 5: ordered list of mesh objects with unique
   names (non-empty, no `:`), `position` in `0..=1` tile coordinates, yaw
-  `rotation_deg` (default 0), `scale` > 0 (default 1), `snap_to_terrain`
-  (default true), `offset_m` (default 0) and `kind`, a tagged object:
+  `rotation_deg` (default 0), pitch `rotation_x_deg` (default 0, 1.2.0), roll
+  `rotation_z_deg` (default 0, 1.2.0), `scale` > 0 (default 1), per-axis
+  multipliers `scale_x`, `scale_y`, `scale_z` (default 1, 1.2.0),
+  `snap_to_terrain` (default true), `offset_m` (default 0) and `kind`, a
+  tagged object:
   `{"type": "box", "width", "depth", "height"}`,
   `{"type": "cylinder", "radius", "height", "segments"}`,
   `{"type": "cone", "radius", "height", "segments"}` (segments 3 to 256) or
@@ -452,10 +455,11 @@ corners are stored once. Both reject truncated files, missing facets,
 non-finite coordinates, wrong vertex counts and meshes above 200,000 vertices
 or 400,000 triangles with clear `invalid input:` messages.
 
-World placement: scale locally by `scale`, rotate around Y by yaw
-`rotation_deg`, then translate. The base Y is the bilinear terrain height at
-`position` times `height_scale_m` when `snap_to_terrain` is true (else 0), plus
-`offset_m`. Export coordinates put the terrain north-west corner at the origin
+World placement: scale locally by `scale * (scale_x, scale_y, scale_z)`, rotate
+around Y by yaw `rotation_deg`, then around X by pitch `rotation_x_deg`, then
+around Z by roll `rotation_z_deg` (Euler order Y then X then Z), then
+translate. The base Y is the bilinear terrain height at `position` times
+`height_scale_m` when `snap_to_terrain` is true (else 0), plus `offset_m`. Export coordinates put the terrain north-west corner at the origin
 (x and z from 0 to `world_size_m`); renderer coordinates centre the terrain on
 the origin (x and z from `-world/2` to `world/2`).
 
@@ -466,6 +470,42 @@ writes the terrain triangles then all object triangles in one binary STL.
 returns a per-cell footprint overlay (`1` inside each object's bounding radius,
 fading to 0 at the radius) used by the editor Objects view. CLI `export`
 includes stored objects by default (`--no-objects` omits them).
+
+### CSG (1.2.0)
+
+Two CSG entry points are provided by `terrane-core::csg`:
+
+- **Mesh vs mesh** (`csg_mesh_objects`, `CsgOp::{Union, Subtract, Intersect}`):
+  both objects are evaluated to world-space triangles with `build_world`, then
+  combined with a deterministic BSP solid solver (csg.js style: build BSP trees
+  from both solids, clip A by B and B by A for union/intersect, invert and clip
+  for subtract, drop coplanar helpers during the final clip, and merge the
+  remaining polygons). Plane classification uses a 1 mm epsilon (`1e-3 m`) in
+  world space so nearly coplanar triangles on curved primitives stay stable.
+  Limits: 20,000 input triangles per object, 200,000 output vertices and
+  400,000 output triangles. The operation rejects the same object twice,
+  non-finite/degenerate geometry and outputs over the limits. A successful
+  result is a new object with kind `obj`, identity transform, position
+  `[0.5, 0.5]`, `snap_to_terrain = false` and the given unique name (created
+  with `MeshObject::from_world_mesh`); the inputs are not modified.
+- **Mesh vs terrain** (`csg_terrain_heightfield`): a vertical-column envelope
+  over every cell whose centre lies inside the object's world XZ footprint
+  (mesh triangles projected onto XZ, sampled edge/surface bounds). Inside the
+  footprint, union sets `h' = max(h, top)` (top of the mesh column), subtract
+  sets `h' = min(h, bottom)` (bottom of the mesh column) and intersect clamps
+  `h` to `[bottom, top]`; outside the footprint union/subtract leave heights
+  unchanged while intersect flattens covered-outside cells to 0 (sea level).
+  Coverage uses the heightfield's physical cell size; heights are converted
+  through `height_scale_m`. The report contains `op`, `covered_cells`,
+  `changed_cells` and `max_delta_m`. A footprint that covers no cells is an
+  error; an operation that changes nothing is an allowed no-op
+  (`changed_cells = 0`).
+
+Both operations are deterministic for the same input and are exposed as one
+undo step in the editor, `terrane object csg` in the CLI and
+`terrane_object_csg` over MCP. With `--b terrain`, terrain CSG edits only the
+heightfield and leaves the object stored. Mesh CSG result names default to
+`<a>_<op>_<b>` and add a numeric suffix when taken.
 
 ## 2.7 Prompt plans (`terrane-core::prompt`)
 

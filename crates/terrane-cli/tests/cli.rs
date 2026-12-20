@@ -48,7 +48,10 @@ fn gpu_available() -> bool {
 fn version_prints_crate_version() {
     let out = run_ok(&["--version"]);
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("1.1.0"), "version output: {text}");
+    assert!(
+        text.contains(env!("CARGO_PKG_VERSION")),
+        "version output: {text}"
+    );
     assert!(text.contains("terrane"));
 }
 
@@ -4602,4 +4605,234 @@ fn object_add_imports_binary_and_ascii_stl() {
     assert!(!bad.status.success());
     let err = String::from_utf8_lossy(&bad.stderr).to_string();
     assert!(err.contains("no facets"), "{err}");
+}
+
+#[test]
+fn object_duplicate_transform_flags_and_csg_mesh_and_terrain() {
+    let dir = tempdir().unwrap();
+    let file = dir.path().join("csg.terrane");
+    run_json(&["new", "--out", &s(&file), "--size", "48", "--json"]);
+
+    let added = run_json(&[
+        "object",
+        "add",
+        "--in",
+        &s(&file),
+        "--name",
+        "keep",
+        "--kind",
+        "box",
+        "--position",
+        "0.45,0.5",
+        "--width",
+        "800",
+        "--depth",
+        "800",
+        "--height",
+        "500",
+        "--no-snap",
+        "--offset",
+        "100",
+        "--json",
+    ]);
+    assert_eq!(added["object"]["rotation_x_deg"], 0.0);
+    assert_eq!(added["object"]["rotation_z_deg"], 0.0);
+    assert_eq!(added["object"]["scale_x"], 1.0);
+    assert_eq!(added["object"]["scale_y"], 1.0);
+    assert_eq!(added["object"]["scale_z"], 1.0);
+
+    let moved = run_json(&[
+        "object",
+        "move",
+        "--in",
+        &s(&file),
+        "--name",
+        "keep",
+        "--rotation-x",
+        "10",
+        "--rotation-z",
+        "5",
+        "--scale-x",
+        "1.2",
+        "--scale-y",
+        "1.1",
+        "--scale-z",
+        "0.9",
+        "--json",
+    ]);
+    assert_eq!(moved["object"]["rotation_x_deg"], 10.0);
+    assert_eq!(moved["object"]["rotation_z_deg"], 5.0);
+    assert!((moved["object"]["scale_x"].as_f64().unwrap() - 1.2).abs() < 1e-5);
+    assert!((moved["object"]["scale_y"].as_f64().unwrap() - 1.1).abs() < 1e-5);
+    assert!((moved["object"]["scale_z"].as_f64().unwrap() - 0.9).abs() < 1e-5);
+
+    let dup = run_json(&[
+        "object",
+        "duplicate",
+        "--in",
+        &s(&file),
+        "--name",
+        "keep",
+        "--json",
+    ]);
+    assert_eq!(dup["command"], "object duplicate");
+    assert_eq!(dup["source"], "keep");
+    assert_eq!(dup["object"]["name"], "keep_copy");
+    assert_eq!(dup["objects"], 2);
+    assert_eq!(dup["object"]["rotation_x_deg"], 10.0);
+    let dup2 = run_json(&[
+        "object",
+        "duplicate",
+        "--in",
+        &s(&file),
+        "--name",
+        "keep",
+        "--json",
+    ]);
+    assert_eq!(dup2["object"]["name"], "keep_copy2");
+    assert_eq!(dup2["objects"], 3);
+
+    let moved_copy = run_json(&[
+        "object",
+        "move",
+        "--in",
+        &s(&file),
+        "--name",
+        "keep_copy",
+        "--position",
+        "0.6,0.5",
+        "--rotation",
+        "25",
+        "--json",
+    ]);
+    assert_eq!(moved_copy["object"]["rotation_deg"], 25.0);
+
+    let merged = run_json(&[
+        "object",
+        "csg",
+        "--in",
+        &s(&file),
+        "--op",
+        "union",
+        "--a",
+        "keep",
+        "--b",
+        "keep_copy",
+        "--name",
+        "merged",
+        "--json",
+    ]);
+    assert_eq!(merged["command"], "object csg");
+    assert_eq!(merged["op"], "union");
+    assert_eq!(merged["target"], "object");
+    assert_eq!(merged["result"]["name"], "merged");
+    assert_eq!(merged["result"]["kind"]["type"], "obj");
+    assert!(merged["result"]["kind"]["vertices"].as_u64().unwrap() > 8);
+    assert!(merged["result"]["kind"]["triangles"].as_u64().unwrap() > 12);
+    assert_eq!(merged["objects"], 4);
+
+    let carved = run_json(&[
+        "object",
+        "csg",
+        "--in",
+        &s(&file),
+        "--op",
+        "subtract",
+        "--a",
+        "keep",
+        "--b",
+        "keep_copy",
+        "--name",
+        "carved",
+        "--json",
+    ]);
+    assert_eq!(carved["op"], "subtract");
+    assert_eq!(carved["objects"], 5);
+    let listed = run_json(&["object", "list", "--in", &s(&file), "--json"]);
+    let names: Vec<&str> = listed["objects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"merged") && names.contains(&"carved"));
+
+    // Terrain CSG: subtract the tall keep box from the heightfield. The first
+    // pass changes cells; a second identical pass is stable.
+    let first = run_json(&[
+        "object",
+        "csg",
+        "--in",
+        &s(&file),
+        "--op",
+        "subtract",
+        "--a",
+        "keep",
+        "--b",
+        "terrain",
+        "--json",
+    ]);
+    assert_eq!(first["target"], "terrain");
+    assert_eq!(first["op"], "subtract");
+    assert!(first["report"]["covered_cells"].as_u64().unwrap() > 0);
+    assert!(first["report"]["changed_cells"].as_u64().unwrap() > 0);
+    assert!(first["report"]["max_delta_m"].as_f64().unwrap() > 0.0);
+    assert_eq!(first["objects"], 5);
+    let second = run_json(&[
+        "object",
+        "csg",
+        "--in",
+        &s(&file),
+        "--op",
+        "subtract",
+        "--a",
+        "keep",
+        "--b",
+        "terrain",
+        "--json",
+    ]);
+    assert!(second["report"]["covered_cells"].as_u64().unwrap() > 0);
+    assert_eq!(second["report"]["changed_cells"], 0);
+
+    // Errors: bad op, missing object, duplicate new name collision.
+    let bad_op = run(&[
+        "object",
+        "csg",
+        "--in",
+        &s(&file),
+        "--op",
+        "explode",
+        "--a",
+        "keep",
+        "--b",
+        "terrain",
+    ]);
+    assert!(!bad_op.status.success());
+    assert!(String::from_utf8_lossy(&bad_op.stderr).contains("unknown CSG op"));
+    let missing = run(&[
+        "object",
+        "csg",
+        "--in",
+        &s(&file),
+        "--op",
+        "union",
+        "--a",
+        "keep",
+        "--b",
+        "nope",
+    ]);
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("not found"));
+    let taken = run(&[
+        "object",
+        "duplicate",
+        "--in",
+        &s(&file),
+        "--name",
+        "keep",
+        "--new-name",
+        "merged",
+    ]);
+    assert!(!taken.status.success());
+    assert!(String::from_utf8_lossy(&taken.stderr).contains("already exists"));
 }

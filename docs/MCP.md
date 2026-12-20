@@ -4,7 +4,7 @@ Terrane includes a Model Context Protocol server so AI clients and editors can
 drive terrain generation, erosion, node graphs, brush edits, masks, splats,
 textures, the albedo layer stack, colour-map baking, river and road carving,
 mesh objects, prompt-to-heightmap plans, interchange exports, tiled builds and
-rendering without the CLI. There are 47 tools.
+rendering without the CLI. There are 49 tools.
 
 Start it with either binary:
 
@@ -535,12 +535,16 @@ by `terrane_render` and included in OBJ/STL exports. `output` defaults to
 | `obj_path` | string | Wavefront OBJ file for kind `obj` (vertices and triangles are embedded) |
 | `stl_path` | string | Binary or ASCII STL file for kind `stl` (vertices deduplicated and embedded; alias `stl`; 1.1.0) |
 | `rotation` | number | Yaw around Y in degrees (default 0) |
+| `rotation_x_deg` (alias `rotation_x`) | number | Pitch around X in degrees (default 0, 1.2.0) |
+| `rotation_z_deg` (alias `rotation_z`) | number | Roll around Z in degrees (default 0, 1.2.0) |
 | `scale` | number | Uniform scale (default 1) |
+| `scale_x`, `scale_y`, `scale_z` | number | Per-axis scale multipliers on top of `scale` (default 1, 1.2.0) |
 | `offset` | number | Extra vertical offset in metres after snapping (default 0) |
 | `snap_to_terrain` | boolean | Snap base to terrain height (default `true`) |
 
 The result has `output`, `width`, `height`, `object` (summary with `name`,
-`kind`, `position`, `rotation_deg`, `scale`, `snap_to_terrain`, `offset_m`,
+`kind`, `position`, `rotation_deg`, `rotation_x_deg`, `rotation_z_deg`,
+`scale`, `scale_x`, `scale_y`, `scale_z`, `snap_to_terrain`, `offset_m`,
 `vertices`, `triangles`) and `object_count`.
 
 ### terrane_object_list
@@ -552,14 +556,41 @@ Arguments: `input` (required). The result has `input`, `objects` and `count`.
 
 Update the placement of a stored object; only the given fields change.
 Arguments: `input` (required), `name` (required), optional `output`, and at
-least one of `position`, `rotation`, `scale`, `offset` or `snap_to_terrain`.
-The result has `object` (updated summary) and `object_count`.
+least one of `position`, `rotation`, `rotation_x_deg` (`rotation_x`),
+`rotation_z_deg` (`rotation_z`), `scale`, `scale_x`, `scale_y`, `scale_z`,
+`offset` or `snap_to_terrain`. The result has `object` (updated summary) and
+`object_count`.
 
 ### terrane_object_remove
 
 Remove a stored object by name. Arguments: `input` (required), `name`
 (required), `output` (optional, default in place). The result has `removed`
 and `object_count`.
+
+### terrane_object_duplicate (1.2.0)
+
+Duplicate a stored object with its shape and transform under a new unique
+name. Arguments: `input` (required), `name` (required), `new_name` (optional;
+defaults to `<name>_copy` with a numeric suffix when taken; must differ from
+the source and be free), `output` (optional). The result has `source`,
+`object` (new summary) and `object_count`.
+
+### terrane_object_csg (1.2.0)
+
+Apply union, subtract or intersect between two mesh objects, or between one
+mesh object and the terrain heightfield. Arguments: `input` (required), `op`
+(`union`, `subtract` or `intersect`), `a` (first mesh object name), `b`
+(second mesh object name, or `terrain`), `name` (optional result name for a
+mesh-mesh result; default `<a>_<op>_<b>`, must differ from the inputs and be
+free) and `output` (optional). Mesh-mesh keeps both inputs and adds the result
+as a new `obj` mesh object (limits: 20,000 input triangles per mesh, 200,000
+output vertices, 400,000 output triangles); terrain CSG edits only the
+heightfield (union raises covered cells to the mesh top, subtract lowers them
+to the mesh bottom, intersect clamps inside the footprint and flattens
+outside; an empty footprint is an error). The result has `op`, `target`
+(`object` or `terrain`), `a`, `b`, `object_count`, plus `result` (mesh target)
+or `object` and `report` with `covered_cells`, `changed_cells` and
+`max_delta_m` (terrain target).
 
 ### terrane_prompt_propose
 
@@ -716,7 +747,7 @@ before doing work. Examples of error text returned with `isError: true`:
 - `map 'flow' is not available: run hydraulic erosion first ...`
 
 The protocol test suite (`crates/terrane-mcp/tests/protocol.rs`, 49 tests)
-covers initialization, ping, tool listing and schemas for all 47 tools, every
+covers initialization, ping, tool listing and schemas for all 49 tools, every
 tool's happy path, graph validation and execution, brush edits, mask, splat,
 texture and albedo tools, river and road carving with masks, mesh object add,
 list, move, remove, OBJ import and scene export, deterministic colour-map

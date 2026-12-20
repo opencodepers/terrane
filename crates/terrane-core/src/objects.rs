@@ -70,9 +70,24 @@ pub struct MeshObject {
     /// Yaw rotation around Y in degrees.
     #[serde(default)]
     pub rotation_deg: f32,
+    /// Pitch rotation around X in degrees, applied after yaw (default 0).
+    #[serde(default)]
+    pub rotation_x_deg: f32,
+    /// Roll rotation around Z in degrees, applied after pitch (default 0).
+    #[serde(default)]
+    pub rotation_z_deg: f32,
     /// Uniform scale multiplier (default 1).
     #[serde(default = "one")]
     pub scale: f32,
+    /// Extra local X scale multiplier (default 1).
+    #[serde(default = "one")]
+    pub scale_x: f32,
+    /// Extra local Y scale multiplier (default 1).
+    #[serde(default = "one")]
+    pub scale_y: f32,
+    /// Extra local Z scale multiplier (default 1).
+    #[serde(default = "one")]
+    pub scale_z: f32,
     /// Snap the base to the terrain surface at `position` (default true).
     #[serde(default = "default_true")]
     pub snap_to_terrain: bool,
@@ -661,10 +676,43 @@ impl MeshObject {
             kind,
             position,
             rotation_deg: 0.0,
+            rotation_x_deg: 0.0,
+            rotation_z_deg: 0.0,
             scale: 1.0,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            scale_z: 1.0,
             snap_to_terrain: true,
             offset_m: 0.0,
         }
+    }
+
+    /// Create an object from world-space export coordinates (terrain spans
+    /// `0..world` in X and Z, +Y up, metres). The vertices are stored relative
+    /// to the terrain centre so the result behaves like any other placed
+    /// object: position `[0.5, 0.5]`, no snapping, identity rotation and scale.
+    pub fn from_world_mesh(
+        name: impl Into<String>,
+        vertices: Vec<[f32; 3]>,
+        triangles: Vec<[u32; 3]>,
+        world_size_m: f32,
+    ) -> Self {
+        let cx = world_size_m * 0.5;
+        let cz = world_size_m * 0.5;
+        let local = vertices
+            .into_iter()
+            .map(|v| [v[0] - cx, v[1], v[2] - cz])
+            .collect();
+        let mut obj = MeshObject::new(
+            name,
+            MeshObjectKind::Obj {
+                vertices: local,
+                triangles,
+            },
+            [0.5, 0.5],
+        );
+        obj.snap_to_terrain = false;
+        obj
     }
 
     /// Validate the name, placement and kind.
@@ -693,11 +741,39 @@ impl MeshObject {
                 self.name
             )));
         }
-        if !self.scale.is_finite() || self.scale <= 0.0 {
+        for (label, v) in [
+            ("rotation", self.rotation_deg),
+            ("rotation_x", self.rotation_x_deg),
+            ("rotation_z", self.rotation_z_deg),
+            ("scale", self.scale),
+            ("scale_x", self.scale_x),
+            ("scale_y", self.scale_y),
+            ("scale_z", self.scale_z),
+        ] {
+            if !v.is_finite() {
+                return Err(TerraneError::Invalid(format!(
+                    "object '{}' {label} must be finite",
+                    self.name
+                )));
+            }
+        }
+        if self.scale <= 0.0 {
             return Err(TerraneError::Invalid(format!(
                 "object '{}' scale must be positive, got {}",
                 self.name, self.scale
             )));
+        }
+        for (label, v) in [
+            ("scale_x", self.scale_x),
+            ("scale_y", self.scale_y),
+            ("scale_z", self.scale_z),
+        ] {
+            if v <= 0.0 {
+                return Err(TerraneError::Invalid(format!(
+                    "object '{}' {label} must be positive, got {v}",
+                    self.name
+                )));
+            }
         }
         if !self.offset_m.is_finite() {
             return Err(TerraneError::Invalid(format!(
@@ -738,17 +814,24 @@ impl MeshObject {
         } else {
             self.position[1] * world
         };
-        let (sin_r, cos_r) = self.rotation_deg.to_radians().sin_cos();
+        let (sin_y, cos_y) = self.rotation_deg.to_radians().sin_cos();
+        let (sin_x, cos_x) = self.rotation_x_deg.to_radians().sin_cos();
+        let (sin_z, cos_z) = self.rotation_z_deg.to_radians().sin_cos();
         let (verts, tris) = self.kind.local_mesh();
         let vertices = verts
             .into_iter()
             .map(|v| {
-                let sx = v[0] * self.scale;
-                let sy = v[1] * self.scale;
-                let sz = v[2] * self.scale;
-                let rx = sx * cos_r - sz * sin_r;
-                let rz = sx * sin_r + sz * cos_r;
-                [tx + rx, base_y + sy, tz + rz]
+                // Scale on local axes, then yaw (Y), pitch (X) and roll (Z).
+                let sx = v[0] * self.scale * self.scale_x;
+                let sy = v[1] * self.scale * self.scale_y;
+                let sz = v[2] * self.scale * self.scale_z;
+                let yx = sx * cos_y - sz * sin_y;
+                let yz = sx * sin_y + sz * cos_y;
+                let xy = sy * cos_x - yz * sin_x;
+                let xz = sy * sin_x + yz * cos_x;
+                let zx = yx * cos_z - xy * sin_z;
+                let zy = yx * sin_z + xy * cos_z;
+                [tx + zx, base_y + zy, tz + xz]
             })
             .collect();
         Ok(WorldMesh {

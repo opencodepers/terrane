@@ -17,14 +17,14 @@ use terrane_core::maps::{self, MapKind};
 use terrane_core::tile;
 use terrane_core::{
     apply_brush, apply_mask_op_sized, apply_plugin, bake_color, blend_generated_with_mask,
-    carve_rivers, carve_roads, erode_hydraulic_masked, erode_thermal_masked, format, generate,
-    list_plugins, load_mask_png, load_obj_file, mesh, paint_mask, presets, strata_hardness,
-    validate_plugin, AlbedoConfig, AlbedoKind, AlbedoLayer, BlendMode, BrushStroke, BrushTool,
-    CoastalParams, CutFillMode, DebrisParams, ErosionParams, FluvialParams, GlacialParams,
-    Heightfield, LayerMask, MaskCombine, MaskGenerator, MaskLayer, MaskOp, MeshObject,
-    MeshObjectKind, Meta, NodeGraph, NormalConfig, Pipeline, PluginParams, ProcessParams,
-    RiverSpec, RoadSpec, RoughnessConfig, SnowParams, SplatMap, Texture, TextureKind, TextureRef,
-    ThermalParams, WindParams,
+    carve_rivers, carve_roads, csg_mesh_objects, csg_terrain_heightfield, erode_hydraulic_masked,
+    erode_thermal_masked, format, generate, list_plugins, load_mask_png, load_obj_file, mesh,
+    paint_mask, presets, strata_hardness, validate_plugin, AlbedoConfig, AlbedoKind, AlbedoLayer,
+    BlendMode, BrushStroke, BrushTool, CoastalParams, CsgOp, CutFillMode, DebrisParams,
+    ErosionParams, FluvialParams, GlacialParams, Heightfield, LayerMask, MaskCombine,
+    MaskGenerator, MaskLayer, MaskOp, MeshObject, MeshObjectKind, Meta, NodeGraph, NormalConfig,
+    Pipeline, PluginParams, ProcessParams, RiverSpec, RoadSpec, RoughnessConfig, SnowParams,
+    SplatMap, Texture, TextureKind, TextureRef, ThermalParams, WindParams,
 };
 
 #[derive(Parser, Debug)]
@@ -1965,6 +1965,10 @@ enum ObjectCommand {
     Move(ObjectMoveArgs),
     /// Remove a stored object
     Remove(PathNameArgs),
+    /// Duplicate a stored object under a new name
+    Duplicate(ObjectDuplicateArgs),
+    /// Apply CSG union, subtract or intersect to mesh objects or the terrain
+    Csg(ObjectCsgArgs),
 }
 
 #[derive(Args, Debug)]
@@ -2008,9 +2012,24 @@ struct ObjectAddArgs {
     /// Yaw rotation around Y in degrees
     #[arg(long, default_value_t = 0.0)]
     rotation: f32,
+    /// Pitch rotation around X in degrees
+    #[arg(long, default_value_t = 0.0)]
+    rotation_x: f32,
+    /// Roll rotation around Z in degrees
+    #[arg(long, default_value_t = 0.0)]
+    rotation_z: f32,
     /// Uniform scale multiplier
     #[arg(long, default_value_t = 1.0)]
     scale: f32,
+    /// Extra local X scale multiplier
+    #[arg(long, default_value_t = 1.0)]
+    scale_x: f32,
+    /// Extra local Y scale multiplier
+    #[arg(long, default_value_t = 1.0)]
+    scale_y: f32,
+    /// Extra local Z scale multiplier
+    #[arg(long, default_value_t = 1.0)]
+    scale_z: f32,
     /// Vertical offset in metres after snapping
     #[arg(long, default_value_t = 0.0)]
     offset: f32,
@@ -2039,9 +2058,24 @@ struct ObjectMoveArgs {
     /// New yaw rotation around Y in degrees
     #[arg(long)]
     rotation: Option<f32>,
+    /// New pitch rotation around X in degrees
+    #[arg(long)]
+    rotation_x: Option<f32>,
+    /// New roll rotation around Z in degrees
+    #[arg(long)]
+    rotation_z: Option<f32>,
     /// New uniform scale multiplier
     #[arg(long)]
     scale: Option<f32>,
+    /// New local X scale multiplier
+    #[arg(long)]
+    scale_x: Option<f32>,
+    /// New local Y scale multiplier
+    #[arg(long)]
+    scale_y: Option<f32>,
+    /// New local Z scale multiplier
+    #[arg(long)]
+    scale_z: Option<f32>,
     /// New vertical offset in metres after snapping
     #[arg(long)]
     offset: Option<f32>,
@@ -2054,6 +2088,64 @@ struct ObjectMoveArgs {
     /// Print JSON
     #[arg(long)]
     json: bool,
+}
+
+#[derive(Args, Debug)]
+struct ObjectDuplicateArgs {
+    /// Input .terrane project
+    #[arg(long = "in")]
+    input: PathBuf,
+    /// Output .terrane project (default: overwrite input)
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Name of the object to copy
+    #[arg(long)]
+    name: String,
+    /// Name for the copy (default: NAME_copy, with a numeric suffix if taken)
+    #[arg(long)]
+    new_name: Option<String>,
+    /// Print JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct ObjectCsgArgs {
+    /// Input .terrane project
+    #[arg(long = "in")]
+    input: PathBuf,
+    /// Output .terrane project (default: overwrite input)
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Operation: union, subtract or intersect
+    #[arg(long)]
+    op: String,
+    /// First mesh object name
+    #[arg(long)]
+    a: String,
+    /// Second mesh object name, or "terrain" to combine with the heightfield
+    #[arg(long)]
+    b: String,
+    /// Name for a mesh-to-mesh result (default: A_op_B)
+    #[arg(long)]
+    name: Option<String>,
+    /// Print JSON
+    #[arg(long)]
+    json: bool,
+}
+
+fn unique_copy_name(base: &str, taken: impl Fn(&str) -> bool) -> String {
+    let first = format!("{base}_copy");
+    if !taken(&first) {
+        return first;
+    }
+    for i in 2..=9999 {
+        let candidate = format!("{first}{i}");
+        if !taken(&candidate) {
+            return candidate;
+        }
+    }
+    format!("{first}_extra")
 }
 
 fn size_of(square: usize, width: Option<usize>, height: Option<usize>) -> (usize, usize) {
@@ -4389,7 +4481,12 @@ fn object_summary(o: &MeshObject) -> Value {
         "kind": kind,
         "position": o.position,
         "rotation_deg": o.rotation_deg,
+        "rotation_x_deg": o.rotation_x_deg,
+        "rotation_z_deg": o.rotation_z_deg,
         "scale": o.scale,
+        "scale_x": o.scale_x,
+        "scale_y": o.scale_y,
+        "scale_z": o.scale_z,
         "snap_to_terrain": o.snap_to_terrain,
         "offset_m": o.offset_m,
     })
@@ -4804,7 +4901,12 @@ fn cmd_object(args: ObjectArgs) -> Result<Value> {
             };
             let mut obj = MeshObject::new(a.name.clone(), kind, position);
             obj.rotation_deg = a.rotation;
+            obj.rotation_x_deg = a.rotation_x;
+            obj.rotation_z_deg = a.rotation_z;
             obj.scale = a.scale;
+            obj.scale_x = a.scale_x;
+            obj.scale_y = a.scale_y;
+            obj.scale_z = a.scale_z;
             obj.snap_to_terrain = !a.no_snap;
             obj.offset_m = a.offset;
             obj.validate().map_err(|e| anyhow!("{e}"))?;
@@ -4874,8 +4976,23 @@ fn cmd_object(args: ObjectArgs) -> Result<Value> {
             if let Some(v) = a.rotation {
                 obj.rotation_deg = v;
             }
+            if let Some(v) = a.rotation_x {
+                obj.rotation_x_deg = v;
+            }
+            if let Some(v) = a.rotation_z {
+                obj.rotation_z_deg = v;
+            }
             if let Some(v) = a.scale {
                 obj.scale = v;
+            }
+            if let Some(v) = a.scale_x {
+                obj.scale_x = v;
+            }
+            if let Some(v) = a.scale_y {
+                obj.scale_y = v;
+            }
+            if let Some(v) = a.scale_z {
+                obj.scale_z = v;
             }
             if let Some(v) = a.offset {
                 obj.offset_m = v;
@@ -4944,6 +5061,164 @@ fn cmd_object(args: ObjectArgs) -> Result<Value> {
                 }
             }
             Ok(value)
+        }
+        ObjectCommand::Duplicate(a) => {
+            let mut project = format::load_project(&a.input)
+                .with_context(|| format!("cannot load {}", a.input.display()))?;
+            let Some(src) = project.objects.iter().find(|o| o.name == a.name).cloned() else {
+                bail!("object '{}' not found", a.name);
+            };
+            let new_name = match &a.new_name {
+                Some(n) if n == &a.name => bail!("new name '{n}' must differ from the source"),
+                Some(n) if project.objects.iter().any(|o| &o.name == n) => {
+                    bail!("object '{n}' already exists")
+                }
+                Some(n) => n.clone(),
+                None => unique_copy_name(&a.name, |n| project.objects.iter().any(|o| o.name == n)),
+            };
+            let mut copy = src.clone();
+            copy.name = new_name.clone();
+            copy.validate().map_err(|e| anyhow!("{e}"))?;
+            project.objects.push(copy);
+            let out = a.out.clone().unwrap_or_else(|| a.input.clone());
+            let summary = object_summary(&project.objects[project.objects.len() - 1]);
+            let value = save_project_report(
+                &project,
+                &out,
+                json!({
+                    "command": "object duplicate",
+                    "source": a.name,
+                    "object": summary,
+                    "objects": project.objects.len(),
+                }),
+            )?;
+            if print_enabled() {
+                if a.json {
+                    println!("{}", serde_json::to_string_pretty(&value)?);
+                } else {
+                    println!(
+                        "Duplicated object '{}' as '{}' in {} ({} objects)",
+                        a.name,
+                        new_name,
+                        out.display(),
+                        project.objects.len()
+                    );
+                }
+            }
+            Ok(value)
+        }
+        ObjectCommand::Csg(a) => {
+            let op = CsgOp::parse(&a.op).ok_or_else(|| {
+                anyhow!(
+                    "unknown CSG op '{}' (choose union, subtract or intersect)",
+                    a.op
+                )
+            })?;
+            let mut project = format::load_project(&a.input)
+                .with_context(|| format!("cannot load {}", a.input.display()))?;
+            let target = a.b.trim().eq_ignore_ascii_case("terrain");
+            let out = a.out.clone().unwrap_or_else(|| a.input.clone());
+            if target {
+                let obj = project
+                    .objects
+                    .iter()
+                    .find(|o| o.name == a.a)
+                    .cloned()
+                    .ok_or_else(|| anyhow!("object '{}' not found", a.a))?;
+                let report = csg_terrain_heightfield(&mut project.heightfield, &obj, op)
+                    .map_err(|e| anyhow!("{e}"))?;
+                let summary = object_summary(&obj);
+                let value = save_project_report(
+                    &project,
+                    &out,
+                    json!({
+                        "command": "object csg",
+                        "op": op.as_str(),
+                        "target": "terrain",
+                        "object": summary,
+                        "report": {
+                            "covered_cells": report.covered_cells,
+                            "changed_cells": report.changed_cells,
+                            "max_delta_m": report.max_delta_m,
+                        },
+                        "objects": project.objects.len(),
+                    }),
+                )?;
+                if print_enabled() {
+                    if a.json {
+                        println!("{}", serde_json::to_string_pretty(&value)?);
+                    } else {
+                        println!(
+                            "CSG {} '{}' with terrain: {} cells covered, {} changed, max delta {:.2} m in {}",
+                            op.as_str(),
+                            a.a,
+                            report.covered_cells,
+                            report.changed_cells,
+                            report.max_delta_m,
+                            out.display()
+                        );
+                    }
+                }
+                Ok(value)
+            } else {
+                let b_name = a.b.trim().to_string();
+                let b_obj = project
+                    .objects
+                    .iter()
+                    .find(|o| o.name == b_name)
+                    .cloned()
+                    .ok_or_else(|| anyhow!("object '{b_name}' not found"))?;
+                let a_obj = project
+                    .objects
+                    .iter()
+                    .find(|o| o.name == a.a)
+                    .cloned()
+                    .ok_or_else(|| anyhow!("object '{}' not found", a.a))?;
+                let result_name = a
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| format!("{}_{}_{}", a.a, op.as_str(), b_name));
+                if result_name == a.a || result_name == b_name {
+                    bail!("result name '{result_name}' must differ from the input objects");
+                }
+                if project.objects.iter().any(|o| o.name == result_name) {
+                    bail!("object '{result_name}' already exists");
+                }
+                let result =
+                    csg_mesh_objects(&project.heightfield, &a_obj, &b_obj, op, &result_name)
+                        .map_err(|e| anyhow!("{e}"))?;
+                project.objects.push(result);
+                let summary = object_summary(&project.objects[project.objects.len() - 1]);
+                let value = save_project_report(
+                    &project,
+                    &out,
+                    json!({
+                        "command": "object csg",
+                        "op": op.as_str(),
+                        "target": "object",
+                        "a": a.a,
+                        "b": b_name,
+                        "result": summary,
+                        "objects": project.objects.len(),
+                    }),
+                )?;
+                if print_enabled() {
+                    if a.json {
+                        println!("{}", serde_json::to_string_pretty(&value)?);
+                    } else {
+                        println!(
+                            "CSG {} '{}' and '{}' -> '{}' in {} ({} objects)",
+                            op.as_str(),
+                            a.a,
+                            b_name,
+                            result_name,
+                            out.display(),
+                            project.objects.len()
+                        );
+                    }
+                }
+                Ok(value)
+            }
         }
     }
 }
@@ -5156,6 +5431,7 @@ fn cmd_render(args: RenderArgs) -> Result<Value> {
         backend,
         material,
         objects,
+        selected_object: None,
     };
     opts.validate().map_err(|e| anyhow!("{e}"))?;
     let started = Instant::now();
@@ -6157,6 +6433,7 @@ fn cmd_tile_render(args: TileRenderArgs) -> Result<Value> {
         backend,
         material: None,
         objects: Vec::new(),
+        selected_object: None,
     };
     let opts = terrane_render::TileFarmOptions {
         render,

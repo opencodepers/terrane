@@ -3,6 +3,10 @@ use terrane_core::generator::{FbmParams, Generator};
 use terrane_core::{
     erode_hydraulic, generate, ErosionParams, Heightfield, MeshObject, MeshObjectKind, Meta,
 };
+use terrane_render::live::{
+    bbox_edges, bbox_min_max, bbox_wireframe, gizmo_lines, LiveTerrain, GIZMO_X_COLOR,
+    GIZMO_Y_COLOR, GIZMO_Z_COLOR, SELECTION_OUTLINE_COLOR,
+};
 use terrane_render::{
     objects_from_meshes, probe_adapter, render_heightfield, render_to_png, MaterialMaps,
     RenderBackend, RenderError, RenderMode, RenderObject, RenderOptions,
@@ -558,4 +562,235 @@ fn mesh_objects_render_visible_within_the_depth_tested_scene() {
     wire.objects = objs;
     let wire_img = render_heightfield(&hf, &wire).unwrap();
     assert_eq!(wire_img.rgba.len(), 96 * 64 * 4);
+}
+
+#[test]
+fn selection_bbox_and_gizmo_helpers_are_deterministic() {
+    let verts = vec![[-10.0f32, 0.0, -4.0], [10.0, 0.0, 4.0], [2.0, 20.0, -1.0]];
+    let (min, max) = bbox_min_max(&verts).unwrap();
+    assert_eq!(min, [-10.0, 0.0, -4.0]);
+    assert_eq!(max, [10.0, 20.0, 4.0]);
+    assert!(bbox_min_max(&[]).is_none());
+    assert!(bbox_min_max(&[[f32::NAN, 0.0, 0.0]]).is_none());
+
+    let edges = bbox_edges(&verts);
+    assert_eq!(edges.len(), 12);
+    let wire = bbox_wireframe(&verts);
+    assert_eq!(wire.len(), 24, "12 edges = 24 line-list vertices");
+    assert_eq!(
+        wire,
+        bbox_wireframe(&verts),
+        "wireframe must be deterministic"
+    );
+    // Every edge endpoint lies on the bbox corners.
+    for p in &wire {
+        for i in 0..3 {
+            assert!(p[i] == min[i] || p[i] == max[i], "corner {p:?}");
+        }
+    }
+    assert!(bbox_wireframe(&[]).is_empty());
+
+    let gizmo = gizmo_lines(&verts);
+    assert_eq!(gizmo.len(), 3);
+    let origin = [0.0, 0.0, 0.0];
+    // 12% of the largest extent (20 m) = 2.4 m.
+    assert_eq!(gizmo[0].a, origin);
+    assert_eq!(gizmo[1].a, origin);
+    assert_eq!(gizmo[2].a, origin);
+    let close = |a: [f32; 3], b: [f32; 3]| a.iter().zip(&b).all(|(x, y)| (x - y).abs() < 1e-4);
+    assert!(
+        close(gizmo[0].b, [2.4, 0.0, 0.0]),
+        "x axis {:?}",
+        gizmo[0].b
+    );
+    assert!(
+        close(gizmo[1].b, [0.0, 2.4, 0.0]),
+        "y axis {:?}",
+        gizmo[1].b
+    );
+    assert!(
+        close(gizmo[2].b, [0.0, 0.0, 2.4]),
+        "z axis {:?}",
+        gizmo[2].b
+    );
+    assert_eq!(gizmo[0].color, GIZMO_X_COLOR);
+    assert_eq!(gizmo[1].color, GIZMO_Y_COLOR);
+    assert_eq!(gizmo[2].color, GIZMO_Z_COLOR);
+    assert_ne!(GIZMO_X_COLOR, GIZMO_Y_COLOR);
+    assert_ne!(GIZMO_Y_COLOR, GIZMO_Z_COLOR);
+    assert_ne!(SELECTION_OUTLINE_COLOR, GIZMO_X_COLOR);
+    assert!(gizmo_lines(&[]).is_empty());
+}
+
+#[test]
+fn live_terrain_draws_objects_and_selected_outline() {
+    if !gpu_available() {
+        return;
+    }
+    let hf = terrain();
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::VULKAN,
+        ..Default::default()
+    });
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        compatible_surface: None,
+        force_fallback_adapter: false,
+    }))
+    .unwrap();
+    let (device, queue) = pollster::block_on(adapter.request_device(
+        &wgpu::DeviceDescriptor {
+            label: Some("live-test"),
+            required_features: wgpu::Features::empty(),
+            required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+        },
+        None,
+    ))
+    .unwrap();
+    let width = 128u32;
+    let height = 96u32;
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let target = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("live target"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+
+    device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let mut live = LiveTerrain::new(&device, &queue, &hf, format).unwrap();
+    assert!(
+        pollster::block_on(device.pop_error_scope()).is_none(),
+        "live pipeline validation"
+    );
+
+    let read = |device: &wgpu::Device, queue: &wgpu::Queue, mut encoder: wgpu::CommandEncoder| {
+        let bytes_per_row = width * 4;
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("live readback"),
+            size: (bytes_per_row * height) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            wgpu::ImageCopyTexture {
+                texture: &target,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::ImageCopyBuffer {
+                buffer: &readback,
+                layout: wgpu::ImageDataLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bytes_per_row),
+                    rows_per_image: Some(height),
+                },
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit(Some(encoder.finish()));
+        let slice = readback.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        device.poll(wgpu::Maintain::Wait);
+        let data = slice.get_mapped_range().to_vec();
+        readback.unmap();
+        data
+    };
+
+    let mut opts = RenderOptions {
+        width,
+        height,
+        mode: RenderMode::Colour,
+        ..RenderOptions::default()
+    };
+    let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    device.push_error_scope(wgpu::ErrorFilter::Validation);
+    live.render(&device, &queue, &mut enc, &view, width, height, &opts, &hf);
+    assert!(
+        pollster::block_on(device.pop_error_scope()).is_none(),
+        "live render validation"
+    );
+    let baseline = read(&device, &queue, enc);
+
+    let obj = MeshObject::new(
+        "block",
+        MeshObjectKind::Box {
+            width: 240.0,
+            depth: 240.0,
+            height: 300.0,
+        },
+        [0.5, 0.5],
+    );
+    let mut objs = objects_from_meshes(&hf, &[obj]).unwrap();
+    objs[0].color = [0.92, 0.08, 0.06];
+    opts.objects = objs;
+    opts.selected_object = Some("block".to_string());
+    opts.show_water = false;
+    let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    device.push_error_scope(wgpu::ErrorFilter::Validation);
+    live.render(&device, &queue, &mut enc, &view, width, height, &opts, &hf);
+    assert!(
+        pollster::block_on(device.pop_error_scope()).is_none(),
+        "object render validation"
+    );
+    let with_obj = read(&device, &queue, enc);
+
+    let red = |rgba: &[u8]| -> usize {
+        rgba.chunks_exact(4)
+            .filter(|p| p[0] > 130 && p[0] > p[1] + 25 && p[0] > p[2] + 20)
+            .count()
+    };
+    let outline = |rgba: &[u8], base: &[u8]| -> usize {
+        rgba.chunks_exact(4)
+            .zip(base.chunks_exact(4))
+            .filter(|(p, a)| {
+                p[2] > 120
+                    && p[2] as i32 > p[0] as i32 + 30
+                    && p[..3].iter().zip(&a[..3]).any(|(x, y)| x.abs_diff(*y) > 15)
+            })
+            .count()
+    };
+    let changed = baseline
+        .chunks_exact(4)
+        .zip(with_obj.chunks_exact(4))
+        .filter(|(a, b)| a[..3].iter().zip(&b[..3]).any(|(x, y)| x.abs_diff(*y) > 10))
+        .count();
+    assert!(changed > 150, "object should change live pixels: {changed}");
+    assert!(
+        red(&with_obj) > red(&baseline) + 80,
+        "red object pixels: before={} after={}",
+        red(&baseline),
+        red(&with_obj)
+    );
+    let outline_px = outline(&with_obj, &baseline);
+    assert!(
+        outline_px > 30,
+        "selection outline pixels over the object: {outline_px}"
+    );
+
+    // Deselecting removes the outline lines but keeps the object.
+    opts.selected_object = None;
+    let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    live.render(&device, &queue, &mut enc, &view, width, height, &opts, &hf);
+    let unselected = read(&device, &queue, enc);
+    let unselected_outline = outline(&unselected, &baseline);
+    assert!(
+        unselected_outline < outline_px / 4,
+        "outline should disappear when deselected: selected={outline_px} unselected={unselected_outline}"
+    );
+    assert_ne!(unselected, with_obj);
 }

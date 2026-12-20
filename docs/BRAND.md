@@ -196,7 +196,7 @@ keeping the Meridian palette for terrain, maps and renders.
   `crates/terrane-app/assets/` (with `Inter-LICENSE.txt`, SIL OFL 1.1) and
   rasterised at 12, 14, 16 and 20px through `fontdue`. No system font, web
   font or bitmap glyph set is used.
-- **Icons.** 46 real `@primer/octicons` 19.11.0 16px SVG paths are embedded in
+- **Icons.** 47 real `@primer/octicons` 19.11.0 16px SVG paths are embedded in
   `crates/terrane-app/src/icons.rs`, parsed, supersampled and rasterised into
   an R8 atlas bound as a texture. Tools, file actions, node kinds, panel
   buttons, the theme toggle and status icons all draw Octicons; there are no
@@ -207,6 +207,25 @@ keeping the Meridian palette for terrain, maps and renders.
   `editor-objects.png`, `editor-prompt.png`, `editor-full-node-set.png`,
   `editor-tile-node.png` and `splat-terrain.png` are re-rendered in the Primer
 dark theme; `editor-light.png` shows the Primer light theme.
+
+## Objects panel and CSG (v1.2.0)
+
+The Objects panel takes the full left column while open (floating mask and
+colour overlay panels hide) so objects, the selection outline and the RGB axis
+gizmo stay visible. It is built from the same Primer components: a 16px
+`package` Octicon header with a total count, a selectable object list
+(accent-muted selected row with an accent-muted border), a two-column grid of
+default buttons with Octicons (`package`, `database`, `triangle-up`, `upload`,
+`copy`, `pencil`, `screen-full`, `trash`, `sync`), an inline **Name** field with a **Rename** button, a transform section with three columns
+of labelled inset numeric fields (focus border is the Primer accent),
+a CSG section with an `arrow-switch` target selector and three buttons
+(**Union**, **Subtract**, **Intersect**), a full-width **Close objects**
+button with an `x` Octicon, and the usual status dot/line. All spacing is on
+the 4px grid, radii use the existing 4/6/12px Primer scale, and both light and
+dark roles come from `theme.rs`; `copy` was added as the 47th real Octicon.
+Shell-image rendering in the viewport stays the Meridian terrain palette; the
+selection outline and axis gizmo use Primer accent/red/green/blue roles.
+Snapshots: `editor-objects-csg-dark.png` and `editor-objects-csg-light.png`.
 
 ## Interchange and tiles (v0.7.0)
 

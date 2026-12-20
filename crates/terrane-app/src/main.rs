@@ -4,12 +4,14 @@
 //! `.terrane` project schema v2 files. Also provides offscreen snapshot,
 //! preview benchmark and headless render/export modes.
 
+mod dialog;
 mod editor;
 mod font;
 mod icons;
 mod theme;
 mod ui;
 
+use dialog::{DialogKind, DialogOutcome};
 use editor::{
     cycle_generator, cycle_mask_generator, cycle_mask_op, cycle_op, palette_kind, Editor, Tool,
     ViewMode,
@@ -355,42 +357,118 @@ enum ObjectsAction {
     AddCone,
     ImportObj,
     ImportStl,
+    Duplicate,
+    Rename,
     Place,
     Remove,
     ToggleSnap,
-    RotMinus,
-    RotPlus,
-    ScaleMinus,
-    ScalePlus,
-    OffsetMinus,
-    OffsetPlus,
+    CsgCycleTarget,
+    CsgUnion,
+    CsgSubtract,
+    CsgIntersect,
+    Close,
 }
 
-const OBJECTS_ACTIONS: [ObjectsAction; 14] = [
+/// Creation and object management buttons, laid out in two columns.
+const OBJECT_ADD_ACTIONS: [ObjectsAction; 10] = [
     ObjectsAction::AddBox,
     ObjectsAction::AddCylinder,
     ObjectsAction::AddCone,
     ObjectsAction::ImportObj,
     ObjectsAction::ImportStl,
+    ObjectsAction::Duplicate,
+    ObjectsAction::Rename,
     ObjectsAction::Place,
     ObjectsAction::Remove,
     ObjectsAction::ToggleSnap,
-    ObjectsAction::RotMinus,
-    ObjectsAction::RotPlus,
-    ObjectsAction::ScaleMinus,
-    ObjectsAction::ScalePlus,
-    ObjectsAction::OffsetMinus,
-    ObjectsAction::OffsetPlus,
 ];
 
-fn objects_action_y(l: &Layout) -> f32 {
-    l.left.bottom() - 24.0 - 7.0 * 24.0
+const OBJECT_CSG_ACTIONS: [ObjectsAction; 3] = [
+    ObjectsAction::CsgUnion,
+    ObjectsAction::CsgSubtract,
+    ObjectsAction::CsgIntersect,
+];
+
+const OBJECT_LIST_ROWS: usize = 6;
+const OBJECT_ROW_H: f32 = 23.0;
+const OBJECT_FIELD_H: f32 = 24.0;
+const OBJECT_FIELD_ROW_H: f32 = 43.0;
+
+fn objects_list_top(l: &Layout) -> f32 {
+    l.left.y + 54.0
 }
 
-fn objects_action_rects(l: &Layout) -> Vec<(ObjectsAction, Rect)> {
+fn objects_add_y(l: &Layout) -> f32 {
+    objects_list_top(l) + OBJECT_LIST_ROWS as f32 * OBJECT_ROW_H + 8.0
+}
+
+fn objects_fields_title_y(l: &Layout) -> f32 {
+    objects_add_y(l) + 5.0 * 24.0 + 8.0
+}
+
+fn object_name_rect(l: &Layout) -> Rect {
+    Rect {
+        x: l.left.x + 12.0 + 44.0,
+        y: objects_fields_title_y(l),
+        w: (l.left.w - 24.0 - 44.0).max(1.0),
+        h: OBJECT_FIELD_H,
+    }
+}
+
+fn objects_transform_title_y(l: &Layout) -> f32 {
+    objects_fields_title_y(l) + OBJECT_FIELD_H + 10.0
+}
+
+fn objects_fields_y(l: &Layout) -> f32 {
+    objects_transform_title_y(l) + 18.0
+}
+
+fn objects_csg_title_y(l: &Layout) -> f32 {
+    objects_fields_y(l) + 3.0 * OBJECT_FIELD_ROW_H + 6.0
+}
+
+fn objects_csg_target_rect(l: &Layout) -> Rect {
+    Rect {
+        x: l.left.x + 12.0,
+        y: objects_csg_title_y(l) + 17.0,
+        w: l.left.w - 24.0,
+        h: 24.0,
+    }
+}
+
+fn objects_csg_rects(l: &Layout) -> Vec<(ObjectsAction, Rect)> {
+    let cw = ((l.left.w - 24.0 - 2.0 * 6.0) / 3.0).max(1.0);
+    let y = objects_csg_title_y(l) + 45.0;
+    OBJECT_CSG_ACTIONS
+        .iter()
+        .enumerate()
+        .map(|(i, action)| {
+            (
+                *action,
+                Rect {
+                    x: l.left.x + 12.0 + i as f32 * (cw + 6.0),
+                    y,
+                    w: cw,
+                    h: 24.0,
+                },
+            )
+        })
+        .collect()
+}
+
+fn objects_close_rect(l: &Layout) -> Rect {
+    Rect {
+        x: l.left.x + 12.0,
+        y: l.left.bottom() - 54.0,
+        w: l.left.w - 24.0,
+        h: 22.0,
+    }
+}
+
+fn objects_add_action_rects(l: &Layout) -> Vec<(ObjectsAction, Rect)> {
     let cw = ((l.left.w - 24.0 - 6.0) / 2.0).max(1.0);
-    let y0 = objects_action_y(l);
-    OBJECTS_ACTIONS
+    let y0 = objects_add_y(l);
+    OBJECT_ADD_ACTIONS
         .iter()
         .enumerate()
         .map(|(i, action)| {
@@ -402,7 +480,7 @@ fn objects_action_rects(l: &Layout) -> Vec<(ObjectsAction, Rect)> {
                     x: l.left.x + 12.0 + col as f32 * (cw + 6.0),
                     y: y0 + row as f32 * 24.0,
                     w: cw,
-                    h: 21.0,
+                    h: 22.0,
                 },
             )
         })
@@ -410,26 +488,73 @@ fn objects_action_rects(l: &Layout) -> Vec<(ObjectsAction, Rect)> {
 }
 
 fn objects_list_rects(editor: &Editor, l: &Layout) -> Vec<(String, Rect)> {
-    let start = l.left.y + 350.0;
-    let end = objects_action_y(l) - 8.0;
-    let max_rows = (((end - start) / 22.0).floor() as usize).max(1);
+    let start = objects_list_top(l);
+    let total = editor.objects.len();
+    let first = if total <= OBJECT_LIST_ROWS {
+        0
+    } else {
+        let selected = editor
+            .selected_object
+            .as_ref()
+            .and_then(|sel| editor.objects.iter().position(|o| &o.name == sel))
+            .unwrap_or(0);
+        selected
+            .saturating_sub(OBJECT_LIST_ROWS / 2)
+            .min(total - OBJECT_LIST_ROWS)
+    };
     editor
         .objects
         .iter()
-        .take(max_rows)
+        .skip(first)
+        .take(OBJECT_LIST_ROWS)
         .enumerate()
         .map(|(i, o)| {
             (
                 o.name.clone(),
                 Rect {
                     x: l.left.x + 12.0,
-                    y: start + i as f32 * 22.0,
+                    y: start + i as f32 * OBJECT_ROW_H,
                     w: l.left.w - 24.0,
-                    h: 20.0,
+                    h: 21.0,
                 },
             )
         })
         .collect()
+}
+
+/// Editable numeric transform boxes: 3 columns (X, Y, Z style rows) for
+/// position, rotation and per-axis scale.
+fn object_field_rects(l: &Layout) -> Vec<(editor::ObjectField, Rect)> {
+    let cw = ((l.left.w - 24.0 - 2.0 * 6.0) / 3.0).max(1.0);
+    let y0 = objects_fields_y(l);
+    editor::ObjectField::ALL
+        .iter()
+        .enumerate()
+        .map(|(i, field)| {
+            let row = i / 3;
+            let col = i % 3;
+            (
+                *field,
+                Rect {
+                    x: l.left.x + 12.0 + col as f32 * (cw + 6.0),
+                    y: y0 + row as f32 * OBJECT_FIELD_ROW_H + 13.0,
+                    w: cw,
+                    h: OBJECT_FIELD_H,
+                },
+            )
+        })
+        .collect()
+}
+
+/// CSG target currently in effect: `None` means the terrain. A missing or
+/// selected-itself object target falls back to terrain.
+fn effective_csg_target(editor: &Editor) -> Option<String> {
+    let target = editor.csg_target.as_ref()?;
+    let selected = editor.selected_object.as_deref();
+    if Some(target.as_str()) == selected || !editor.objects.iter().any(|o| &o.name == target) {
+        return None;
+    }
+    Some(target.clone())
 }
 
 fn objects_action_label(action: ObjectsAction, editor: &Editor) -> String {
@@ -443,6 +568,8 @@ fn objects_action_label(action: ObjectsAction, editor: &Editor) -> String {
         ObjectsAction::AddCone => "Add cone".into(),
         ObjectsAction::ImportObj => "Import OBJ".into(),
         ObjectsAction::ImportStl => "Import STL".into(),
+        ObjectsAction::Duplicate => "Duplicate".into(),
+        ObjectsAction::Rename => "Rename".into(),
         ObjectsAction::Place => "Place (click)".into(),
         ObjectsAction::Remove => "Remove".into(),
         ObjectsAction::ToggleSnap => match sel {
@@ -450,12 +577,14 @@ fn objects_action_label(action: ObjectsAction, editor: &Editor) -> String {
             Some(_) => "Snap: off".into(),
             None => "Snap: -".into(),
         },
-        ObjectsAction::RotMinus => "Rot -15".into(),
-        ObjectsAction::RotPlus => "Rot +15".into(),
-        ObjectsAction::ScaleMinus => "Scale -".into(),
-        ObjectsAction::ScalePlus => "Scale +".into(),
-        ObjectsAction::OffsetMinus => "Offset -1".into(),
-        ObjectsAction::OffsetPlus => "Offset +1".into(),
+        ObjectsAction::CsgCycleTarget => match effective_csg_target(editor) {
+            Some(name) => format!("Target: {name}"),
+            None => "Target: Terrain".into(),
+        },
+        ObjectsAction::CsgUnion => "Union".into(),
+        ObjectsAction::CsgSubtract => "Subtract".into(),
+        ObjectsAction::CsgIntersect => "Intersect".into(),
+        ObjectsAction::Close => "Close objects".into(),
     }
 }
 
@@ -2027,6 +2156,17 @@ struct Modal {
     text: String,
 }
 
+fn dialog_kind_to_modal(dk: DialogKind) -> ModalKind {
+    match dk {
+        DialogKind::OpenProject => ModalKind::Open,
+        DialogKind::SaveProject => ModalKind::Save,
+        DialogKind::ImportObj => ModalKind::ImportObj,
+        DialogKind::ImportStl => ModalKind::ImportStl,
+        DialogKind::RenderPng => ModalKind::Render,
+        DialogKind::ExportObj => ModalKind::Export,
+    }
+}
+
 #[derive(Clone, Debug)]
 enum Hit {
     None,
@@ -2051,6 +2191,8 @@ enum Hit {
     CarveParam(usize, bool),
     ObjectList(String),
     ObjectsAction(ObjectsAction),
+    ObjectName,
+    ObjectField(editor::ObjectField),
     Prompt(PromptAction),
     Viewport,
 }
@@ -2061,14 +2203,16 @@ fn hit_test(editor: &Editor, l: &Layout, pan: (f32, f32), x: f32, y: f32) -> Hit
             return Hit::Top(action);
         }
     }
-    for (action, r) in mask_action_rects(l) {
-        if r.contains(x, y) {
-            return Hit::Mask(action);
+    if !editor.objects_panel_visible() {
+        for (action, r) in mask_action_rects(l) {
+            if r.contains(x, y) {
+                return Hit::Mask(action);
+            }
         }
-    }
-    for (action, r) in colour_action_rects(l) {
-        if r.contains(x, y) {
-            return Hit::Colour(action);
+        for (action, r) in colour_action_rects(l) {
+            if r.contains(x, y) {
+                return Hit::Colour(action);
+            }
         }
     }
     if l.left.contains(x, y) {
@@ -2077,6 +2221,38 @@ fn hit_test(editor: &Editor, l: &Layout, pan: (f32, f32), x: f32, y: f32) -> Hit
                 if r.contains(x, y) {
                     return Hit::Prompt(action);
                 }
+            }
+            return Hit::None;
+        }
+        if editor.objects_panel_visible() {
+            for (name, r) in objects_list_rects(editor, l) {
+                if r.contains(x, y) {
+                    return Hit::ObjectList(name);
+                }
+            }
+            for (action, r) in objects_add_action_rects(l) {
+                if r.contains(x, y) {
+                    return Hit::ObjectsAction(action);
+                }
+            }
+            if object_name_rect(l).contains(x, y) {
+                return Hit::ObjectName;
+            }
+            for (field, r) in object_field_rects(l) {
+                if r.contains(x, y) {
+                    return Hit::ObjectField(field);
+                }
+            }
+            if objects_csg_target_rect(l).contains(x, y) {
+                return Hit::ObjectsAction(ObjectsAction::CsgCycleTarget);
+            }
+            for (action, r) in objects_csg_rects(l) {
+                if r.contains(x, y) {
+                    return Hit::ObjectsAction(action);
+                }
+            }
+            if objects_close_rect(l).contains(x, y) {
+                return Hit::ObjectsAction(ObjectsAction::Close);
             }
             return Hit::None;
         }
@@ -2114,19 +2290,6 @@ fn hit_test(editor: &Editor, l: &Layout, pan: (f32, f32), x: f32, y: f32) -> Hit
                 }
                 if row.plus.contains(x, y) {
                     return Hit::CarveParam(i, true);
-                }
-            }
-            return Hit::None;
-        }
-        if editor.objects_panel_visible() {
-            for (name, r) in objects_list_rects(editor, l) {
-                if r.contains(x, y) {
-                    return Hit::ObjectList(name);
-                }
-            }
-            for (action, r) in objects_action_rects(l) {
-                if r.contains(x, y) {
-                    return Hit::ObjectsAction(action);
                 }
             }
             return Hit::None;
@@ -2219,6 +2382,7 @@ fn render_options(editor: &Editor, width: u32, height: u32) -> RenderOptions {
         // set RenderOptions::material directly.
         material: None,
         objects: objects_from_meshes(&editor.heightfield, &editor.objects).unwrap_or_default(),
+        selected_object: editor.selected_object.clone(),
     }
 }
 
@@ -2257,6 +2421,7 @@ fn render_frame(
         let scene_view = ui.ensure_scene(device, sw, sh);
         let opts = render_options(editor, sw, sh);
         terrain.render(
+            device,
             queue,
             encoder,
             scene_view,
@@ -2499,6 +2664,358 @@ fn draw_stepper(ui: &mut UiRenderer, t: &Theme, r: Rect, s: f32, icon: &str, hov
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Full-height Objects panel: object list, creation actions, editable
+/// per-object transform numbers, mesh/terrain CSG and close.
+fn draw_objects_panel(
+    ui: &mut UiRenderer,
+    editor: &Editor,
+    l: &Layout,
+    s: f32,
+    pointer: Option<(f32, f32)>,
+) {
+    let t = Theme::for_mode(editor.theme);
+    let fg = col4(t.fg_default);
+    let muted = col4(t.fg_muted);
+    let accent = col4(t.fg_accent);
+    let border = col4(t.border_default);
+    let bg_default = col4(t.bg_default);
+    let bg_inset = col4(t.bg_inset);
+    let bg_accent_muted = col4(t.bg_accent_muted);
+    let bg_neutral_muted = col4(t.bg_neutral_muted);
+    let success = col4(t.fg_success);
+    let attention = col4(t.fg_attention);
+    let hover = |r: Rect| pointer.map(|(x, y)| r.contains(x, y)).unwrap_or(false);
+
+    let left = l.left.scaled(s);
+    ui.rect(left.x, left.y, left.w, left.h, bg_default);
+    ui.rect(left.right() - s, left.y, s, left.h, border);
+
+    // Header.
+    ui.icon("package", 12.0 * s, (l.left.y + 10.0) * s, 16.0 * s, muted);
+    ui.text_px(
+        32.0 * s,
+        (l.left.y + 9.0) * s,
+        "Objects",
+        FONT_TITLE_SMALL * s,
+        WEIGHT_SEMIBOLD,
+        fg,
+    );
+    ui.text_right_in(
+        (l.left.x + l.left.w - 12.0) * s,
+        (l.left.y + 9.0) * s,
+        20.0 * s,
+        &format!("{} total", editor.objects.len()),
+        FONT_SMALL * s,
+        WEIGHT_REGULAR,
+        muted,
+    );
+
+    // Object list.
+    if editor.objects.is_empty() {
+        ui.text_left_clipped_in(
+            12.0 * s,
+            objects_list_top(l) * s,
+            (l.left.w - 24.0) * s,
+            21.0 * s,
+            "No objects yet. Add a box or import a mesh.",
+            FONT_SMALL * s,
+            WEIGHT_REGULAR,
+            muted,
+        );
+    }
+    for (name, r) in objects_list_rects(editor, l) {
+        let rr = r.scaled(s);
+        let selected = editor.selected_object.as_deref() == Some(name.as_str());
+        let hov = hover(r);
+        let bg = if selected {
+            bg_accent_muted
+        } else if hov {
+            bg_neutral_muted
+        } else {
+            [0.0; 4]
+        };
+        if bg[3] > 0.0 {
+            ui.rounded_rect(rr.x, rr.y, rr.w, rr.h, RADIUS_SMALL * s, bg);
+            if selected {
+                ui.rounded_rect_outline(
+                    rr.x,
+                    rr.y,
+                    rr.w,
+                    rr.h,
+                    RADIUS_SMALL * s,
+                    BORDER_THIN * s,
+                    col4(t.border_accent_muted),
+                );
+            }
+        }
+        if let Some(o) = editor.objects.iter().find(|o| o.name == name) {
+            let label = format!(
+                "{}  {}  ({:.2}, {:.2})",
+                o.name,
+                o.kind.as_str(),
+                o.position[0],
+                o.position[1]
+            );
+            ui.text_left_clipped_in(
+                rr.x + 8.0 * s,
+                rr.y,
+                rr.w - 16.0 * s,
+                rr.h,
+                &label,
+                FONT_SMALL * s,
+                WEIGHT_REGULAR,
+                if selected { accent } else { fg },
+            );
+        }
+    }
+
+    // Creation and management actions.
+    for (action, r) in objects_add_action_rects(l) {
+        let icon = match action {
+            ObjectsAction::AddBox => Some("package"),
+            ObjectsAction::AddCylinder => Some("database"),
+            ObjectsAction::AddCone => Some("triangle-up"),
+            ObjectsAction::ImportObj => Some("upload"),
+            ObjectsAction::ImportStl => Some("upload"),
+            ObjectsAction::Duplicate => Some("copy"),
+            ObjectsAction::Rename => Some("pencil"),
+            ObjectsAction::Remove => Some("trash"),
+            ObjectsAction::Place => Some("screen-full"),
+            ObjectsAction::ToggleSnap => Some("sync"),
+            _ => None,
+        };
+        let kind = if action == ObjectsAction::Place && editor.tool == Tool::Object {
+            BtnKind::Selected
+        } else {
+            BtnKind::Default
+        };
+        let enabled = match action {
+            ObjectsAction::Duplicate
+            | ObjectsAction::Rename
+            | ObjectsAction::Remove
+            | ObjectsAction::ToggleSnap
+            | ObjectsAction::Place => editor.selected_object.is_some(),
+            _ => true,
+        };
+        let label = objects_action_label(action, editor);
+        draw_button(ui, t, r, s, Some(&label), icon, kind, hover(r), enabled);
+    }
+
+    // Name field and selection summary.
+    let selected_obj = editor
+        .selected_object
+        .as_ref()
+        .and_then(|n| editor.objects.iter().find(|o| &o.name == n));
+    ui.text_px(
+        12.0 * s,
+        (objects_fields_title_y(l) + 6.0) * s,
+        "Name",
+        FONT_SMALL * s,
+        WEIGHT_SEMIBOLD,
+        muted,
+    );
+    let name_r = object_name_rect(l);
+    let name_rr = name_r.scaled(s);
+    let name_editing = editor.object_name_edit.is_some();
+    ui.rounded_rect(
+        name_rr.x,
+        name_rr.y,
+        name_rr.w,
+        name_rr.h,
+        RADIUS_MEDIUM * s,
+        bg_inset,
+    );
+    ui.rounded_rect_outline(
+        name_rr.x,
+        name_rr.y,
+        name_rr.w,
+        name_rr.h,
+        RADIUS_MEDIUM * s,
+        BORDER_THIN * s,
+        if name_editing {
+            accent
+        } else if hover(name_r) && selected_obj.is_some() {
+            col4(t.border_accent_muted)
+        } else {
+            border
+        },
+    );
+    let name_text = match (&editor.object_name_edit, selected_obj) {
+        (Some(txt), _) => format!("{txt}_"),
+        (None, Some(o)) => o.name.clone(),
+        (None, None) => "Select an object".to_string(),
+    };
+    ui.text_left_clipped_in(
+        name_rr.x + 7.0 * s,
+        name_rr.y,
+        name_rr.w - 14.0 * s,
+        name_rr.h,
+        &name_text,
+        FONT_SMALL * s,
+        WEIGHT_SEMIBOLD,
+        if name_editing {
+            accent
+        } else if selected_obj.is_some() {
+            fg
+        } else {
+            muted
+        },
+    );
+
+    // Transform numbers.
+    ui.text_px(
+        12.0 * s,
+        (objects_transform_title_y(l) + 2.0) * s,
+        "Transform",
+        FONT_SMALL * s,
+        WEIGHT_SEMIBOLD,
+        muted,
+    );
+    if let Some(o) = selected_obj {
+        for (field, r) in object_field_rects(l) {
+            let rr = r.scaled(s);
+            let editing = editor
+                .object_field_edit
+                .as_ref()
+                .map(|(f, _, _)| *f == field)
+                .unwrap_or(false);
+            ui.text_px(
+                r.x * s,
+                (r.y - 13.0) * s,
+                field.label(),
+                FONT_SMALL * s,
+                WEIGHT_REGULAR,
+                muted,
+            );
+            ui.rounded_rect(rr.x, rr.y, rr.w, rr.h, RADIUS_MEDIUM * s, bg_inset);
+            let outline = if editing {
+                accent
+            } else if hover(r) {
+                col4(t.border_accent_muted)
+            } else {
+                border
+            };
+            ui.rounded_rect_outline(
+                rr.x,
+                rr.y,
+                rr.w,
+                rr.h,
+                RADIUS_MEDIUM * s,
+                BORDER_THIN * s,
+                outline,
+            );
+            let text = match &editor.object_field_edit {
+                Some((f, txt, _)) if *f == field => format!("{txt}_"),
+                _ => field.format(field.value(o)),
+            };
+            ui.text_left_clipped_in(
+                rr.x + 7.0 * s,
+                rr.y,
+                rr.w - 14.0 * s,
+                rr.h,
+                &text,
+                FONT_SMALL * s,
+                WEIGHT_SEMIBOLD,
+                if editing { accent } else { fg },
+            );
+        }
+    } else {
+        ui.text_left_clipped_in(
+            12.0 * s,
+            (objects_fields_y(l) + 6.0) * s,
+            (l.left.w - 24.0) * s,
+            22.0 * s,
+            "Select an object to edit its transform.",
+            FONT_SMALL * s,
+            WEIGHT_REGULAR,
+            muted,
+        );
+    }
+
+    // CSG section.
+    ui.text_px(
+        12.0 * s,
+        (objects_csg_title_y(l) + 2.0) * s,
+        "CSG",
+        FONT_SMALL * s,
+        WEIGHT_SEMIBOLD,
+        muted,
+    );
+    ui.text_right_in(
+        (l.left.x + l.left.w - 12.0) * s,
+        (objects_csg_title_y(l) + 2.0) * s,
+        18.0 * s,
+        "A = selected, B = target",
+        FONT_SMALL * s,
+        WEIGHT_REGULAR,
+        muted,
+    );
+    let target_rect = objects_csg_target_rect(l);
+    let target_label = objects_action_label(ObjectsAction::CsgCycleTarget, editor);
+    let has_target = effective_csg_target(editor).is_some();
+    draw_button(
+        ui,
+        t,
+        target_rect,
+        s,
+        Some(&target_label),
+        Some("arrow-switch"),
+        if has_target {
+            BtnKind::Selected
+        } else {
+            BtnKind::Default
+        },
+        hover(target_rect),
+        editor.selected_object.is_some(),
+    );
+    for (action, r) in objects_csg_rects(l) {
+        let enabled = editor.selected_object.is_some();
+        draw_button(
+            ui,
+            t,
+            r,
+            s,
+            Some(&objects_action_label(action, editor)),
+            None,
+            BtnKind::Default,
+            hover(r),
+            enabled,
+        );
+    }
+
+    let close = objects_close_rect(l);
+    draw_button(
+        ui,
+        t,
+        close,
+        s,
+        Some("Close objects"),
+        Some("x"),
+        BtnKind::Default,
+        hover(close),
+        true,
+    );
+
+    // Status line.
+    ui.disc(
+        14.0 * s,
+        (l.left.bottom() - 16.0) * s,
+        3.0 * s,
+        if editor.dirty { attention } else { success },
+    );
+    ui.text_left_clipped_in(
+        22.0 * s,
+        (l.left.bottom() - 26.0) * s,
+        (l.left.w - 34.0) * s,
+        20.0 * s,
+        &editor.status,
+        FONT_SMALL * s,
+        WEIGHT_REGULAR,
+        muted,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
 fn draw_ui(
     ui: &mut UiRenderer,
     editor: &Editor,
@@ -2597,163 +3114,167 @@ fn draw_ui(
         }
     }
 
-    // Primer Box: Masks / Splats overlay panel.
-    let mp = mask_panel_rect(l);
-    let mpr = mp.scaled(s);
-    ui.rounded_rect(
-        mpr.x,
-        mpr.y + 3.0 * s,
-        mpr.w,
-        mpr.h,
-        RADIUS_MEDIUM * s,
-        col4(t.shadow),
-    );
-    ui.rounded_rect(
-        mpr.x,
-        mpr.y,
-        mpr.w,
-        mpr.h,
-        RADIUS_MEDIUM * s,
-        col4(t.panel_overlay),
-    );
-    ui.rounded_rect_outline(
-        mpr.x,
-        mpr.y,
-        mpr.w,
-        mpr.h,
-        RADIUS_MEDIUM * s,
-        BORDER_THIN * s,
-        border,
-    );
-    ui.icon(
-        "paintbrush",
-        (mp.x + 10.0) * s,
-        (mp.y + 7.0) * s,
-        14.0 * s,
-        muted,
-    );
-    ui.text_left_in(
-        (mp.x + 30.0) * s,
-        (mp.y + 5.0) * s,
-        18.0 * s,
-        "Masks and splats",
-        FONT_SMALL * s,
-        WEIGHT_SEMIBOLD,
-        muted,
-    );
-    for (action, r) in mask_action_rects(l) {
-        let active = matches!(
-            action,
-            MaskAction::CycleView | MaskAction::CycleMask | MaskAction::CycleMaterial
+    // Floating mask and colour panels step aside while the Objects panel
+    // is open so objects, selection outline and gizmo stay visible.
+    if !editor.objects_panel_visible() {
+        // Primer Box: Masks / Splats overlay panel.
+        let mp = mask_panel_rect(l);
+        let mpr = mp.scaled(s);
+        ui.rounded_rect(
+            mpr.x,
+            mpr.y + 3.0 * s,
+            mpr.w,
+            mpr.h,
+            RADIUS_MEDIUM * s,
+            col4(t.shadow),
         );
-        let label = mask_action_label(action, editor);
-        draw_button(
-            ui,
-            t,
-            r,
-            s,
-            Some(&label),
-            None,
-            if active {
-                BtnKind::Selected
-            } else {
-                BtnKind::Default
-            },
-            hover(r),
-            true,
+        ui.rounded_rect(
+            mpr.x,
+            mpr.y,
+            mpr.w,
+            mpr.h,
+            RADIUS_MEDIUM * s,
+            col4(t.panel_overlay),
         );
-    }
-
-    // Primer Box: Colour / Texture overlay panel.
-    let cp = colour_panel_rect(l);
-    let cpr = cp.scaled(s);
-    ui.rounded_rect(
-        cpr.x,
-        cpr.y + 3.0 * s,
-        cpr.w,
-        cpr.h,
-        RADIUS_MEDIUM * s,
-        col4(t.shadow),
-    );
-    ui.rounded_rect(
-        cpr.x,
-        cpr.y,
-        cpr.w,
-        cpr.h,
-        RADIUS_MEDIUM * s,
-        col4(t.panel_overlay),
-    );
-    ui.rounded_rect_outline(
-        cpr.x,
-        cpr.y,
-        cpr.w,
-        cpr.h,
-        RADIUS_MEDIUM * s,
-        BORDER_THIN * s,
-        border,
-    );
-    ui.icon(
-        "image",
-        (cp.x + 10.0) * s,
-        (cp.y + 7.0) * s,
-        14.0 * s,
-        muted,
-    );
-    let colour_stat = format!(
-        "rough {:.2}  layers {}",
-        editor.albedo.roughness.base,
-        editor.albedo.layers.len()
-    );
-    let stat_size = FONT_SMALL * s;
-    let stat_w = ui.text_width_px(&colour_stat, stat_size, WEIGHT_REGULAR);
-    let title_max = (cp.w - 48.0 - stat_w).max(30.0);
-    let colour_title = if title_max >= 120.0 {
-        "Colour and texture"
-    } else {
-        "Colour"
-    };
-    ui.text_left_clipped_in(
-        (cp.x + 30.0) * s,
-        (cp.y + 5.0) * s,
-        title_max * s,
-        18.0 * s,
-        colour_title,
-        FONT_SMALL * s,
-        WEIGHT_SEMIBOLD,
-        muted,
-    );
-    if stat_w < cp.w - 120.0 {
-        ui.text_right_in(
-            (cp.right() - 10.0) * s,
-            (cp.y + 5.0) * s,
-            18.0 * s,
-            &colour_stat,
-            stat_size,
-            WEIGHT_REGULAR,
+        ui.rounded_rect_outline(
+            mpr.x,
+            mpr.y,
+            mpr.w,
+            mpr.h,
+            RADIUS_MEDIUM * s,
+            BORDER_THIN * s,
+            border,
+        );
+        ui.icon(
+            "paintbrush",
+            (mp.x + 10.0) * s,
+            (mp.y + 7.0) * s,
+            14.0 * s,
             muted,
         );
-    }
-    for (action, r) in colour_action_rects(l) {
-        let active = matches!(
-            action,
-            ColourAction::CycleLayer | ColourAction::CycleBlend | ColourAction::CycleTexture
+        ui.text_left_in(
+            (mp.x + 30.0) * s,
+            (mp.y + 5.0) * s,
+            18.0 * s,
+            "Masks and splats",
+            FONT_SMALL * s,
+            WEIGHT_SEMIBOLD,
+            muted,
         );
-        let label = colour_action_label(action, editor);
-        draw_button(
-            ui,
-            t,
-            r,
-            s,
-            Some(&label),
-            None,
-            if active {
-                BtnKind::Selected
-            } else {
-                BtnKind::Default
-            },
-            hover(r),
-            true,
+        for (action, r) in mask_action_rects(l) {
+            let active = matches!(
+                action,
+                MaskAction::CycleView | MaskAction::CycleMask | MaskAction::CycleMaterial
+            );
+            let label = mask_action_label(action, editor);
+            draw_button(
+                ui,
+                t,
+                r,
+                s,
+                Some(&label),
+                None,
+                if active {
+                    BtnKind::Selected
+                } else {
+                    BtnKind::Default
+                },
+                hover(r),
+                true,
+            );
+        }
+
+        // Primer Box: Colour / Texture overlay panel.
+        let cp = colour_panel_rect(l);
+        let cpr = cp.scaled(s);
+        ui.rounded_rect(
+            cpr.x,
+            cpr.y + 3.0 * s,
+            cpr.w,
+            cpr.h,
+            RADIUS_MEDIUM * s,
+            col4(t.shadow),
         );
+        ui.rounded_rect(
+            cpr.x,
+            cpr.y,
+            cpr.w,
+            cpr.h,
+            RADIUS_MEDIUM * s,
+            col4(t.panel_overlay),
+        );
+        ui.rounded_rect_outline(
+            cpr.x,
+            cpr.y,
+            cpr.w,
+            cpr.h,
+            RADIUS_MEDIUM * s,
+            BORDER_THIN * s,
+            border,
+        );
+        ui.icon(
+            "image",
+            (cp.x + 10.0) * s,
+            (cp.y + 7.0) * s,
+            14.0 * s,
+            muted,
+        );
+        let colour_stat = format!(
+            "rough {:.2}  layers {}",
+            editor.albedo.roughness.base,
+            editor.albedo.layers.len()
+        );
+        let stat_size = FONT_SMALL * s;
+        let stat_w = ui.text_width_px(&colour_stat, stat_size, WEIGHT_REGULAR);
+        let title_max = (cp.w - 48.0 - stat_w).max(30.0);
+        let colour_title = if title_max >= 120.0 {
+            "Colour and texture"
+        } else {
+            "Colour"
+        };
+        ui.text_left_clipped_in(
+            (cp.x + 30.0) * s,
+            (cp.y + 5.0) * s,
+            title_max * s,
+            18.0 * s,
+            colour_title,
+            FONT_SMALL * s,
+            WEIGHT_SEMIBOLD,
+            muted,
+        );
+        if stat_w < cp.w - 120.0 {
+            ui.text_right_in(
+                (cp.right() - 10.0) * s,
+                (cp.y + 5.0) * s,
+                18.0 * s,
+                &colour_stat,
+                stat_size,
+                WEIGHT_REGULAR,
+                muted,
+            );
+        }
+        for (action, r) in colour_action_rects(l) {
+            let active = matches!(
+                action,
+                ColourAction::CycleLayer | ColourAction::CycleBlend | ColourAction::CycleTexture
+            );
+            let label = colour_action_label(action, editor);
+            draw_button(
+                ui,
+                t,
+                r,
+                s,
+                Some(&label),
+                None,
+                if active {
+                    BtnKind::Selected
+                } else {
+                    BtnKind::Default
+                },
+                hover(r),
+                true,
+            );
+        }
     }
 
     // Top bar.
@@ -2834,178 +3355,36 @@ fn draw_ui(
         muted,
     );
 
-    // Left panel.
-    let left = l.left.scaled(s);
-    ui.rect(left.x, left.y, left.w, left.h, bg_default);
-    ui.rect(left.right() - s, left.y, s, left.h, border);
-    ui.text_px(
-        12.0 * s,
-        (l.left.y + 10.0) * s,
-        "Tools",
-        FONT_SMALL * s,
-        WEIGHT_SEMIBOLD,
-        muted,
-    );
-    for (i, r) in tool_rects(l).iter().enumerate() {
-        let tool = Tool::ALL[i];
-        let rr = r.scaled(s);
-        let active = editor.tool == tool;
-        let hov = hover(*r);
-        let (bg, outline, icon_c, label_c) = if active {
-            (bg_accent_muted, col4(t.border_accent_muted), accent, accent)
-        } else if hov {
-            (bg_neutral_muted, [0.0; 4], fg, fg)
-        } else {
-            ([0.0; 4], [0.0; 4], muted, fg)
-        };
-        if bg[3] > 0.0 {
-            ui.rounded_rect(rr.x, rr.y, rr.w, rr.h, RADIUS_SMALL * s, bg);
-            if outline[3] > 0.0 {
-                ui.rounded_rect_outline(
-                    rr.x,
-                    rr.y,
-                    rr.w,
-                    rr.h,
-                    RADIUS_SMALL * s,
-                    BORDER_THIN * s,
-                    outline,
-                );
-            }
-        }
-        ui.icon(
-            tool_icon(tool),
-            (r.x + 8.0) * s,
-            (r.y + 1.5) * s,
-            16.0 * s,
-            icon_c,
-        );
-        ui.text_left_in(
-            (r.x + 30.0) * s,
-            (r.y - 0.5) * s,
-            r.h + 1.0 * s,
-            tool.label(),
-            FONT_BODY * s,
-            if active {
-                WEIGHT_SEMIBOLD
-            } else {
-                WEIGHT_REGULAR
-            },
-            label_c,
-        );
-        ui.text_right_in(
-            (r.right() - 6.0) * s,
-            r.y,
-            r.h,
-            tool.shortcut(),
-            FONT_SMALL * s,
-            WEIGHT_REGULAR,
-            muted,
-        );
-    }
-    // Sliders.
-    let (r_rad, r_str) = slider_rects(l);
-    draw_slider(ui, t, l, s, "Radius", editor.brush_radius, 0.02, 0.5, r_rad);
-    draw_slider(
-        ui,
-        t,
-        l,
-        s,
-        "Strength",
-        editor.brush_strength,
-        0.01,
-        1.0,
-        r_str,
-    );
-    let section_y = l.left.y + 326.0;
-    if editor.prompt_panel_visible() {
-        draw_prompt_panel(ui, editor, l, s, pointer);
-    } else if matches!(editor.tool, Tool::River | Tool::Road) {
-        let label = if editor.tool == Tool::River {
-            format!("River tool  {} points", editor.river_points.len())
-        } else {
-            format!("Road tool  {} points", editor.road_points.len())
-        };
-        let icon = if editor.tool == Tool::River {
-            "graph"
-        } else {
-            "milestone"
-        };
-        ui.icon(icon, 12.0 * s, (section_y + 4.0) * s, 14.0 * s, muted);
+    // Left panel. The Objects panel takes the full left column when open.
+    if editor.objects_panel_visible() {
+        draw_objects_panel(ui, editor, l, s, pointer);
+    } else {
+        let left = l.left.scaled(s);
+        ui.rect(left.x, left.y, left.w, left.h, bg_default);
+        ui.rect(left.right() - s, left.y, s, left.h, border);
         ui.text_px(
-            30.0 * s,
-            (section_y + 2.0) * s,
-            &label,
+            12.0 * s,
+            (l.left.y + 10.0) * s,
+            "Tools",
             FONT_SMALL * s,
             WEIGHT_SEMIBOLD,
             muted,
         );
-        for (action, r) in carve_action_rects(l) {
-            let (kind, icon) = match action {
-                CarveAction::Finish => (BtnKind::Primary, "check"),
-                CarveAction::UndoPoint => (BtnKind::Default, "undo"),
-                CarveAction::Cancel => (BtnKind::Danger, "x"),
-            };
-            let label = match action {
-                CarveAction::Finish => "Finish (Enter)",
-                CarveAction::UndoPoint => "Undo point",
-                CarveAction::Cancel => "Cancel (Esc)",
-            };
-            draw_button(ui, t, r, s, Some(label), Some(icon), kind, hover(r), true);
-        }
-        for row in carve_rows(editor, l) {
-            ui.text_left_clipped_in(
-                12.0 * s,
-                (row.minus.y - 3.0) * s,
-                (l.left.w - 160.0) * s,
-                22.0 * s,
-                row.label,
-                FONT_SMALL * s,
-                WEIGHT_REGULAR,
-                muted,
-            );
-            ui.text_right_in(
-                (row.minus.x - 6.0) * s,
-                (row.minus.y - 3.0) * s,
-                22.0 * s,
-                &row.value,
-                FONT_SMALL * s,
-                WEIGHT_SEMIBOLD,
-                fg,
-            );
-            draw_stepper(ui, t, row.minus, s, "dash", hover(row.minus));
-            draw_stepper(ui, t, row.plus, s, "plus", hover(row.plus));
-        }
-    } else if editor.objects_panel_visible() {
-        ui.icon("package", 12.0 * s, (section_y + 4.0) * s, 14.0 * s, muted);
-        ui.text_px(
-            30.0 * s,
-            (section_y + 2.0) * s,
-            &format!(
-                "Objects  {}  {}",
-                editor.objects.len(),
-                editor
-                    .selected_object
-                    .clone()
-                    .unwrap_or_else(|| "none".to_string())
-            ),
-            FONT_SMALL * s,
-            WEIGHT_SEMIBOLD,
-            muted,
-        );
-        for (name, r) in objects_list_rects(editor, l) {
+        for (i, r) in tool_rects(l).iter().enumerate() {
+            let tool = Tool::ALL[i];
             let rr = r.scaled(s);
-            let selected = editor.selected_object.as_deref() == Some(name.as_str());
-            let hov = hover(r);
-            let bg = if selected {
-                bg_accent_muted
+            let active = editor.tool == tool;
+            let hov = hover(*r);
+            let (bg, outline, icon_c, label_c) = if active {
+                (bg_accent_muted, col4(t.border_accent_muted), accent, accent)
             } else if hov {
-                bg_neutral_muted
+                (bg_neutral_muted, [0.0; 4], fg, fg)
             } else {
-                [0.0; 4]
+                ([0.0; 4], [0.0; 4], muted, fg)
             };
             if bg[3] > 0.0 {
                 ui.rounded_rect(rr.x, rr.y, rr.w, rr.h, RADIUS_SMALL * s, bg);
-                if selected {
+                if outline[3] > 0.0 {
                     ui.rounded_rect_outline(
                         rr.x,
                         rr.y,
@@ -3013,245 +3392,286 @@ fn draw_ui(
                         rr.h,
                         RADIUS_SMALL * s,
                         BORDER_THIN * s,
-                        col4(t.border_accent_muted),
+                        outline,
                     );
                 }
             }
-            if let Some(o) = editor.objects.iter().find(|o| o.name == name) {
-                let label = format!(
-                    "{}  {}  ({:.2},{:.2})",
-                    o.name,
-                    o.kind.as_str(),
-                    o.position[0],
-                    o.position[1]
-                );
-                ui.text_left_clipped_in(
-                    rr.x + 6.0 * s,
-                    rr.y,
-                    rr.w - 12.0 * s,
-                    rr.h,
-                    &label,
-                    FONT_SMALL * s,
-                    WEIGHT_REGULAR,
-                    if selected { accent } else { fg },
-                );
-            }
-        }
-        let info = editor
-            .selected_object
-            .as_ref()
-            .and_then(|n| editor.objects.iter().find(|o| &o.name == n))
-            .map(|o| {
-                format!(
-                    "{} rot {:.0} scale {:.2} off {:.1} {}",
-                    o.name,
-                    o.rotation_deg,
-                    o.scale,
-                    o.offset_m,
-                    if o.snap_to_terrain { "snap" } else { "free" }
-                )
-            })
-            .unwrap_or_else(|| "Add an object or Import OBJ.".to_string());
-        ui.text_px_clipped(
-            12.0 * s,
-            (objects_action_y(l) - 20.0) * s,
-            (l.left.w - 24.0) * s,
-            &info,
-            FONT_SMALL * s,
-            WEIGHT_REGULAR,
-            muted,
-        );
-        for (action, r) in objects_action_rects(l) {
-            let icon = match action {
-                ObjectsAction::AddBox => Some("package"),
-                ObjectsAction::AddCylinder => Some("database"),
-                ObjectsAction::AddCone => Some("triangle-up"),
-                ObjectsAction::ImportObj => Some("upload"),
-                ObjectsAction::ImportStl => Some("upload"),
-                ObjectsAction::Remove => Some("trash"),
-                ObjectsAction::Place => Some("screen-full"),
-                _ => None,
-            };
-            let kind = if action == ObjectsAction::Place && editor.tool == Tool::Object {
-                BtnKind::Selected
-            } else {
-                BtnKind::Default
-            };
-            let label = objects_action_label(action, editor);
-            draw_button(ui, t, r, s, Some(&label), icon, kind, hover(r), true);
-        }
-    } else {
-        ui.icon("workflow", 12.0 * s, (section_y + 4.0) * s, 14.0 * s, muted);
-        ui.text_px(
-            30.0 * s,
-            (section_y + 2.0) * s,
-            "Node graph",
-            FONT_SMALL * s,
-            WEIGHT_SEMIBOLD,
-            muted,
-        );
-        for (name, r) in add_rects(l) {
-            let rr = r.scaled(s);
-            let evaluate = name == "evaluate";
-            let hov = hover(r);
-            let (bg, outline, fg_c, ic_c) = if evaluate {
-                (
-                    col4(t.btn_primary_bg),
-                    col4(t.btn_primary_bg),
-                    on_emphasis,
-                    on_emphasis,
-                )
-            } else if hov {
-                (
-                    col4(t.btn_default_hover),
-                    col4(t.btn_default_border),
-                    fg,
-                    fg,
-                )
-            } else {
-                (
-                    col4(t.btn_default_bg),
-                    col4(t.btn_default_border),
-                    fg,
-                    muted,
-                )
-            };
-            ui.rounded_rect(rr.x, rr.y, rr.w, rr.h, RADIUS_MEDIUM * s, bg);
-            if outline[3] > 0.0 {
-                ui.rounded_rect_outline(
-                    rr.x,
-                    rr.y,
-                    rr.w,
-                    rr.h,
-                    RADIUS_MEDIUM * s,
-                    BORDER_THIN * s,
-                    outline,
-                );
-            }
-            let label = match name {
-                "generator" => "Generator",
-                "operation" => "Operation",
-                "erosion" => "Erosion",
-                "thermal" => "Thermal",
-                "process" => "Process",
-                "plugin" => "Plugin",
-                "tile" => "Tile",
-                "output" => "Output",
-                "scalar" => "Scalar",
-                "mask" => "Mask",
-                _ => "Evaluate",
-            };
             ui.icon(
-                palette_icon(name),
+                tool_icon(tool),
                 (r.x + 8.0) * s,
-                (r.y + 5.0) * s,
-                14.0 * s,
-                ic_c,
+                (r.y + 1.5) * s,
+                16.0 * s,
+                icon_c,
             );
-            ui.text_left_clipped_in(
-                (r.x + 28.0) * s,
-                r.y,
-                (r.w - 32.0) * s,
-                r.h,
-                label,
-                FONT_SMALL * s,
-                if evaluate {
+            ui.text_left_in(
+                (r.x + 30.0) * s,
+                (r.y - 0.5) * s,
+                r.h + 1.0 * s,
+                tool.label(),
+                FONT_BODY * s,
+                if active {
                     WEIGHT_SEMIBOLD
                 } else {
                     WEIGHT_REGULAR
                 },
-                fg_c,
+                label_c,
             );
-        }
-        let sel_y = selected_y(l);
-        ui.text_px(
-            12.0 * s,
-            (sel_y - 20.0) * s,
-            "Selected node",
-            FONT_SMALL * s,
-            WEIGHT_SEMIBOLD,
-            muted,
-        );
-        if editor.selected_node.is_some() {
-            draw_button(
-                ui,
-                t,
-                delete_rect(l),
-                s,
-                Some("Delete"),
-                Some("trash"),
-                BtnKind::Danger,
-                hover(delete_rect(l)),
-                true,
-            );
-        }
-        if let Some(id) = &editor.selected_node {
-            if let Some(node) = editor.graph.node(id) {
-                let title = format!("{id}  {}", node_title(&node.kind));
-                ui.text_px_clipped(
-                    12.0 * s,
-                    sel_y * s,
-                    (l.left.w - 24.0) * s,
-                    &title,
-                    FONT_BODY * s,
-                    WEIGHT_SEMIBOLD,
-                    fg,
-                );
-                let rows = param_rows(editor, l);
-                for row in &rows {
-                    ui.text_left_clipped_in(
-                        12.0 * s,
-                        (row.minus.y - 3.0) * s,
-                        (l.left.w - 160.0) * s,
-                        22.0 * s,
-                        &row.label,
-                        FONT_SMALL * s,
-                        WEIGHT_REGULAR,
-                        muted,
-                    );
-                    ui.text_right_in(
-                        (row.minus.x - 6.0) * s,
-                        (row.minus.y - 3.0) * s,
-                        22.0 * s,
-                        &row.value,
-                        FONT_SMALL * s,
-                        WEIGHT_SEMIBOLD,
-                        fg,
-                    );
-                    if row.action.is_some() {
-                        draw_stepper(ui, t, row.minus, s, "dash", hover(row.minus));
-                        draw_stepper(ui, t, row.plus, s, "plus", hover(row.plus));
-                    }
-                }
-            }
-        } else {
-            ui.text_px(
-                12.0 * s,
-                (sel_y + 6.0) * s,
-                "Click a node to edit it.",
+            ui.text_right_in(
+                (r.right() - 6.0) * s,
+                r.y,
+                r.h,
+                tool.shortcut(),
                 FONT_SMALL * s,
                 WEIGHT_REGULAR,
                 muted,
             );
         }
+        // Sliders.
+        let (r_rad, r_str) = slider_rects(l);
+        draw_slider(ui, t, l, s, "Radius", editor.brush_radius, 0.02, 0.5, r_rad);
+        draw_slider(
+            ui,
+            t,
+            l,
+            s,
+            "Strength",
+            editor.brush_strength,
+            0.01,
+            1.0,
+            r_str,
+        );
+        let section_y = l.left.y + 326.0;
+        if editor.prompt_panel_visible() {
+            draw_prompt_panel(ui, editor, l, s, pointer);
+        } else if matches!(editor.tool, Tool::River | Tool::Road) {
+            let label = if editor.tool == Tool::River {
+                format!("River tool  {} points", editor.river_points.len())
+            } else {
+                format!("Road tool  {} points", editor.road_points.len())
+            };
+            let icon = if editor.tool == Tool::River {
+                "graph"
+            } else {
+                "milestone"
+            };
+            ui.icon(icon, 12.0 * s, (section_y + 4.0) * s, 14.0 * s, muted);
+            ui.text_px(
+                30.0 * s,
+                (section_y + 2.0) * s,
+                &label,
+                FONT_SMALL * s,
+                WEIGHT_SEMIBOLD,
+                muted,
+            );
+            for (action, r) in carve_action_rects(l) {
+                let (kind, icon) = match action {
+                    CarveAction::Finish => (BtnKind::Primary, "check"),
+                    CarveAction::UndoPoint => (BtnKind::Default, "undo"),
+                    CarveAction::Cancel => (BtnKind::Danger, "x"),
+                };
+                let label = match action {
+                    CarveAction::Finish => "Finish (Enter)",
+                    CarveAction::UndoPoint => "Undo point",
+                    CarveAction::Cancel => "Cancel (Esc)",
+                };
+                draw_button(ui, t, r, s, Some(label), Some(icon), kind, hover(r), true);
+            }
+            for row in carve_rows(editor, l) {
+                ui.text_left_clipped_in(
+                    12.0 * s,
+                    (row.minus.y - 3.0) * s,
+                    (l.left.w - 160.0) * s,
+                    22.0 * s,
+                    row.label,
+                    FONT_SMALL * s,
+                    WEIGHT_REGULAR,
+                    muted,
+                );
+                ui.text_right_in(
+                    (row.minus.x - 6.0) * s,
+                    (row.minus.y - 3.0) * s,
+                    22.0 * s,
+                    &row.value,
+                    FONT_SMALL * s,
+                    WEIGHT_SEMIBOLD,
+                    fg,
+                );
+                draw_stepper(ui, t, row.minus, s, "dash", hover(row.minus));
+                draw_stepper(ui, t, row.plus, s, "plus", hover(row.plus));
+            }
+        } else {
+            ui.icon("workflow", 12.0 * s, (section_y + 4.0) * s, 14.0 * s, muted);
+            ui.text_px(
+                30.0 * s,
+                (section_y + 2.0) * s,
+                "Node graph",
+                FONT_SMALL * s,
+                WEIGHT_SEMIBOLD,
+                muted,
+            );
+            for (name, r) in add_rects(l) {
+                let rr = r.scaled(s);
+                let evaluate = name == "evaluate";
+                let hov = hover(r);
+                let (bg, outline, fg_c, ic_c) = if evaluate {
+                    (
+                        col4(t.btn_primary_bg),
+                        col4(t.btn_primary_bg),
+                        on_emphasis,
+                        on_emphasis,
+                    )
+                } else if hov {
+                    (
+                        col4(t.btn_default_hover),
+                        col4(t.btn_default_border),
+                        fg,
+                        fg,
+                    )
+                } else {
+                    (
+                        col4(t.btn_default_bg),
+                        col4(t.btn_default_border),
+                        fg,
+                        muted,
+                    )
+                };
+                ui.rounded_rect(rr.x, rr.y, rr.w, rr.h, RADIUS_MEDIUM * s, bg);
+                if outline[3] > 0.0 {
+                    ui.rounded_rect_outline(
+                        rr.x,
+                        rr.y,
+                        rr.w,
+                        rr.h,
+                        RADIUS_MEDIUM * s,
+                        BORDER_THIN * s,
+                        outline,
+                    );
+                }
+                let label = match name {
+                    "generator" => "Generator",
+                    "operation" => "Operation",
+                    "erosion" => "Erosion",
+                    "thermal" => "Thermal",
+                    "process" => "Process",
+                    "plugin" => "Plugin",
+                    "tile" => "Tile",
+                    "output" => "Output",
+                    "scalar" => "Scalar",
+                    "mask" => "Mask",
+                    _ => "Evaluate",
+                };
+                ui.icon(
+                    palette_icon(name),
+                    (r.x + 8.0) * s,
+                    (r.y + 5.0) * s,
+                    14.0 * s,
+                    ic_c,
+                );
+                ui.text_left_clipped_in(
+                    (r.x + 28.0) * s,
+                    r.y,
+                    (r.w - 32.0) * s,
+                    r.h,
+                    label,
+                    FONT_SMALL * s,
+                    if evaluate {
+                        WEIGHT_SEMIBOLD
+                    } else {
+                        WEIGHT_REGULAR
+                    },
+                    fg_c,
+                );
+            }
+            let sel_y = selected_y(l);
+            ui.text_px(
+                12.0 * s,
+                (sel_y - 20.0) * s,
+                "Selected node",
+                FONT_SMALL * s,
+                WEIGHT_SEMIBOLD,
+                muted,
+            );
+            if editor.selected_node.is_some() {
+                draw_button(
+                    ui,
+                    t,
+                    delete_rect(l),
+                    s,
+                    Some("Delete"),
+                    Some("trash"),
+                    BtnKind::Danger,
+                    hover(delete_rect(l)),
+                    true,
+                );
+            }
+            if let Some(id) = &editor.selected_node {
+                if let Some(node) = editor.graph.node(id) {
+                    let title = format!("{id}  {}", node_title(&node.kind));
+                    ui.text_px_clipped(
+                        12.0 * s,
+                        sel_y * s,
+                        (l.left.w - 24.0) * s,
+                        &title,
+                        FONT_BODY * s,
+                        WEIGHT_SEMIBOLD,
+                        fg,
+                    );
+                    let rows = param_rows(editor, l);
+                    for row in &rows {
+                        ui.text_left_clipped_in(
+                            12.0 * s,
+                            (row.minus.y - 3.0) * s,
+                            (l.left.w - 160.0) * s,
+                            22.0 * s,
+                            &row.label,
+                            FONT_SMALL * s,
+                            WEIGHT_REGULAR,
+                            muted,
+                        );
+                        ui.text_right_in(
+                            (row.minus.x - 6.0) * s,
+                            (row.minus.y - 3.0) * s,
+                            22.0 * s,
+                            &row.value,
+                            FONT_SMALL * s,
+                            WEIGHT_SEMIBOLD,
+                            fg,
+                        );
+                        if row.action.is_some() {
+                            draw_stepper(ui, t, row.minus, s, "dash", hover(row.minus));
+                            draw_stepper(ui, t, row.plus, s, "plus", hover(row.plus));
+                        }
+                    }
+                }
+            } else {
+                ui.text_px(
+                    12.0 * s,
+                    (sel_y + 6.0) * s,
+                    "Click a node to edit it.",
+                    FONT_SMALL * s,
+                    WEIGHT_REGULAR,
+                    muted,
+                );
+            }
+        }
+        // Status line.
+        ui.disc(
+            14.0 * s,
+            (l.left.bottom() - 16.0) * s,
+            3.0 * s,
+            if editor.dirty { attention } else { success },
+        );
+        ui.text_left_clipped_in(
+            22.0 * s,
+            (l.left.bottom() - 26.0) * s,
+            (l.left.w - 34.0) * s,
+            20.0 * s,
+            &editor.status,
+            FONT_SMALL * s,
+            WEIGHT_REGULAR,
+            muted,
+        );
     }
-    // Status line.
-    ui.disc(
-        14.0 * s,
-        (l.left.bottom() - 16.0) * s,
-        3.0 * s,
-        if editor.dirty { attention } else { success },
-    );
-    ui.text_left_clipped_in(
-        22.0 * s,
-        (l.left.bottom() - 26.0) * s,
-        (l.left.w - 34.0) * s,
-        20.0 * s,
-        &editor.status,
-        FONT_SMALL * s,
-        WEIGHT_REGULAR,
-        muted,
-    );
 
     // Right panel: node graph.
     let right = l.right.scaled(s);
@@ -4054,6 +4474,7 @@ struct Args {
     mask_name: Option<String>,
     material: Option<String>,
     colour_layer: Option<String>,
+    select_object: Option<String>,
     objects_panel: bool,
     prompt_panel: bool,
     prompt: Option<String>,
@@ -4088,6 +4509,7 @@ fn parse_args_from(argv: &[String]) -> Result<Args, String> {
         mask_name: None,
         material: None,
         colour_layer: None,
+        select_object: None,
         objects_panel: false,
         prompt_panel: false,
         prompt: None,
@@ -4151,6 +4573,9 @@ fn parse_args_from(argv: &[String]) -> Result<Args, String> {
             "--material" => args.material = Some(it.next().ok_or("--material needs a name")?),
             "--colour-layer" => {
                 args.colour_layer = Some(it.next().ok_or("--colour-layer needs a name")?)
+            }
+            "--select-object" => {
+                args.select_object = Some(it.next().ok_or("--select-object needs a name")?)
             }
             "--objects-panel" => args.objects_panel = true,
             "--prompt-panel" => args.prompt_panel = true,
@@ -4248,6 +4673,11 @@ fn load_editor_for(args: &Args) -> Result<Editor, String> {
         editor
             .select_colour_layer(name)
             .map_err(|e| format!("{e} (use --colour-layer with a stored albedo layer)"))?;
+    }
+    if let Some(name) = &args.select_object {
+        if !editor.select_object(name) {
+            return Err(format!("no object '{name}' in the project"));
+        }
     }
     if args.objects_panel {
         editor.show_objects_panel = true;
@@ -4738,35 +5168,164 @@ impl WindowState {
             self.editor.status = "No path given".to_string();
             return;
         }
-        match modal.kind {
+        self.apply_path_action(modal.kind, &path);
+        self.mark_interacting();
+    }
+
+    /// Run the file action for a path chosen in a native dialog or the
+    /// text-path fallback modal.
+    fn apply_path_action(&mut self, kind: ModalKind, path: &Path) {
+        match kind {
             ModalKind::Save => {
-                if let Err(e) = self.editor.save(&path) {
+                if let Err(e) = self.editor.save(path) {
                     self.editor.status = format!("Save failed: {e}");
                 }
             }
             ModalKind::Open => {
-                if let Err(e) = self.editor.open(&path) {
+                if let Err(e) = self.editor.open(path) {
                     self.editor.status = format!("Open failed: {e}");
                 }
             }
             ModalKind::ImportObj => {
-                if let Err(e) = self.editor.import_obj(&path) {
+                if let Err(e) = self.editor.import_obj(path) {
                     self.editor.status = format!("Import failed: {e}");
                 }
             }
             ModalKind::ImportStl => {
-                if let Err(e) = self.editor.import_stl(&path) {
+                if let Err(e) = self.editor.import_stl(path) {
                     self.editor.status = format!("Import failed: {e}");
                 }
             }
-            ModalKind::Render => match self.editor.render_png(&path, 1280, 800) {
+            ModalKind::Render => match self.editor.render_png(path, 1280, 800) {
                 Ok(()) => self.editor.status = format!("Rendered {}", path.display()),
                 Err(e) => self.editor.status = format!("Render failed: {e}"),
             },
-            ModalKind::Export => match self.editor.export_obj_file(&path, 750_000) {
+            ModalKind::Export => match self.editor.export_obj_file(path, 750_000) {
                 Ok(()) => self.editor.status = format!("Exported {}", path.display()),
                 Err(e) => self.editor.status = format!("Export failed: {e}"),
             },
+        }
+    }
+
+    /// Fallback text-path modal state for a file action (Shift-click or
+    /// `TERRANE_FILE_DIALOG=text`).
+    fn modal_for(&self, dk: DialogKind) -> Modal {
+        let current = self.editor.file_path.as_ref();
+        let parent = current
+            .and_then(|p| p.parent())
+            .filter(|p| !p.as_os_str().is_empty());
+        let in_dir = |name: &str| -> String {
+            parent
+                .map(|d| d.join(name).display().to_string())
+                .unwrap_or_else(|| name.to_string())
+        };
+        let kind = dialog_kind_to_modal(dk);
+        let text = match dk {
+            DialogKind::OpenProject | DialogKind::SaveProject => current
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "project.terrane".to_string()),
+            DialogKind::ImportObj => in_dir("model.obj"),
+            DialogKind::ImportStl => in_dir("model.stl"),
+            DialogKind::RenderPng => current
+                .map(|p| p.with_extension("png").display().to_string())
+                .unwrap_or_else(|| "render.png".to_string()),
+            DialogKind::ExportObj => current
+                .map(|p| p.with_extension("obj").display().to_string())
+                .unwrap_or_else(|| "terrain.obj".to_string()),
+        };
+        Modal { kind, text }
+    }
+
+    /// Open a native OS dialog for `dk`, or the text-path fallback when Shift
+    /// is held or native dialogs are disabled.
+    fn begin_file_dialog(&mut self, dk: DialogKind) {
+        if self.modifiers.shift_key() || dialog::native_dialogs_disabled() {
+            self.modal = Some(self.modal_for(dk));
+            self.window.request_redraw();
+            return;
+        }
+        let current = self.editor.file_path.clone();
+        match dialog::pick_path(dk, current.as_deref(), None) {
+            DialogOutcome::Picked(path) => {
+                self.apply_path_action(dialog_kind_to_modal(dk), &path);
+                self.mark_interacting();
+            }
+            DialogOutcome::Cancelled => {
+                self.editor.status = "File dialog cancelled".to_string();
+                self.window.request_redraw();
+            }
+            DialogOutcome::Fallback => {
+                self.modal = Some(self.modal_for(dk));
+                self.window.request_redraw();
+            }
+        }
+    }
+
+    /// Start editing the selected object's name in the Objects panel.
+    fn begin_object_name(&mut self) {
+        if let Some(name) = self.editor.selected_object.clone() {
+            self.editor.object_field_edit = None;
+            self.editor.object_name_edit = Some(String::new());
+            self.editor.status = format!("Type a new name for {name} and press Enter");
+            self.window.request_redraw();
+        }
+    }
+
+    /// Commit the active rename; an invalid name keeps the edit open.
+    fn commit_object_name(&mut self) {
+        let Some(text) = self.editor.object_name_edit.clone() else {
+            return;
+        };
+        let Some(name) = self.editor.selected_object.clone() else {
+            self.editor.object_name_edit = None;
+            return;
+        };
+        match self.editor.rename_object(&name, &text) {
+            Ok(_) => {
+                self.editor.object_name_edit = None;
+            }
+            Err(e) => {
+                self.editor.status = format!("Rename: {e}");
+                self.editor.object_name_edit = Some(text);
+            }
+        }
+        self.mark_interacting();
+    }
+
+    fn begin_object_field(&mut self, field: editor::ObjectField) {
+        let Some(name) = self.editor.selected_object.clone() else {
+            return;
+        };
+        let Some(obj) = self.editor.objects.iter().find(|o| o.name == name) else {
+            return;
+        };
+        let text = field.format(field.value(obj));
+        self.editor.object_field_edit = Some((field, text, true));
+        self.window.request_redraw();
+    }
+
+    /// Commit the active transform number field; an untouched field keeps the
+    /// old value.
+    fn commit_object_field(&mut self) {
+        let Some((field, text, fresh)) = self.editor.object_field_edit.take() else {
+            return;
+        };
+        if fresh {
+            return;
+        }
+        let Some(name) = self.editor.selected_object.clone() else {
+            return;
+        };
+        match text.trim().parse::<f32>() {
+            Ok(v) => {
+                if let Err(e) = self.editor.set_object_field(&name, field, v) {
+                    self.editor.status = format!("Transform: {e}");
+                }
+            }
+            Err(_) => {
+                self.editor.status =
+                    format!("Invalid number '{}' for {}", text.trim(), field.label());
+            }
         }
         self.mark_interacting();
     }
@@ -4777,29 +5336,17 @@ impl WindowState {
                 self.editor.new_project();
                 self.mark_interacting();
             }
-            TopAction::Open => {
-                let text = self
-                    .editor
-                    .file_path
-                    .as_ref()
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_else(|| "project.terrane".to_string());
-                self.modal = Some(Modal {
-                    kind: ModalKind::Open,
-                    text,
-                });
-            }
+            TopAction::Open => self.begin_file_dialog(DialogKind::OpenProject),
             TopAction::Save => {
-                if let Some(path) = self.editor.file_path.clone() {
+                if self.modifiers.shift_key() || dialog::native_dialogs_disabled() {
+                    self.modal = Some(self.modal_for(DialogKind::SaveProject));
+                } else if let Some(path) = self.editor.file_path.clone() {
                     if let Err(e) = self.editor.save(&path) {
                         self.editor.status = format!("Save failed: {e}");
                     }
                     self.mark_interacting();
                 } else {
-                    self.modal = Some(Modal {
-                        kind: ModalKind::Save,
-                        text: "project.terrane".to_string(),
-                    });
+                    self.begin_file_dialog(DialogKind::SaveProject);
                 }
             }
             TopAction::Clear => {
@@ -4837,30 +5384,8 @@ impl WindowState {
                 }
                 self.mark_interacting();
             }
-            TopAction::Render => {
-                let text = self
-                    .editor
-                    .file_path
-                    .as_ref()
-                    .map(|p| p.with_extension("png").display().to_string())
-                    .unwrap_or_else(|| "render.png".to_string());
-                self.modal = Some(Modal {
-                    kind: ModalKind::Render,
-                    text,
-                });
-            }
-            TopAction::Export => {
-                let text = self
-                    .editor
-                    .file_path
-                    .as_ref()
-                    .map(|p| p.with_extension("obj").display().to_string())
-                    .unwrap_or_else(|| "terrain.obj".to_string());
-                self.modal = Some(Modal {
-                    kind: ModalKind::Export,
-                    text,
-                });
-            }
+            TopAction::Render => self.begin_file_dialog(DialogKind::RenderPng),
+            TopAction::Export => self.begin_file_dialog(DialogKind::ExportObj),
             TopAction::Theme => {
                 self.editor.theme = self.editor.theme.toggled();
                 self.editor.status = format!("Theme: {} (Primer)", self.editor.theme.as_str());
@@ -4902,6 +5427,12 @@ impl WindowState {
     fn handle_left_press(&mut self, px: f32, py: f32) {
         let l = layout(self.logical_size.0, self.logical_size.1);
         let hit = hit_test(&self.editor, &l, self.graph_pan, px, py);
+        if self.editor.object_name_edit.is_some() && !matches!(hit, Hit::ObjectName) {
+            self.commit_object_name();
+        }
+        if self.editor.object_field_edit.is_some() && !matches!(hit, Hit::ObjectField(_)) {
+            self.commit_object_field();
+        }
         match hit {
             Hit::Top(action) => self.top_action(action),
             Hit::Tool(i) => {
@@ -4953,12 +5484,34 @@ impl WindowState {
                     self.adjust_carve_param(param, if plus { 1.0 } else { -1.0 });
                 }
             }
+            Hit::ObjectName => {
+                if self.editor.object_name_edit.is_some() {
+                    self.commit_object_name();
+                } else {
+                    self.begin_object_name();
+                }
+            }
             Hit::ObjectList(name) => {
+                self.editor.object_field_edit = None;
+                self.editor.object_name_edit = None;
                 self.editor.select_object(&name);
                 self.editor.status = format!("Selected object {name}");
                 self.mark_interacting();
             }
             Hit::ObjectsAction(action) => self.objects_action(action),
+            Hit::ObjectField(field) => {
+                if self
+                    .editor
+                    .object_field_edit
+                    .as_ref()
+                    .map(|(f, _, _)| *f == field)
+                    .unwrap_or(false)
+                {
+                    self.commit_object_field();
+                } else {
+                    self.begin_object_field(field);
+                }
+            }
             Hit::Prompt(action) => self.prompt_action(action),
             Hit::GraphPort {
                 node,
@@ -5112,33 +5665,26 @@ impl WindowState {
             ObjectsAction::AddCylinder => self.editor.add_primitive("cylinder").map(|_| ()),
             ObjectsAction::AddCone => self.editor.add_primitive("cone").map(|_| ()),
             ObjectsAction::ImportObj => {
-                let base = self
-                    .editor
-                    .file_path
-                    .as_ref()
-                    .and_then(|p| p.parent())
-                    .map(|d| d.join("model.obj").display().to_string())
-                    .unwrap_or_else(|| "model.obj".to_string());
-                self.modal = Some(Modal {
-                    kind: ModalKind::ImportObj,
-                    text: base,
-                });
+                self.begin_file_dialog(DialogKind::ImportObj);
                 Ok(())
             }
             ObjectsAction::ImportStl => {
-                let base = self
-                    .editor
-                    .file_path
-                    .as_ref()
-                    .and_then(|p| p.parent())
-                    .map(|d| d.join("model.stl").display().to_string())
-                    .unwrap_or_else(|| "model.stl".to_string());
-                self.modal = Some(Modal {
-                    kind: ModalKind::ImportStl,
-                    text: base,
-                });
+                self.begin_file_dialog(DialogKind::ImportStl);
                 Ok(())
             }
+            ObjectsAction::Duplicate => match selected.as_deref() {
+                Some(name) => self.editor.duplicate_object(name).map(|_| ()),
+                None => Err("no object selected".to_string()),
+            },
+            ObjectsAction::Rename => match selected.as_deref() {
+                Some(name) => {
+                    self.editor.object_field_edit = None;
+                    self.editor.object_name_edit = Some(String::new());
+                    self.editor.status = format!("Type a new name for {name} and press Enter");
+                    Ok(())
+                }
+                None => Err("no object selected".to_string()),
+            },
             ObjectsAction::Place => {
                 if self.editor.objects.is_empty() {
                     let _ = self.editor.add_primitive("box");
@@ -5163,64 +5709,56 @@ impl WindowState {
                 ),
                 None => Err("no object selected".to_string()),
             },
-            ObjectsAction::RotMinus => match &selected_obj {
-                Some(o) => self.editor.move_object(
-                    &o.name,
-                    None,
-                    Some(o.rotation_deg - 15.0),
-                    None,
-                    None,
-                    None,
-                ),
-                None => Err("no object selected".to_string()),
-            },
-            ObjectsAction::RotPlus => match &selected_obj {
-                Some(o) => self.editor.move_object(
-                    &o.name,
-                    None,
-                    Some(o.rotation_deg + 15.0),
-                    None,
-                    None,
-                    None,
-                ),
-                None => Err("no object selected".to_string()),
-            },
-            ObjectsAction::ScaleMinus => match &selected_obj {
-                Some(o) => self.editor.move_object(
-                    &o.name,
-                    None,
-                    None,
-                    Some((o.scale * 0.9).max(0.05)),
-                    None,
-                    None,
-                ),
-                None => Err("no object selected".to_string()),
-            },
-            ObjectsAction::ScalePlus => match &selected_obj {
-                Some(o) => self.editor.move_object(
-                    &o.name,
-                    None,
-                    None,
-                    Some((o.scale * 1.1).min(1000.0)),
-                    None,
-                    None,
-                ),
-                None => Err("no object selected".to_string()),
-            },
-            ObjectsAction::OffsetMinus => match &selected_obj {
-                Some(o) => {
-                    self.editor
-                        .move_object(&o.name, None, None, None, Some(o.offset_m - 1.0), None)
+            ObjectsAction::CsgCycleTarget => {
+                let selected = selected.unwrap_or_default();
+                let others: Vec<String> = self
+                    .editor
+                    .objects
+                    .iter()
+                    .filter(|o| o.name != selected)
+                    .map(|o| o.name.clone())
+                    .collect();
+                if others.is_empty() {
+                    self.editor.csg_target = None;
+                    self.editor.status = "CSG target: Terrain".to_string();
+                } else {
+                    let current = effective_csg_target(&self.editor);
+                    let next = match current {
+                        None => Some(others[0].clone()),
+                        Some(cur) => {
+                            let idx = others.iter().position(|o| o == &cur);
+                            idx.and_then(|i| others.get(i + 1).cloned())
+                        }
+                    };
+                    self.editor.status = format!(
+                        "CSG target: {}",
+                        next.clone().unwrap_or_else(|| "Terrain".to_string())
+                    );
+                    self.editor.csg_target = next;
                 }
-                None => Err("no object selected".to_string()),
-            },
-            ObjectsAction::OffsetPlus => match &selected_obj {
-                Some(o) => {
-                    self.editor
-                        .move_object(&o.name, None, None, None, Some(o.offset_m + 1.0), None)
+                Ok(())
+            }
+            ObjectsAction::CsgUnion | ObjectsAction::CsgSubtract | ObjectsAction::CsgIntersect => {
+                let op = match action {
+                    ObjectsAction::CsgUnion => terrane_core::CsgOp::Union,
+                    ObjectsAction::CsgSubtract => terrane_core::CsgOp::Subtract,
+                    _ => terrane_core::CsgOp::Intersect,
+                };
+                match selected.as_deref() {
+                    Some(a) => match effective_csg_target(&self.editor) {
+                        Some(b) => self.editor.csg_mesh_objects(a, &b, op, None).map(|_| ()),
+                        None => self.editor.csg_terrain(a, op).map(|_| ()),
+                    },
+                    None => Err("no object selected".to_string()),
                 }
-                None => Err("no object selected".to_string()),
-            },
+            }
+            ObjectsAction::Close => {
+                self.editor.object_field_edit = None;
+                self.editor.object_name_edit = None;
+                self.editor.show_objects_panel = false;
+                self.editor.status = "Objects panel closed".to_string();
+                Ok(())
+            }
         };
         if let Err(e) = result {
             self.editor.status = format!("Objects: {e}");
@@ -5417,6 +5955,71 @@ impl WindowState {
 
     fn handle_key(&mut self, event: &KeyEvent, is_pressed: bool) {
         if !is_pressed {
+            return;
+        }
+        if self.editor.object_name_edit.is_some() {
+            match &event.logical_key {
+                Key::Named(NamedKey::Escape) => {
+                    self.editor.object_name_edit = None;
+                    self.editor.status = "Rename cancelled".to_string();
+                }
+                Key::Named(NamedKey::Enter) | Key::Named(NamedKey::Tab) => {
+                    self.commit_object_name();
+                }
+                Key::Named(NamedKey::Backspace) => {
+                    if let Some(text) = &mut self.editor.object_name_edit {
+                        text.pop();
+                    }
+                }
+                Key::Character(chars) => {
+                    if let Some(text) = &mut self.editor.object_name_edit {
+                        for ch in chars.chars() {
+                            if !ch.is_control() && ch != ':' {
+                                text.push(ch);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+            self.window.request_redraw();
+            return;
+        }
+        if self.editor.object_field_edit.is_some() {
+            match &event.logical_key {
+                Key::Named(NamedKey::Escape) => {
+                    self.editor.object_field_edit = None;
+                }
+                Key::Named(NamedKey::Enter) | Key::Named(NamedKey::Tab) => {
+                    self.commit_object_field();
+                }
+                Key::Named(NamedKey::Backspace) => {
+                    if let Some((_, text, fresh)) = &mut self.editor.object_field_edit {
+                        if *fresh {
+                            text.clear();
+                            *fresh = false;
+                        } else {
+                            text.pop();
+                        }
+                    }
+                }
+                Key::Character(chars) => {
+                    if chars
+                        .chars()
+                        .all(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | 'e' | 'E'))
+                    {
+                        if let Some((_, text, fresh)) = &mut self.editor.object_field_edit {
+                            if *fresh {
+                                text.clear();
+                                *fresh = false;
+                            }
+                            text.push_str(chars);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            self.window.request_redraw();
             return;
         }
         if let Some(modal) = &mut self.modal {
@@ -5943,7 +6546,7 @@ Usage:\n  terrane-app [options]\n\n\
 Options:\n  --open PATH          Open a .terrane project at startup\n  --width N            Window or snapshot width (default {DEFAULT_W})\n  --height N           Window or snapshot height (default {DEFAULT_H})\n  --backend NAME       auto, vulkan or gl (default auto)\n  --theme NAME         light or dark Primer UI theme (default dark)\n  --snapshot PATH      Render the editor UI offscreen to a PNG and exit
   --render-out PATH    Headless: render the project terrain to a PNG and exit (size from --width/--height)
   --export-obj PATH    Headless: export the project terrain (and objects) as OBJ and exit
-  --max-vertices N     Vertex budget for --export-obj (default 750000)\n  --select ID          Select a graph node in snapshot mode\n  --tool NAME          orbit, raise, lower, smooth, flatten, mask, splat, river, road or object\n  --view NAME          terrain, mask, splat, texture, river, road or objects viewport view\n  --mask-name NAME     Active mask layer for mask view and painting\n  --material NAME      Active splat material for assignment and painting\n  --colour-layer NAME  Active albedo layer in the Colour panel (Texture view)\n  --objects-panel      Show the Objects panel in the left panel (snapshot or window)\n  --prompt-panel       Show the Prompt panel in the left panel (snapshot or window)\n  --prompt TEXT        Type TEXT in the Prompt panel and propose a plan (offline by default)\n  --prompt-seed N      Seed for the Prompt proposal (default 7)\n  --prompt-model-endpoint URL  Explicit loopback OpenAI-compatible endpoint for the Prompt panel\n  --prompt-model NAME  Model name sent to the Prompt endpoint (default local-model)\n  --bench-preview      Benchmark the offscreen preview path and exit\n  --frames N           Frame count for --smoke or --bench-preview\n  --smoke              Open the window, render a few frames, test brush/undo, exit\n  --version            Print the version\n  --help               Print this help\n\n\
+  --max-vertices N     Vertex budget for --export-obj (default 750000)\n  --select ID          Select a graph node in snapshot mode\n  --tool NAME          orbit, raise, lower, smooth, flatten, mask, splat, river, road or object\n  --view NAME          terrain, mask, splat, texture, river, road or objects viewport view\n  --mask-name NAME     Active mask layer for mask view and painting\n  --material NAME      Active splat material for assignment and painting\n  --colour-layer NAME  Active albedo layer in the Colour panel (Texture view)\n  --select-object NAME Select a mesh object and show its viewport outline\n  --objects-panel      Show the Objects panel in the left panel (snapshot or window)\n  --prompt-panel       Show the Prompt panel in the left panel (snapshot or window)\n  --prompt TEXT        Type TEXT in the Prompt panel and propose a plan (offline by default)\n  --prompt-seed N      Seed for the Prompt proposal (default 7)\n  --prompt-model-endpoint URL  Explicit loopback OpenAI-compatible endpoint for the Prompt panel\n  --prompt-model NAME  Model name sent to the Prompt endpoint (default local-model)\n  --bench-preview      Benchmark the offscreen preview path and exit\n  --frames N           Frame count for --smoke or --bench-preview\n  --smoke              Open the window, render a few frames, test brush/undo, exit\n  --version            Print the version\n  --help               Print this help\n\n\
 Controls:\n  Right-drag orbit, Shift+right-drag pan, wheel zoom, 1-7 tools, V cycles view\n  Left-drag paints height, mask or splat with the active brush, or orbits with Orbit\n  Graph: drag nodes, drag from a port to a port to connect, right-click a link to delete\n  Ctrl+Z undo, Ctrl+Shift+Z / Ctrl+Y redo, Ctrl+S save, Ctrl+O open, Ctrl+N new\n  G evaluate graph, M colour/shaded, R reset camera, Delete removes selected node\n  Ctrl+Shift+T toggles the Primer light/dark theme"
     );
 }
@@ -6072,7 +6675,23 @@ mod tests {
                 assert!(row.minus.y >= l.left.y && row.minus.bottom() <= l.left.bottom());
                 assert!(row.plus.y >= l.left.y && row.plus.bottom() <= l.left.bottom());
             }
-            for (_, r) in objects_action_rects(&l) {
+            for (_, r) in objects_add_action_rects(&l)
+                .into_iter()
+                .chain(objects_csg_rects(&l))
+                .chain(
+                    object_field_rects(&l)
+                        .into_iter()
+                        .map(|(_, r)| (ObjectsAction::Close, r)),
+                )
+                .chain(std::iter::once((
+                    ObjectsAction::Close,
+                    objects_close_rect(&l),
+                )))
+                .chain(std::iter::once((
+                    ObjectsAction::CsgCycleTarget,
+                    objects_csg_target_rect(&l),
+                )))
+            {
                 assert!(r.x >= l.left.x && r.right() <= l.left.right());
                 assert!(r.y >= l.left.y && r.bottom() <= l.left.bottom());
             }
@@ -6116,6 +6735,7 @@ mod tests {
             mask_name: None,
             material: None,
             colour_layer: None,
+            select_object: Some("box1".into()),
             objects_panel: true,
             prompt_panel: false,
             prompt: None,
@@ -6134,11 +6754,13 @@ mod tests {
         assert_eq!(loaded.rivers.len(), 1);
         assert_eq!(loaded.roads.len(), 1);
         assert_eq!(loaded.objects.len(), 1);
+        assert_eq!(loaded.selected_object.as_deref(), Some("box1"));
         assert!(loaded.overlay_rgb().is_some());
         for (tool, view) in [("road", "river"), ("object", "road"), ("orbit", "terrain")] {
             let args = Args {
                 tool: Some(tool.into()),
                 view: Some(view.into()),
+                select_object: None,
                 objects_panel: false,
                 ..base.clone()
             };
@@ -6180,6 +6802,7 @@ mod tests {
             mask_name: None,
             material: None,
             colour_layer: Some(second.clone()),
+            select_object: None,
             objects_panel: false,
             prompt_panel: false,
             prompt: None,
@@ -6227,6 +6850,7 @@ mod tests {
             mask_name: None,
             material: None,
             colour_layer: None,
+            select_object: None,
             objects_panel: false,
             prompt_panel: false,
             prompt: Some("snowy mountain ridge with a river valley".into()),

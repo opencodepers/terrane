@@ -8,6 +8,7 @@
 pub mod brush;
 pub mod carve;
 pub mod color;
+pub mod csg;
 pub mod erosion;
 pub mod erosion_extra;
 pub mod format;
@@ -35,6 +36,10 @@ pub use carve::{
 pub use color::{
     bake_color, AlbedoConfig, AlbedoKind, AlbedoLayer, BakedColor, BlendMode, LayerMask,
     NormalConfig, RoughnessConfig, Texture, TextureKind, TextureRef,
+};
+pub use csg::{
+    csg_mesh_objects, csg_terrain_heightfield, csg_world_meshes, signed_volume, CsgOp,
+    CsgTerrainReport, IndexedMesh, MAX_CSG_TRIANGLES,
 };
 pub use erosion::{
     erode_hydraulic, erode_hydraulic_masked, erode_thermal, erode_thermal_masked, strata_hardness,

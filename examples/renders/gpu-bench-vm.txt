@@ -2,13 +2,13 @@
 
 | Workload | Grid / output | Time | Adapter / notes |
 | --- | --- | --- | --- |
-| Host | - | - | OS: Linux 7.0.0-38-generic x86_64; CPU: AMD Ryzen 7 3800X 8-Core Processor; RAM: 3.8 GiB |
+| Host | - | - | OS: Linux 7.0.0-38-generic x86_64; CPU: Intel(R) Xeon(R) E-2386G CPU @ 3.50GHz; RAM: 3.8 GiB |
 | Graphics adapter | - | - | llvmpipe (LLVM 20.1.2, 256 bits) [Vulkan], driver llvmpipe Mesa 25.2.8-0ubuntu0.24.04.5 (LLVM 20.1.2) |
-| Hydraulic erosion (preset alpine) | 1024x1024 | 15300.8 ms | CPU; load + save included |
-| Thermal erosion (40 iterations, strata 9) | 1024x1024 | 1211.4 ms | CPU; load + save included |
-| Process: fluvial erosion (16 iterations) | 1024x1024 | 3587.8 ms | CPU; load + save included |
-| Process: debris flow (8 iterations) | 1024x1024 | 1285.8 ms | CPU; load + save included |
-| Node graph evaluation (fBm -> hydraulic -> fluvial -> thermal) | 1024x1024 | 17727.6 ms | CPU; 5 nodes; includes save |
-| Offscreen render (colour, 1280x800) | 1280x800 | 1107.8 ms | wgpu: llvmpipe (LLVM 20.1.2, 256 bits) [Vulkan], driver llvmpipe |
-| Tile render farm (2x2 tiles, 720x450, 2 jobs) | 2x2 tiles | 1194.9 ms | wgpu: llvmpipe (LLVM 20.1.2, 256 bits) [Vulkan]; 4 tiles rendered |
+| Hydraulic erosion (preset alpine) | 1024x1024 | 16884.4 ms | CPU; load + save included |
+| Thermal erosion (40 iterations, strata 9) | 1024x1024 | 1774.5 ms | CPU; load + save included |
+| Process: fluvial erosion (16 iterations) | 1024x1024 | 4238.0 ms | CPU; load + save included |
+| Process: debris flow (8 iterations) | 1024x1024 | 1311.4 ms | CPU; load + save included |
+| Node graph evaluation (fBm -> hydraulic -> fluvial -> thermal) | 1024x1024 | 20839.9 ms | CPU; 5 nodes; includes save |
+| Offscreen render (colour, 1280x800) | 1280x800 | 970.2 ms | wgpu: llvmpipe (LLVM 20.1.2, 256 bits) [Vulkan], driver llvmpipe |
+| Tile render farm (2x2 tiles, 720x450, 2 jobs) | 2x2 tiles | 1115.2 ms | wgpu: llvmpipe (LLVM 20.1.2, 256 bits) [Vulkan]; 4 tiles rendered |
 

@@ -79,7 +79,7 @@ objects are not promised to round-trip; only the top-level header map is.
 | `albedo` | object | no (v4+) | Albedo layer stack plus `roughness` and `normal` channel settings; schema in [SPEC.md](SPEC.md) section 2.4. Validated against stored textures, masks and splat. |
 | `rivers` | array of object | no (v5+) | `RiverSpec` list, schema in [SPEC.md](SPEC.md) section 2.5; unique names, paths with at least 2 points in `0..=1`, positive width and depth. |
 | `roads` | array of object | no (v5+) | `RoadSpec` list, schema in [SPEC.md](SPEC.md) section 2.5; unique names, paths with at least 2 points, positive width. |
-| `objects` | array of object | no (v5+) | `MeshObject` list, schema in [SPEC.md](SPEC.md) section 2.6; unique names, finite positions, valid primitive, embedded OBJ mesh or embedded STL mesh (`"type": "stl"`, 1.1.0). |
+| `objects` | array of object | no (v5+) | `MeshObject` list, schema in [SPEC.md](SPEC.md) section 2.6; unique names, finite positions, valid primitive, embedded OBJ mesh or embedded STL mesh (`"type": "stl"`, 1.1.0); optional additive transform fields `rotation_x_deg`, `rotation_z_deg`, `scale_x`, `scale_y`, `scale_z` (1.2.0). |
 | any other key | any JSON | no | Unknown additive top-level fields are ignored on load and preserved on save/migrate. |
 
 ### Channel and payload validation
@@ -171,6 +171,13 @@ per input, and no cycles. Full node parameter schemas are in
   limits as `obj`) and the `protect` mask generator (`margin_m`, `feather_m`),
   both inside existing fields, so v1.0.0 files load in 1.1.0 and 1.1.0 files
   without those additions load in 1.0.0.
+- **Terrane 1.2.0** keeps envelope 6 and `schema_version: 2` unchanged. Mesh
+  objects gain five additive fields with serde defaults: `rotation_x_deg` (0),
+  `rotation_z_deg` (0), `scale_x` (1), `scale_y` (1) and `scale_z` (1). Files
+  saved by 1.2.0 without non-default transforms are byte-compatible with 1.1.0;
+  files with the new fields load in 1.2.0 and older builds ignore the unknown
+  object fields. CSG and `object duplicate` add no format fields; CSG results
+  are ordinary `obj` mesh objects and terrain CSG changes only height cells.
 
 ## CLI and MCP
 

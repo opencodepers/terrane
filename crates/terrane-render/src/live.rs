@@ -8,7 +8,7 @@
 
 use crate::{
     base_colour, create_material_textures, normalize_maps, write_material_textures, MaterialMaps,
-    RenderError, RenderMode, RenderOptions, Result,
+    RenderError, RenderMode, RenderObject, RenderOptions, Result,
 };
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
@@ -17,6 +17,44 @@ use terrane_core::Heightfield;
 use wgpu::util::DeviceExt;
 
 const TERRAIN_SHADER: &str = include_str!("terrain.wgsl");
+const OBJECT_SHADER: &str = include_str!("live_object.wgsl");
+
+/// Colour of the selected object's bounding-box outline (sRGB).
+pub const SELECTION_OUTLINE_COLOR: [f32; 3] = [0.35, 0.65, 1.0];
+/// Gizmo X axis colour (sRGB red).
+pub const GIZMO_X_COLOR: [f32; 3] = [1.0, 0.32, 0.29];
+/// Gizmo Y axis colour (sRGB green).
+pub const GIZMO_Y_COLOR: [f32; 3] = [0.25, 0.73, 0.31];
+/// Gizmo Z axis colour (sRGB blue).
+pub const GIZMO_Z_COLOR: [f32; 3] = [0.35, 0.65, 1.0];
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct ObjVertex {
+    pos: [f32; 3],
+    normal: [f32; 3],
+    color: [f32; 3],
+}
+
+/// One transform-gizmo axis segment. Colours are sRGB `0..=1`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GizmoLine {
+    /// Start point in centred render coordinates.
+    pub a: [f32; 3],
+    /// End point in centred render coordinates.
+    pub b: [f32; 3],
+    /// sRGB line colour.
+    pub color: [f32; 3],
+}
+
+struct ObjectCache {
+    objects: Vec<RenderObject>,
+    selected: Option<String>,
+    tri_buf: Option<wgpu::Buffer>,
+    tri_count: u32,
+    line_buf: Option<wgpu::Buffer>,
+    line_count: u32,
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -49,6 +87,9 @@ pub struct LiveTerrain {
     height: usize,
     overlay_on: std::cell::Cell<bool>,
     material_flags: std::cell::Cell<u32>,
+    obj_pipeline: wgpu::RenderPipeline,
+    line_pipeline: wgpu::RenderPipeline,
+    obj_cache: Option<ObjectCache>,
 }
 
 impl LiveTerrain {
@@ -74,7 +115,7 @@ impl LiveTerrain {
             entries: &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
@@ -181,6 +222,92 @@ impl LiveTerrain {
             multisample: wgpu::MultisampleState::default(),
             multiview: None,
         });
+        let obj_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("live object shader"),
+            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(OBJECT_SHADER)),
+        });
+        let obj_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("live object pipeline layout"),
+            bind_group_layouts: &[&bgl],
+            push_constant_ranges: &[],
+        });
+        let obj_vertex_layout = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<ObjVertex>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &[
+                wgpu::VertexAttribute {
+                    format: wgpu::VertexFormat::Float32x3,
+                    offset: 0,
+                    shader_location: 0,
+                },
+                wgpu::VertexAttribute {
+                    format: wgpu::VertexFormat::Float32x3,
+                    offset: 12,
+                    shader_location: 1,
+                },
+                wgpu::VertexAttribute {
+                    format: wgpu::VertexFormat::Float32x3,
+                    offset: 24,
+                    shader_location: 2,
+                },
+            ],
+        };
+        let obj_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("live object pipeline"),
+            layout: Some(&obj_layout),
+            vertex: wgpu::VertexState {
+                module: &obj_shader,
+                entry_point: "vs_object",
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[obj_vertex_layout.clone()],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &obj_shader,
+                entry_point: "fs_object",
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: target_format,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+        });
+        let line_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("live selection line pipeline"),
+            layout: Some(&obj_layout),
+            vertex: wgpu::VertexState {
+                module: &obj_shader,
+                entry_point: "vs_line",
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[obj_vertex_layout],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &obj_shader,
+                entry_point: "fs_line",
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: target_format,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::LineList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+        });
         Ok(LiveTerrain {
             pipeline,
             bgl,
@@ -195,7 +322,95 @@ impl LiveTerrain {
             height: hf.height,
             overlay_on: std::cell::Cell::new(false),
             material_flags: std::cell::Cell::new(0),
+            obj_pipeline,
+            line_pipeline,
+            obj_cache: None,
         })
+    }
+
+    fn ensure_object_cache(&mut self, device: &wgpu::Device, opts: &RenderOptions) {
+        let unchanged = match &self.obj_cache {
+            Some(c) => c.objects == opts.objects && c.selected == opts.selected_object,
+            None => false,
+        };
+        if unchanged {
+            return;
+        }
+        let mut tri_verts: Vec<ObjVertex> = Vec::new();
+        for o in &opts.objects {
+            for t in &o.triangles {
+                let a = o.vertices[t[0] as usize];
+                let b = o.vertices[t[1] as usize];
+                let c = o.vertices[t[2] as usize];
+                let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+                let w = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+                let nx = u[1] * w[2] - u[2] * w[1];
+                let ny = u[2] * w[0] - u[0] * w[2];
+                let nz = u[0] * w[1] - u[1] * w[0];
+                let len = (nx * nx + ny * ny + nz * nz).sqrt();
+                let n = if len > 1e-12 {
+                    [nx / len, ny / len, nz / len]
+                } else {
+                    [0.0, 1.0, 0.0]
+                };
+                for p in [a, b, c] {
+                    tri_verts.push(ObjVertex {
+                        pos: p,
+                        normal: n,
+                        color: o.color,
+                    });
+                }
+            }
+        }
+        let mut line_verts: Vec<ObjVertex> = Vec::new();
+        if let Some(selected) = &opts.selected_object {
+            if let Some(o) = opts.objects.iter().find(|o| &o.name == selected) {
+                for (a, b, color) in selection_segments(&o.vertices) {
+                    line_verts.push(ObjVertex {
+                        pos: a,
+                        normal: [0.0; 3],
+                        color,
+                    });
+                    line_verts.push(ObjVertex {
+                        pos: b,
+                        normal: [0.0; 3],
+                        color,
+                    });
+                }
+            }
+        }
+        let tri_count = tri_verts.len() as u32;
+        let line_count = line_verts.len() as u32;
+        let tri_buf = if tri_verts.is_empty() {
+            None
+        } else {
+            Some(
+                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("live object vertices"),
+                    contents: bytemuck::cast_slice(&tri_verts),
+                    usage: wgpu::BufferUsages::VERTEX,
+                }),
+            )
+        };
+        let line_buf = if line_verts.is_empty() {
+            None
+        } else {
+            Some(
+                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("live selection lines"),
+                    contents: bytemuck::cast_slice(&line_verts),
+                    usage: wgpu::BufferUsages::VERTEX,
+                }),
+            )
+        };
+        self.obj_cache = Some(ObjectCache {
+            objects: opts.objects.clone(),
+            selected: opts.selected_object.clone(),
+            tri_buf,
+            tri_count,
+            line_buf,
+            line_count,
+        });
     }
 
     /// Upload new heightfield data. Recreates textures when the grid size
@@ -311,7 +526,8 @@ impl LiveTerrain {
     /// Draw the terrain into `target_view` at `width` x `height` pixels.
     #[allow(clippy::too_many_arguments)]
     pub fn render(
-        &self,
+        &mut self,
+        device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         target_view: &wgpu::TextureView,
@@ -320,6 +536,7 @@ impl LiveTerrain {
         opts: &RenderOptions,
         hf: &Heightfield,
     ) {
+        self.ensure_object_cache(device, opts);
         let uniform = build_uniform(
             hf,
             opts,
@@ -351,7 +568,132 @@ impl LiveTerrain {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.bind_group, &[]);
         pass.draw(0..3, 0..1);
+        if let Some(cache) = &self.obj_cache {
+            if opts.mode != RenderMode::Wireframe && cache.tri_count > 0 {
+                if let Some(vb) = &cache.tri_buf {
+                    pass.set_pipeline(&self.obj_pipeline);
+                    pass.set_bind_group(0, &self.bind_group, &[]);
+                    pass.set_vertex_buffer(0, vb.slice(..));
+                    pass.draw(0..cache.tri_count, 0..1);
+                }
+            }
+            if cache.line_count > 0 {
+                if let Some(vb) = &cache.line_buf {
+                    pass.set_pipeline(&self.line_pipeline);
+                    pass.set_bind_group(0, &self.bind_group, &[]);
+                    pass.set_vertex_buffer(0, vb.slice(..));
+                    pass.draw(0..cache.line_count, 0..1);
+                }
+            }
+        }
     }
+}
+
+/// Axis-aligned bounding box of a mesh in centred render coordinates.
+pub fn bbox_min_max(vertices: &[[f32; 3]]) -> Option<([f32; 3], [f32; 3])> {
+    let mut min = [f32::INFINITY; 3];
+    let mut max = [f32::NEG_INFINITY; 3];
+    let mut any = false;
+    for v in vertices {
+        if v.iter().any(|c| !c.is_finite()) {
+            continue;
+        }
+        any = true;
+        for i in 0..3 {
+            min[i] = min[i].min(v[i]);
+            max[i] = max[i].max(v[i]);
+        }
+    }
+    if any {
+        Some((min, max))
+    } else {
+        None
+    }
+}
+
+fn corners(min: [f32; 3], max: [f32; 3]) -> [[f32; 3]; 8] {
+    [
+        [min[0], min[1], min[2]],
+        [max[0], min[1], min[2]],
+        [max[0], min[1], max[2]],
+        [min[0], min[1], max[2]],
+        [min[0], max[1], min[2]],
+        [max[0], max[1], min[2]],
+        [max[0], max[1], max[2]],
+        [min[0], max[1], max[2]],
+    ]
+}
+
+/// The 12 edges of a mesh's bounding box, as `(start, end)` pairs.
+pub fn bbox_edges(vertices: &[[f32; 3]]) -> Vec<([f32; 3], [f32; 3])> {
+    let Some((min, max)) = bbox_min_max(vertices) else {
+        return Vec::new();
+    };
+    let c = corners(min, max);
+    let pairs = [
+        (0, 1),
+        (1, 2),
+        (2, 3),
+        (3, 0),
+        (4, 5),
+        (5, 6),
+        (6, 7),
+        (7, 4),
+        (0, 4),
+        (1, 5),
+        (2, 6),
+        (3, 7),
+    ];
+    pairs.iter().map(|&(i, j)| (c[i], c[j])).collect()
+}
+
+/// Flat line-list vertices (24 points: 12 edges, two endpoints each) for a
+/// selection bounding-box outline.
+pub fn bbox_wireframe(vertices: &[[f32; 3]]) -> Vec<[f32; 3]> {
+    bbox_edges(vertices)
+        .into_iter()
+        .flat_map(|(a, b)| [a, b])
+        .collect()
+}
+
+/// Three axis gizmo segments at the bounding-box base centre: +X red, +Y
+/// green and +Z blue. Each axis is 12% of the largest bbox extent (minimum
+/// 0.5 m).
+pub fn gizmo_lines(vertices: &[[f32; 3]]) -> Vec<GizmoLine> {
+    let Some((min, max)) = bbox_min_max(vertices) else {
+        return Vec::new();
+    };
+    let origin = [(min[0] + max[0]) * 0.5, min[1], (min[2] + max[2]) * 0.5];
+    let max_extent = (max[0] - min[0]).max(max[1] - min[1]).max(max[2] - min[2]);
+    let len = (max_extent * 0.12).max(0.5);
+    vec![
+        GizmoLine {
+            a: origin,
+            b: [origin[0] + len, origin[1], origin[2]],
+            color: GIZMO_X_COLOR,
+        },
+        GizmoLine {
+            a: origin,
+            b: [origin[0], origin[1] + len, origin[2]],
+            color: GIZMO_Y_COLOR,
+        },
+        GizmoLine {
+            a: origin,
+            b: [origin[0], origin[1], origin[2] + len],
+            color: GIZMO_Z_COLOR,
+        },
+    ]
+}
+
+fn selection_segments(vertices: &[[f32; 3]]) -> Vec<([f32; 3], [f32; 3], [f32; 3])> {
+    let mut out: Vec<([f32; 3], [f32; 3], [f32; 3])> = bbox_edges(vertices)
+        .into_iter()
+        .map(|(a, b)| (a, b, SELECTION_OUTLINE_COLOR))
+        .collect();
+    for g in gizmo_lines(vertices) {
+        out.push((g.a, g.b, g.color));
+    }
+    out
 }
 
 fn zero_uniform() -> LiveUniform {

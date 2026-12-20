@@ -112,6 +112,28 @@ Shipped 2026-12-19.
 - [x] Tests, benchmarks, showcase renders and docs for the new erosion and plugin paths
 - [x] CI, Showcase and Release green on the v0.8.0 commit with 9 verified assets
 
+## v1.2.0 - Mesh CSG, native file dialogs and live object editing (shipped 2026-12-20)
+
+Shipped 2026-12-20. Project schema v2 and envelope 6 stay unchanged; the new
+object transform fields are additive serde defaults, so v1.2.0 keeps opening
+and writing the same `.terrane` files.
+
+- [x] **CSG for mesh objects and terrain heightfields**: union, subtract and intersect between two mesh objects (deterministic BSP solid operations on world-space triangles, inputs kept, result added as a new `obj` mesh object in one undo step) and between a mesh object and the terrain (vertical-column envelope: union raises covered cells to the mesh top, subtract lowers them to the mesh bottom, intersect clamps inside the footprint and flattens outside; undo and redo restore heights). Limits: 20,000 triangles per mesh input, 200,000 output vertices and 400,000 output triangles; a terrain result that covers no cells is an error.
+- [x] **CLI and MCP**: `terrane object csg --op union|subtract|intersect --a NAME --b NAME|terrain [--name RESULT]`, `terrane object duplicate`, and `--rotation-x`, `--rotation-z`, `--scale-x`, `--scale-y`, `--scale-z` on `object add`/`move`; MCP `terrane_object_csg`, `terrane_object_duplicate` and the same transform arguments (49 tools total, 27 top-level CLI commands). JSON output reports the operation, target, meshes and terrain changed/covered cells with max delta.
+- [x] **Per-object editing a real user needs**: additive `rotation_x_deg`, `rotation_z_deg`, `scale_x`, `scale_y`, `scale_z` fields on `MeshObject` with Euler Y then X then Z rotation and per-axis scale, editable numeric transform fields in the Objects panel (position X/Z, offset Y, rotation X/Y/Z, scale X/Y/Z), an inline **Name** field with **Rename** (Enter commits, Esc cancels, one undo step, updates the CSG target), **Duplicate**, **Remove**, snap toggle, and the Objects panel now takes the full left column with object list, actions, transform grid and CSG controls.
+- [x] **Live viewport objects (the remaining large parity gap)**: `LiveTerrain` now draws mesh objects in the editor viewport in Colour and Shaded modes with height-texture terrain occlusion, cached GPU buffers, a selected-object bounding-box outline and RGB transform-axis gizmo, and hides the floating mask/colour panels while the Objects panel is open. `--select-object NAME` selects an object for snapshots; offline rendering already drew objects.
+- [x] **Native OS file dialogs**: `rfd` 0.17.2 (XDG desktop portal on Linux, `NSOpenPanel` on macOS, common file dialogs on Windows) for Open project, Save project, Import OBJ/STL, Render PNG and Export OBJ, with filters, current-folder and file-name suggestions and `.terrane`/`.png`/`.obj` extension completion. The existing text-path modals stay as fallback: Shift-click a file action or set `TERRANE_FILE_DIALOG=text`.
+- [x] Tests for BSP CSG volumes, determinism, limits and primitives, terrain CSG envelope operations and errors, transform fields and project round trips, undo/redo of duplicate, rename and both CSG targets, CLI and MCP flows, live viewport object/outline pixels, native-dialog outcome helpers and the redesigned Objects panel; 400 tests in total (217 core, 62 CLI, 53 MCP, 19 render, 49 app), fmt and clippy clean.
+- [x] Showcase regenerated with mesh CSG, terrain CSG and the Objects panel in Primer dark and light; measured v1.2.0 timings on the named VM, docs, CHANGELOG `[1.2.0]`, `docs/releases/v1.2.0.md`, README and refreshed packaging.
+- [x] CI, Showcase and Release green on the v1.2.0 commit with 9 verified assets.
+
+Known gaps and honest limits of 1.2.0:
+
+- Mesh-to-mesh CSG is a BSP plane-splitting solver with a 1 mm plane epsilon (`1e-3 m`), designed for metre-scale props; coplanar faces within that tolerance are treated as one plane. Terrain CSG is a vertical-column envelope, not a general 3D boolean for overhangs or caves.
+- Native file dialogs are built and unit-tested for the fallback and outcome logic, and all three archives build in CI, but the dialogs were not clicked on a real Linux/macOS/Windows desktop from this VM; Shift-click or `TERRANE_FILE_DIALOG=text` always reaches the tested text-path fields.
+- Editor window interaction and the viewport are verified under Xvfb, offscreen snapshots and synthetic GPU tests only, not on a real display or hardware GPU; the macOS and Windows archives are built by CI and not run on this VM.
+- No hardware GPU benchmark has been measured yet; the v1.2.0 timings were recorded on software Vulkan (llvmpipe) on the VM named in `docs/PERFORMANCE.md`.
+
 ## v1.1.0 - Erosion guard, normal maps and STL import (shipped 2026-12-20)
 
 Shipped 2026-12-20. A focused quality release on top of the stable v1.0.0
