@@ -6,6 +6,7 @@
 //! functions as the CLI pipelines, so a graph and an equivalent pipeline give
 //! bit-identical heightfields.
 
+use crate::carve::{RiverSpec, RoadSpec};
 use crate::erosion::{
     erode_hydraulic_masked, erode_thermal_masked, strata_hardness, ErosionParams, ThermalParams,
 };
@@ -613,6 +614,20 @@ impl NodeGraph {
         meta: Meta,
         masks: &[MaskLayer],
     ) -> Result<GraphOutput> {
+        self.run_with_context(width, height, meta, masks, &[], &[])
+    }
+
+    /// Evaluate the graph with project masks, rivers and roads available to
+    /// painted and protect mask generators. Deterministic for any thread count.
+    pub fn run_with_context(
+        &self,
+        width: usize,
+        height: usize,
+        meta: Meta,
+        masks: &[MaskLayer],
+        rivers: &[RiverSpec],
+        roads: &[RoadSpec],
+    ) -> Result<GraphOutput> {
         self.validate()?;
         Heightfield::validate_size(width, height)?;
         meta.validate()?;
@@ -872,8 +887,16 @@ impl NodeGraph {
                     } else {
                         None
                     };
-                    let layer =
-                        generator.generate(&node.id, hf.as_ref(), width, height, &meta, masks)?;
+                    let layer = generator.generate_with_context(
+                        &node.id,
+                        hf.as_ref(),
+                        width,
+                        height,
+                        &meta,
+                        masks,
+                        rivers,
+                        roads,
+                    )?;
                     EvalValue::MaskField(layer)
                 }
                 NodeKind::MaskOperation { op } => {

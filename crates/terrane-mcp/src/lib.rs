@@ -24,12 +24,13 @@ use terrane_core::mask::{
 };
 use terrane_core::tile;
 use terrane_core::{
-    apply_brush, apply_plugin, carve_rivers, carve_roads, erode_hydraulic, erode_thermal, format,
-    generate, list_plugins, load_mask_png, load_obj_file, mesh, presets, strata_hardness,
-    validate_objects, validate_plugin, validate_rivers, validate_roads, BrushStroke, BrushTool,
-    CoastalParams, CutFillMode, DebrisParams, ErosionParams, FluvialParams, GlacialParams,
-    Heightfield, MeshObject, MeshObjectKind, Meta, NodeGraph, Pipeline, PluginParams,
-    ProcessParams, RiverSpec, RoadSpec, SnowParams, ThermalParams, WindParams, VERSION,
+    apply_brush, apply_plugin, carve_rivers, carve_roads, erode_hydraulic_masked,
+    erode_thermal_masked, format, generate, list_plugins, load_mask_png, load_obj_file, mesh,
+    presets, strata_hardness, validate_objects, validate_plugin, validate_rivers, validate_roads,
+    BrushStroke, BrushTool, CoastalParams, CutFillMode, DebrisParams, ErosionParams, FluvialParams,
+    GlacialParams, Heightfield, MeshObject, MeshObjectKind, Meta, NodeGraph, Pipeline,
+    PluginParams, ProcessParams, RiverSpec, RoadSpec, SnowParams, ThermalParams, WindParams,
+    VERSION,
 };
 
 /// MCP protocol version implemented by this server.
@@ -406,11 +407,18 @@ fn tool_erode(args: &Value) -> Result<ToolOutput, String> {
         }
     };
     let params = erosion_params_from_args(args, default)?;
-    let report = erode_hydraulic(&mut project.heightfield, &params).map_err(|e| e.to_string())?;
+    let mask_arg = opt_str(args, "mask")?;
+    let base = match &mask_arg {
+        Some(m) => Some(resolve_process_mask(&project, m)?),
+        None => None,
+    };
+    let mask = apply_protect(args, &project, base)?;
+    let report = erode_hydraulic_masked(&mut project.heightfield, &params, mask.as_deref())
+        .map_err(|e| e.to_string())?;
     let value = save_full_project_report(
         &project,
         &out,
-        json!({ "erosion": report, "params": params }),
+        json!({ "erosion": report, "params": params, "mask": mask_arg, "protect": opt_bool(args, "protect")?.unwrap_or(false) }),
     )?;
     Ok(ToolOutput { value, image: None })
 }
@@ -446,12 +454,23 @@ fn tool_thermal(args: &Value) -> Result<ToolOutput, String> {
     } else {
         None
     };
-    let report = erode_thermal(&mut project.heightfield, &params, hardness.as_deref())
-        .map_err(|e| e.to_string())?;
+    let mask_arg = opt_str(args, "mask")?;
+    let base = match &mask_arg {
+        Some(m) => Some(resolve_process_mask(&project, m)?),
+        None => None,
+    };
+    let mask = apply_protect(args, &project, base)?;
+    let report = erode_thermal_masked(
+        &mut project.heightfield,
+        &params,
+        hardness.as_deref(),
+        mask.as_deref(),
+    )
+    .map_err(|e| e.to_string())?;
     let value = save_full_project_report(
         &project,
         &out,
-        json!({ "thermal": report, "params": params }),
+        json!({ "thermal": report, "params": params, "mask": mask_arg, "protect": opt_bool(args, "protect")?.unwrap_or(false) }),
     )?;
     Ok(ToolOutput { value, image: None })
 }
@@ -597,6 +616,7 @@ fn map_file_name(kind: MapKind) -> &'static str {
         MapKind::Height => "heightmap.png",
         MapKind::Shaded => "shaded.png",
         MapKind::Colour => "colour.png",
+        MapKind::Normal => "normal.png",
         MapKind::Flow => "flow.png",
         MapKind::Erosion => "erosion.png",
         MapKind::Deposition => "deposition.png",
@@ -614,11 +634,13 @@ fn tool_maps(args: &Value) -> Result<ToolOutput, String> {
         MapKind::Height,
         MapKind::Shaded,
         MapKind::Colour,
+        MapKind::Normal,
         MapKind::Flow,
         MapKind::Erosion,
         MapKind::Deposition,
         MapKind::Wetness,
     ];
+    let normal_strength = opt_f32(args, "normal_strength")?.unwrap_or(1.0);
     let kinds = parse_map_list(args, &default)?;
     std::fs::create_dir_all(&out_dir).map_err(|e| format!("cannot create {out_dir}: {e}"))?;
     let mut written = Vec::new();
@@ -639,7 +661,11 @@ fn tool_maps(args: &Value) -> Result<ToolOutput, String> {
             continue;
         }
         let path = PathBuf::from(&out_dir).join(map_file_name(kind));
-        maps::save_map_png(&hf, kind, &path, !grey).map_err(|e| e.to_string())?;
+        if kind == MapKind::Normal {
+            maps::save_normal_map_png(&hf, &path, normal_strength).map_err(|e| e.to_string())?;
+        } else {
+            maps::save_map_png(&hf, kind, &path, !grey).map_err(|e| e.to_string())?;
+        }
         written.push(path.display().to_string());
     }
     Ok(ToolOutput {
@@ -657,13 +683,20 @@ fn tool_export(args: &Value) -> Result<ToolOutput, String> {
     let object_count = project.objects.len();
     let out_path = Path::new(&output);
     let mut stride_used: Option<usize> = None;
+    let mut map_used: Option<&'static str> = None;
     match fmt.as_str() {
         "png16" => maps::save_heightmap_png(hf, out_path).map_err(|e| e.to_string())?,
         "png8" => {
             let map = MapKind::parse(&opt_str(args, "map")?.unwrap_or_else(|| "shaded".into()))
                 .map_err(|e| e.to_string())?;
+            map_used = Some(map.name());
             let grey = opt_bool(args, "grey")?.unwrap_or(false);
-            maps::save_map_png(hf, map, out_path, !grey).map_err(|e| e.to_string())?;
+            let strength = opt_f32(args, "normal_strength")?.unwrap_or(1.0);
+            if map == MapKind::Normal {
+                maps::save_normal_map_png(hf, out_path, strength).map_err(|e| e.to_string())?;
+            } else {
+                maps::save_map_png(hf, map, out_path, !grey).map_err(|e| e.to_string())?;
+            }
         }
         "raw16" => maps::save_raw16(out_path, hf).map_err(|e| e.to_string())?,
         "raw32" => maps::save_raw32(out_path, hf).map_err(|e| e.to_string())?,
@@ -684,8 +717,16 @@ fn tool_export(args: &Value) -> Result<ToolOutput, String> {
             } else {
                 None
             };
-            let info = interchange::write_raster(out_path, hf, rf, kind, georef.clone())
-                .map_err(|e| e.to_string())?;
+            let strength = opt_f32(args, "normal_strength")?.unwrap_or(1.0);
+            let info = interchange::write_raster_with_normal_strength(
+                out_path,
+                hf,
+                rf,
+                kind,
+                georef.clone(),
+                strength,
+            )
+            .map_err(|e| e.to_string())?;
             let bytes = std::fs::metadata(out_path)
                 .map(|m| m.len())
                 .map_err(|e| e.to_string())?;
@@ -732,7 +773,7 @@ fn tool_export(args: &Value) -> Result<ToolOutput, String> {
         .map(|m| m.len())
         .map_err(|e| e.to_string())?;
     Ok(ToolOutput {
-        value: json!({ "output": output, "format": fmt, "bytes": bytes, "stride": stride_used, "objects": object_count }),
+        value: json!({ "output": output, "format": fmt, "map": map_used, "bytes": bytes, "stride": stride_used, "objects": object_count }),
         image: None,
     })
 }
@@ -1093,7 +1134,7 @@ fn tool_graph_run(args: &Value) -> Result<ToolOutput, String> {
         .map(|p| p.objects.clone())
         .unwrap_or_default();
     let result = graph
-        .run_with_masks(w, h, meta, &masks)
+        .run_with_context(w, h, meta, &masks, &rivers, &roads)
         .map_err(|e| e.to_string())?;
     let out_project = format::Project {
         heightfield: result.heightfield,
@@ -1235,16 +1276,51 @@ fn resolve_process_mask(project: &format::Project, arg: &str) -> Result<Vec<f32>
     }
 }
 
+/// Combine an optional base erosion mask with protection for stored river and
+/// road corridors when `protect` is true.
+fn apply_protect(
+    args: &Value,
+    project: &format::Project,
+    base: Option<Vec<f32>>,
+) -> Result<Option<Vec<f32>>, String> {
+    if !opt_bool(args, "protect")?.unwrap_or(false) {
+        return Ok(base);
+    }
+    let has_paths =
+        project.rivers.iter().any(|r| r.enabled) || project.roads.iter().any(|r| r.enabled);
+    if !has_paths {
+        return Err(
+            "'protect' needs at least one stored river or road (carve one first)".to_string(),
+        );
+    }
+    let margin = opt_f32(args, "protect_margin_m")?
+        .unwrap_or(terrane_core::protect::DEFAULT_PROTECT_MARGIN_M);
+    let feather = opt_f32(args, "protect_feather_m")?
+        .unwrap_or(terrane_core::protect::DEFAULT_PROTECT_FEATHER_M);
+    let protection = terrane_core::protect::protect_mask(
+        &project.heightfield,
+        &project.rivers,
+        &project.roads,
+        margin,
+        feather,
+    )
+    .map_err(|e| e.to_string())?;
+    terrane_core::protect::combine_with_mask(base.as_deref(), &protection)
+        .map(Some)
+        .map_err(|e| e.to_string())
+}
+
 fn tool_process(args: &Value) -> Result<ToolOutput, String> {
     let input = req_str(args, "input")?;
     let out = req_str(args, "output")?;
     let operator = req_str(args, "operator")?;
     let mut project = format::load_project(Path::new(&input)).map_err(|e| e.to_string())?;
     let mask_arg = opt_str(args, "mask")?;
-    let mask = match &mask_arg {
+    let base = match &mask_arg {
         Some(m) => Some(resolve_process_mask(&project, m)?),
         None => None,
     };
+    let mask = apply_protect(args, &project, base)?;
     let params = process_params_from_args(&operator, args, project.heightfield.meta.seed)?;
     let report = params
         .apply_masked(&mut project.heightfield, mask.as_deref())
@@ -1256,6 +1332,7 @@ fn tool_process(args: &Value) -> Result<ToolOutput, String> {
             "process": report,
             "params": params,
             "mask": mask_arg,
+            "protect": opt_bool(args, "protect")?.unwrap_or(false),
         }),
     )?;
     Ok(ToolOutput { value, image: None })
@@ -1451,9 +1528,15 @@ fn mask_generator_from_args(args: &Value, name: &str) -> Result<MaskGenerator, S
                 })?;
             MaskGenerator::Painted { name: source }
         }
+        "protect" => MaskGenerator::Protect {
+            margin_m: opt_f32(args, "margin_m")?
+                .unwrap_or(terrane_core::protect::DEFAULT_PROTECT_MARGIN_M),
+            feather_m: opt_f32(args, "feather_m")?
+                .unwrap_or(terrane_core::protect::DEFAULT_PROTECT_FEATHER_M),
+        },
         other => {
             return Err(format!(
-                "unknown mask type '{other}' (choose slope, height, curvature, flow, wetness, noise, painted)"
+                "unknown mask type '{other}' (choose slope, height, curvature, flow, wetness, noise, painted, protect)"
             ))
         }
     };
@@ -1469,13 +1552,15 @@ fn tool_mask_generate(args: &Value) -> Result<ToolOutput, String> {
     let w = project.heightfield.width;
     let h = project.heightfield.height;
     let layer = generator
-        .generate(
+        .generate_with_context(
             &name,
             Some(&project.heightfield),
             w,
             h,
             &project.heightfield.meta,
             &project.masks,
+            &project.rivers,
+            &project.roads,
         )
         .map_err(|e| e.to_string())?;
     let cells = w * h;
@@ -2274,6 +2359,11 @@ fn mesh_object_summary(o: &MeshObject) -> Value {
             "vertices": verts.len(),
             "triangles": tris.len(),
         }),
+        MeshObjectKind::Stl { .. } => json!({
+            "type": "stl",
+            "vertices": verts.len(),
+            "triangles": tris.len(),
+        }),
     };
     json!({
         "name": o.name,
@@ -2499,9 +2589,17 @@ fn tool_object_add(args: &Value) -> Result<ToolOutput, String> {
                 })?;
             load_obj_file(Path::new(&path)).map_err(|e| e.to_string())?
         }
+        "stl" => {
+            let path = opt_str(args, "stl_path")?
+                .or(opt_str(args, "stl")?)
+                .ok_or_else(|| {
+                    "kind 'stl' needs 'stl_path' pointing to a binary or ASCII STL file".to_string()
+                })?;
+            terrane_core::objects::load_stl_file(Path::new(&path)).map_err(|e| e.to_string())?
+        }
         other => {
             return Err(format!(
-                "unknown object kind '{other}' (choose box, cylinder, cone or obj)"
+                "unknown object kind '{other}' (choose box, cylinder, cone, obj or stl)"
             ))
         }
     };
@@ -2741,6 +2839,9 @@ pub fn tool_definitions() -> Vec<Value> {
                 "droplets": int, "inertia": num, "capacity": num, "erosion_rate": num,
                 "deposition_rate": num, "evaporation": num, "gravity": num,
                 "min_slope": num, "brush_radius": num, "seed": int, "max_steps": int, "wave_size": int,
+                "mask": {"type": "string", "description": "Optional mask layer name or grayscale mask PNG path"},
+                "protect": {"type": "boolean", "description": "Protect stored river and road corridors from erosion (combined with mask)"},
+                "protect_margin_m": num, "protect_feather_m": num,
             }), &["input", "output"]),
         }),
         json!({
@@ -2751,6 +2852,9 @@ pub fn tool_definitions() -> Vec<Value> {
                 "talus_angle_deg": num, "iterations": int, "rate": num,
                 "hardness_png": {"type": "string", "description": "Grayscale PNG matching the heightfield size"},
                 "strata_layers": int,
+                "mask": {"type": "string", "description": "Optional mask layer name or grayscale mask PNG path"},
+                "protect": {"type": "boolean", "description": "Protect stored river and road corridors from relaxation (combined with mask)"},
+                "protect_margin_m": num, "protect_feather_m": num,
             }), &["input", "output"]),
         }),
         json!({
@@ -2768,20 +2872,22 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "terrane_maps",
-            "description": "Write 2D map PNGs (heightmap 16-bit, shaded, colour, flow, erosion, deposition, wetness) for a .terrane file.",
+            "description": "Write 2D map PNGs (heightmap 16-bit, shaded, colour, normal, flow, erosion, deposition, wetness) for a .terrane file. The normal map is a tangent-space RGB normal map derived from the heightfield (OpenGL convention, +Y up; flat ground is 128,128,255).",
             "inputSchema": obj_schema(json!({
                 "input": string, "out_dir": string,
-                "maps": {"type": "array", "items": {"type": "string", "enum": ["height", "shaded", "colour", "flow", "erosion", "deposition", "wetness"]}},
+                "maps": {"type": "array", "items": {"type": "string", "enum": ["height", "shaded", "colour", "normal", "flow", "erosion", "deposition", "wetness"]}},
                 "grey": boolean,
+                "normal_strength": {"type": "number", "description": "Normal map strength (0 flat, 1 physical, up to 16; default 1)"},
             }), &["input", "out_dir"]),
         }),
         json!({
             "name": "terrane_export",
-            "description": "Export a .terrane file as png16 heightmap, png8 map, raw16, raw32, OBJ or binary STL mesh, or as uncompressed 16-bit half float / 32-bit float OpenEXR, 16-bit unsigned / 32-bit float TIFF, or GeoTIFF-style georeferenced TIFF. Raster formats support the height map and the maps that make sense (shaded, colour, flow, erosion, deposition, wetness); tiff16/geotiff16 are unsigned 16-bit and support height, shaded and colour. GeoTIFF writes ModelPixelScaleTag, ModelTiepointTag and a GeoKeyDirectory with a user-defined projected CRS in metres. OBJ and STL include stored mesh objects as one scene.",
+            "description": "Export a .terrane file as png16 heightmap, png8 map, raw16, raw32, OBJ or binary STL mesh, or as uncompressed 16-bit half float / 32-bit float OpenEXR, 16-bit unsigned / 32-bit float TIFF, or GeoTIFF-style georeferenced TIFF. Raster formats support the height map and the maps that make sense (shaded, colour, normal, flow, erosion, deposition, wetness); tiff16/geotiff16 are unsigned 16-bit and support height, shaded, colour and normal. GeoTIFF writes ModelPixelScaleTag, ModelTiepointTag and a GeoKeyDirectory with a user-defined projected CRS in metres. OBJ and STL include stored mesh objects as one scene.",
             "inputSchema": obj_schema(json!({
                 "input": string, "output": string,
                 "format": {"type": "string", "enum": ["png16", "png8", "raw16", "raw32", "obj", "stl", "exr16", "exr32", "tiff16", "tiff32", "geotiff16", "geotiff32"]},
-                "map": {"type": "string", "enum": ["height", "shaded", "colour", "flow", "erosion", "deposition", "wetness"]},
+                "map": {"type": "string", "enum": ["height", "shaded", "colour", "normal", "flow", "erosion", "deposition", "wetness"]},
+                "normal_strength": {"type": "number", "description": "Normal map strength for map normal (0 flat, 1 physical, up to 16; default 1)"},
                 "origin_x": num, "origin_y": num, "pixel_size": num,
                 "stride": int, "max_vertices": int, "grey": boolean,
             }), &["input", "output", "format"]),
@@ -2886,12 +2992,14 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "terrane_mask_generate",
-            "description": "Generate a named mask layer from slope, height, curvature, flow, wetness, noise or a stored painted mask and save it in the .terrane v3 project. Writes in place unless 'out' is given.",
+            "description": "Generate a named mask layer from slope, height, curvature, flow, wetness, noise, a stored painted mask, or a protect mask for the project's carved rivers and roads, and save it in the .terrane project. Writes in place unless 'out' is given.",
             "inputSchema": obj_schema(json!({
                 "in": {"type": "string", "description": "Input .terrane project"},
                 "out": {"type": "string", "description": "Output .terrane project (default: in)"},
                 "name": {"type": "string", "description": "Mask layer name"},
-                "type": {"type": "string", "enum": ["slope", "height", "curvature", "flow", "wetness", "noise", "painted"]},
+                "type": {"type": "string", "enum": ["slope", "height", "curvature", "flow", "wetness", "noise", "painted", "protect"]},
+                "margin_m": {"type": "number", "description": "Extra corridor width in metres for type protect (default 0)"},
+                "feather_m": {"type": "number", "description": "Fade distance outside the corridor in metres for type protect (default 12)"},
                 "min_deg": num, "max_deg": num, "low": num, "high": num, "strength": num, "radius": int,
                 "seed": int, "frequency": num, "octaves": int, "lacunarity": num, "gain": num, "offset": num,
                 "painted": {"type": "string", "description": "Stored mask name to copy when type is painted"},
@@ -3086,11 +3194,11 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "terrane_object_add",
-            "description": "Place a mesh object on the terrain and store it in the .terrane v5 project. Kinds: box, cylinder, cone or obj (imported Wavefront OBJ embedded in the project). Position is normalized 0..=1 tile coordinates; the base snaps to the terrain surface at that position by default. Objects are rendered by terrane_render and included in OBJ/STL exports. Writes in place unless output is given.",
+            "description": "Place a mesh object on the terrain and store it in the .terrane project. Kinds: box, cylinder, cone, obj (imported Wavefront OBJ) or stl (imported binary or ASCII STL), embedded in the project. Position is normalized 0..=1 tile coordinates; the base snaps to the terrain surface at that position by default. Objects are rendered by terrane_render and included in OBJ/STL exports. Writes in place unless output is given.",
             "inputSchema": obj_schema(json!({
                 "input": string, "output": string,
                 "name": {"type": "string", "description": "Unique object name (must not contain ':')"},
-                "kind": {"type": "string", "enum": ["box", "cylinder", "cone", "obj"]},
+                "kind": {"type": "string", "enum": ["box", "cylinder", "cone", "obj", "stl"]},
                 "position": {"oneOf": [
                     {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2, "description": "Normalized 0..=1 tile coordinates [x, y] (x east, y south)"},
                     {"type": "string", "description": "'x,y' normalized coordinates"}
@@ -3101,6 +3209,7 @@ pub fn tool_definitions() -> Vec<Value> {
                 "radius": {"type": "number", "description": "Cylinder/cone radius in metres (default 5)"},
                 "segments": {"type": "integer", "minimum": 3, "maximum": 256, "description": "Cylinder/cone radial segments (default 16)"},
                 "obj_path": {"type": "string", "description": "Wavefront OBJ file path for kind 'obj'"},
+                "stl_path": {"type": "string", "description": "Binary or ASCII STL file path for kind 'stl'"},
                 "rotation": {"type": "number", "description": "Yaw rotation around Y in degrees (default 0)"},
                 "scale": {"type": "number", "description": "Uniform scale multiplier (default 1)"},
                 "offset": {"type": "number", "description": "Extra vertical offset in metres after snapping (default 0)"},
@@ -3166,6 +3275,8 @@ pub fn tool_definitions() -> Vec<Value> {
                 "input": string, "output": string,
                 "operator": {"type": "string", "enum": ["fluvial", "coastal", "wind", "glacial", "snow", "debris"], "description": "Process operator"},
                 "mask": {"type": "string", "description": "Optional mask layer name or grayscale mask PNG path"},
+                "protect": {"type": "boolean", "description": "Protect stored river and road corridors from this process (combined with mask)"},
+                "protect_margin_m": num, "protect_feather_m": num,
                 "seed": {"type": "integer", "minimum": 0, "description": "Seed (default: project metadata seed)"},
                 "iterations": {"type": "integer", "minimum": 1, "description": "Iterations"},
                 "precipitation": {"type": "number", "description": "Fluvial rainfall supply multiplier"},

@@ -79,7 +79,7 @@ objects are not promised to round-trip; only the top-level header map is.
 | `albedo` | object | no (v4+) | Albedo layer stack plus `roughness` and `normal` channel settings; schema in [SPEC.md](SPEC.md) section 2.4. Validated against stored textures, masks and splat. |
 | `rivers` | array of object | no (v5+) | `RiverSpec` list, schema in [SPEC.md](SPEC.md) section 2.5; unique names, paths with at least 2 points in `0..=1`, positive width and depth. |
 | `roads` | array of object | no (v5+) | `RoadSpec` list, schema in [SPEC.md](SPEC.md) section 2.5; unique names, paths with at least 2 points, positive width. |
-| `objects` | array of object | no (v5+) | `MeshObject` list, schema in [SPEC.md](SPEC.md) section 2.6; unique names, finite positions, valid primitive or embedded OBJ mesh. |
+| `objects` | array of object | no (v5+) | `MeshObject` list, schema in [SPEC.md](SPEC.md) section 2.6; unique names, finite positions, valid primitive, embedded OBJ mesh or embedded STL mesh (`"type": "stl"`, 1.1.0). |
 | any other key | any JSON | no | Unknown additive top-level fields are ignored on load and preserved on save/migrate. |
 
 ### Channel and payload validation
@@ -122,7 +122,9 @@ Node `kind.type` values: `generator`, `tile` (`cols`, `rows` 1..=16, default 2;
 outputs a heightfield equal to the full-world generator), `scalar`, `mask`,
 `operation`, `erosion`, `thermal`, `process` (`params.operator` is `fluvial`,
 `coastal`, `wind`, `glacial`, `snow` or `debris`), `plugin` (path to `.wasm` or
-`.wat`), `mask_generator`, `mask_operation` and `output`. Exactly one `output`
+`.wat`), `mask_generator` (generator types `slope`, `height`, `curvature`,
+`flow`, `wetness`, `noise`, `painted`, and `protect` with `margin_m` and
+`feather_m` since 1.1.0), `mask_operation` and `output`. Exactly one `output`
 node is required. Connections must reference existing ports with matching
 types (`heightfield`, `scalar`, `mask`, `mask_field`), at most one connection
 per input, and no cycles. Full node parameter schemas are in
@@ -137,7 +139,7 @@ per input, and no cycles. Full node parameter schemas are in
 | 3 | 0.3 (masks, splat) | yes | no (`migrate`) |
 | 4 | 0.4 (textures, albedo) | yes | no (`migrate`) |
 | 5 | 0.5 (rivers, roads, objects) / 0.8 (process, plugin nodes) | yes | no (`migrate`) |
-| 6 | 1.0 (project schema v2) | yes | **yes** |
+| 6 | 1.0 (project schema v2); 1.1 adds additively to the same format | yes | **yes** |
 
 - **Open**: `format::load_project` / `format::load` read envelopes 1 to 6. An
   older file opens with all its data intact; a v1 file has no graph, so the
@@ -164,6 +166,11 @@ per input, and no cycles. Full node parameter schemas are in
   schema v2 and write schema v2. A future schema v3 or envelope 7 would be a
   new documented version that still reads v1-v6; see
   [COMPATIBILITY.md](COMPATIBILITY.md).
+- **Terrane 1.1.0** keeps envelope 6 and `schema_version: 2` unchanged. It adds
+  the `stl` mesh object kind (same embedded `vertices`/`triangles` shape and
+  limits as `obj`) and the `protect` mask generator (`margin_m`, `feather_m`),
+  both inside existing fields, so v1.0.0 files load in 1.1.0 and 1.1.0 files
+  without those additions load in 1.0.0.
 
 ## CLI and MCP
 

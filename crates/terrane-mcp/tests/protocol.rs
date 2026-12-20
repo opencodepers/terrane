@@ -345,8 +345,9 @@ fn maps_skips_missing_and_errors_when_explicit() {
     let out_dir = dir.path().join("maps");
     tool_json("terrane_generate", json!({"out": input, "size": 32}));
     let v = tool_json("terrane_maps", json!({"input": input, "out_dir": out_dir}));
-    assert_eq!(v["files"].as_array().unwrap().len(), 3);
+    assert_eq!(v["files"].as_array().unwrap().len(), 4);
     assert_eq!(v["skipped"].as_array().unwrap().len(), 4);
+    assert!(out_dir.join("normal.png").exists());
     let result = tool_call(
         "terrane_maps",
         json!({"input": input, "out_dir": out_dir, "maps": ["flow"]}),
@@ -359,7 +360,7 @@ fn maps_skips_missing_and_errors_when_explicit() {
 }
 
 #[test]
-fn maps_writes_all_seven_maps_after_erosion() {
+fn maps_writes_all_eight_maps_after_erosion() {
     let dir = tempdir().unwrap();
     let input = dir.path().join("in.terrane");
     let eroded = dir.path().join("er.terrane");
@@ -374,7 +375,10 @@ fn maps_writes_all_seven_maps_after_erosion() {
     );
     let v = tool_json("terrane_maps", json!({"input": eroded, "out_dir": out_dir}));
     let files = v["files"].as_array().unwrap();
-    assert_eq!(files.len(), 7);
+    assert_eq!(files.len(), 8);
+    assert!(files
+        .iter()
+        .any(|f| f.as_str().unwrap().ends_with("normal.png")));
     for f in files {
         let p = Path::new(f.as_str().unwrap());
         assert!(p.exists(), "missing {}", p.display());
@@ -2289,4 +2293,233 @@ fn migrate_tool_upgrades_legacy_fixture_and_info_reports_schema() {
         .as_str()
         .unwrap()
         .contains("bad magic"));
+}
+
+fn mcp_cube_stl(size: f32) -> Vec<u8> {
+    let v = [
+        [0.0f32, 0.0, 0.0],
+        [size, 0.0, 0.0],
+        [size, size, 0.0],
+        [0.0, size, 0.0],
+        [0.0, 0.0, size],
+        [size, 0.0, size],
+        [size, size, size],
+        [0.0, size, size],
+    ];
+    let tris: [[usize; 3]; 12] = [
+        [0, 2, 1],
+        [0, 3, 2],
+        [4, 5, 6],
+        [4, 6, 7],
+        [0, 1, 5],
+        [0, 5, 4],
+        [1, 2, 6],
+        [1, 6, 5],
+        [2, 3, 7],
+        [2, 7, 6],
+        [3, 0, 4],
+        [3, 4, 7],
+    ];
+    let mut bytes = vec![0u8; 80];
+    bytes[..12].copy_from_slice(b"terrane cube");
+    bytes.extend_from_slice(&12u32.to_le_bytes());
+    for t in tris {
+        bytes.extend_from_slice(&[0u8; 12]);
+        for idx in t {
+            for c in v[idx] {
+                bytes.extend_from_slice(&c.to_le_bytes());
+            }
+        }
+        bytes.extend_from_slice(&[0u8; 2]);
+    }
+    bytes
+}
+
+#[test]
+fn protect_mask_and_protected_erosion_via_tools() {
+    let dir = tempdir().unwrap();
+    let input = dir.path().join("in.terrane");
+    tool_json(
+        "terrane_generate",
+        json!({"out": input, "size": 48, "seed": 6}),
+    );
+    let err = tool_call(
+        "terrane_erode",
+        json!({"input": input, "output": dir.path().join("bad.terrane"), "droplets": 100, "protect": true}),
+    );
+    assert_eq!(err["isError"], true);
+    assert!(err["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("river or road"));
+
+    let carved = dir.path().join("carved.terrane");
+    std::fs::copy(&input, &carved).unwrap();
+    let road = tool_json(
+        "terrane_road_carve",
+        json!({"input": carved, "name": "trail", "points": "0.1,0.5;0.9,0.5", "width": 150.0}),
+    );
+    assert_eq!(road["road"], "trail");
+    let generated = tool_json(
+        "terrane_mask_generate",
+        json!({"in": carved, "name": "guard", "type": "protect", "margin_m": 4.0, "feather_m": 10.0}),
+    );
+    assert_eq!(generated["type"], "protect");
+    let project = terrane_core::format::load_project(&carved).unwrap();
+    let guard = project
+        .masks
+        .iter()
+        .find(|m| m.name == "guard")
+        .unwrap()
+        .clone();
+    assert_eq!(guard.data[24 * 48 + 24], 1.0);
+    assert_eq!(guard.data[0], 0.0);
+    let before = project.heightfield.data.clone();
+
+    let eroded = dir.path().join("eroded.terrane");
+    let v = tool_json(
+        "terrane_erode",
+        json!({"input": carved, "output": eroded, "droplets": 3000, "max_steps": 25, "brush_radius": 1.5, "wave_size": 64, "protect": true, "protect_margin_m": 4.0, "protect_feather_m": 10.0}),
+    );
+    assert_eq!(v["protect"], true);
+    let after = terrane_core::format::load_project(&eroded)
+        .unwrap()
+        .heightfield
+        .data;
+    let mut protected_changed = 0;
+    let mut other_changed = 0;
+    for (i, &g) in guard.data.iter().enumerate() {
+        if g == 1.0 {
+            if after[i] != before[i] {
+                protected_changed += 1;
+            }
+        } else if after[i] != before[i] {
+            other_changed += 1;
+        }
+    }
+    assert_eq!(protected_changed, 0);
+    assert!(other_changed > 0);
+
+    let thermal = dir.path().join("thermal.terrane");
+    let v = tool_json(
+        "terrane_thermal",
+        json!({"input": carved, "output": thermal, "iterations": 10, "protect": true}),
+    );
+    assert_eq!(v["protect"], true);
+    let tdata = terrane_core::format::load_project(&thermal)
+        .unwrap()
+        .heightfield
+        .data;
+    for (i, &g) in guard.data.iter().enumerate() {
+        if g == 1.0 {
+            assert_eq!(tdata[i], before[i], "thermal moved protected cell {i}");
+        }
+    }
+
+    let processed = dir.path().join("process.terrane");
+    let v = tool_json(
+        "terrane_process",
+        json!({"input": carved, "output": processed, "operator": "fluvial", "iterations": 3, "protect": true}),
+    );
+    assert_eq!(v["protect"], true);
+    let bad = tool_call(
+        "terrane_mask_generate",
+        json!({"in": carved, "name": "bad", "type": "protect", "margin_m": -5.0}),
+    );
+    assert_eq!(bad["isError"], true);
+}
+
+#[test]
+fn normal_map_tools_generate_and_export_with_strength() {
+    let dir = tempdir().unwrap();
+    let input = dir.path().join("in.terrane");
+    tool_json(
+        "terrane_generate",
+        json!({"out": input, "size": 48, "seed": 3}),
+    );
+    let out_dir = dir.path().join("maps");
+    let v = tool_json(
+        "terrane_maps",
+        json!({"input": input, "out_dir": out_dir, "maps": ["normal"], "normal_strength": 2.5}),
+    );
+    let files = v["files"].as_array().unwrap();
+    assert_eq!(files.len(), 1);
+    let normal = out_dir.join("normal.png");
+    assert!(normal.exists());
+    let strong = std::fs::read(&normal).unwrap();
+    let flat_dir = dir.path().join("maps-flat");
+    tool_json(
+        "terrane_maps",
+        json!({"input": input, "out_dir": flat_dir, "maps": ["normal"], "normal_strength": 0.0}),
+    );
+    assert_ne!(strong, std::fs::read(flat_dir.join("normal.png")).unwrap());
+
+    let exp = dir.path().join("normal-export.png");
+    let v = tool_json(
+        "terrane_export",
+        json!({"input": input, "output": exp, "format": "png8", "map": "normal", "normal_strength": 1.5}),
+    );
+    assert_eq!(v["map"], "normal");
+    assert!(exp.exists());
+    let exr = dir.path().join("normal.exr");
+    let v = tool_json(
+        "terrane_export",
+        json!({"input": input, "output": exr, "format": "exr16", "map": "normal"}),
+    );
+    assert_eq!(v["map"], "normal");
+    assert_eq!(v["channels"], 3);
+    let bad = tool_call(
+        "terrane_maps",
+        json!({"input": input, "out_dir": dir.path().join("bad"), "maps": ["normal"], "normal_strength": 99.0}),
+    );
+    assert_eq!(bad["isError"], true);
+}
+
+#[test]
+fn object_add_imports_stl_via_tool() {
+    let dir = tempdir().unwrap();
+    let input = dir.path().join("in.terrane");
+    tool_json(
+        "terrane_generate",
+        json!({"out": input, "size": 48, "seed": 5}),
+    );
+    let stl = dir.path().join("monument.stl");
+    std::fs::write(&stl, mcp_cube_stl(4.0)).unwrap();
+    let v = tool_json(
+        "terrane_object_add",
+        json!({"input": input, "name": "monument", "kind": "stl", "stl_path": stl, "position": [0.5, 0.5]}),
+    );
+    assert_eq!(v["object"]["kind"]["type"], "stl");
+    assert_eq!(v["object"]["vertices"], 8);
+    assert_eq!(v["object"]["triangles"], 12);
+    assert_eq!(v["object_count"], 1);
+    let info = tool_json("terrane_info", json!({"input": input}));
+    assert_eq!(info["objects"][0]["kind"]["type"], "stl");
+
+    let err = tool_call(
+        "terrane_object_add",
+        json!({"input": input, "name": "missing", "kind": "stl", "position": [0.5, 0.5]}),
+    );
+    assert_eq!(err["isError"], true);
+    assert!(
+        err["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("stl_path"),
+        "{err}"
+    );
+    let corrupt = dir.path().join("bad.stl");
+    std::fs::write(&corrupt, b"solid x\nendsolid x\n").unwrap();
+    let err = tool_call(
+        "terrane_object_add",
+        json!({"input": input, "name": "bad", "kind": "stl", "position": [0.5, 0.5], "stl_path": corrupt}),
+    );
+    assert_eq!(err["isError"], true);
+    assert!(
+        err["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("no facets"),
+        "{err}"
+    );
 }

@@ -5,9 +5,11 @@
 //! and then combined with deterministic operations. Splat maps store one
 //! normalized weight plane per material; weights in a cell sum to 1.
 
+use crate::carve::{RiverSpec, RoadSpec};
 use crate::heightfield::Heightfield;
 use crate::maps::{write_gray8, write_rgb8};
 use crate::noise::{fbm2, smoothstep};
+use crate::protect;
 use crate::{Result, TerraneError};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -131,6 +133,20 @@ pub enum MaskGenerator {
         /// Name of the stored mask layer.
         name: String,
     },
+    /// Erosion protection mask for the project's stored rivers and roads.
+    ///
+    /// Values are 1 over carved river channels and road surfaces (plus banks,
+    /// shoulders, `margin_m` and `feather_m`) and fade to 0 outside. Connect it
+    /// to an erosion, thermal or process node's mask input to keep carved
+    /// roads and rivers from eroding away.
+    Protect {
+        /// Extra corridor width in metres (default 0).
+        #[serde(default)]
+        margin_m: f32,
+        /// Fade distance outside the corridor in metres (default 12).
+        #[serde(default = "default_protect_feather")]
+        feather_m: f32,
+    },
 }
 
 fn default_one() -> f32 {
@@ -160,6 +176,9 @@ fn default_noise_freq() -> f32 {
 fn default_noise_octaves() -> u32 {
     5
 }
+fn default_protect_feather() -> f32 {
+    protect::DEFAULT_PROTECT_FEATHER_M
+}
 
 impl Default for MaskGenerator {
     fn default() -> Self {
@@ -185,6 +204,7 @@ impl MaskGenerator {
             MaskGenerator::Wetness { .. } => "wetness",
             MaskGenerator::Noise { .. } => "noise",
             MaskGenerator::Painted { .. } => "painted",
+            MaskGenerator::Protect { .. } => "protect",
         }
     }
 
@@ -278,6 +298,12 @@ impl MaskGenerator {
                     ));
                 }
             }
+            MaskGenerator::Protect {
+                margin_m,
+                feather_m,
+            } => {
+                protect::validate_protect(*margin_m, *feather_m)?;
+            }
         }
         Ok(())
     }
@@ -295,6 +321,23 @@ impl MaskGenerator {
         height: usize,
         meta: &crate::Meta,
         painted: &[MaskLayer],
+    ) -> Result<MaskLayer> {
+        self.generate_with_context(name, hf, width, height, meta, painted, &[], &[])
+    }
+
+    /// Evaluate the generator with project river and road context available
+    /// to the `protect` generator. Deterministic for any thread count.
+    #[allow(clippy::too_many_arguments)]
+    pub fn generate_with_context(
+        &self,
+        name: &str,
+        hf: Option<&Heightfield>,
+        width: usize,
+        height: usize,
+        meta: &crate::Meta,
+        painted: &[MaskLayer],
+        rivers: &[RiverSpec],
+        roads: &[RoadSpec],
     ) -> Result<MaskLayer> {
         self.validate()?;
         let cells = width * height;
@@ -397,6 +440,18 @@ impl MaskGenerator {
                 }
                 found.data.iter().map(|v| v.clamp(0.0, 1.0)).collect()
             }
+            MaskGenerator::Protect {
+                margin_m,
+                feather_m,
+            } => protect::protect_mask_grid(
+                width,
+                height,
+                meta.world_size_m,
+                rivers,
+                roads,
+                *margin_m,
+                *feather_m,
+            )?,
         };
         let _ = meta;
         if data.len() != cells {

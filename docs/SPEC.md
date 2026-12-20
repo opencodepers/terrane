@@ -1,6 +1,6 @@
-# Terrane specification (v1.0.0)
+# Terrane specification (v1.1.0)
 
-This document describes what Terrane 1.0.0 stores, computes and guarantees. It
+This document describes what Terrane 1.1.0 stores, computes and guarantees. It
 matches the code in `crates/terrane-core`, `crates/terrane-render`,
 `crates/terrane-cli`, `crates/terrane-mcp` and `crates/terrane-app`.
 
@@ -153,9 +153,11 @@ Example channel list for that header: `["height", "erosion", "deposition",
   `{"type": "box", "width", "depth", "height"}`,
   `{"type": "cylinder", "radius", "height", "segments"}`,
   `{"type": "cone", "radius", "height", "segments"}` (segments 3 to 256) or
-  `{"type": "obj", "vertices": [[x,y,z],...], "triangles": [[a,b,c],...]}`
-  with at most 200,000 vertices and 400,000 triangles. OBJ vertices and
-  triangles are embedded in the header.
+  `{"type": "obj", "vertices": [[x,y,z],...], "triangles": [[a,b,c],...]}` or
+  `{"type": "stl", "vertices": [[x,y,z],...], "triangles": [[a,b,c],...]}`
+  with at most 200,000 vertices and 400,000 triangles. OBJ and STL vertices
+  and triangles are embedded in the header; STL is imported from binary or
+  ASCII files (1.1.0).
 - Headers in version 4 or older containing `rivers`, `roads` or `objects` are
   rejected. Payload channels and texture bytes are unchanged from v4.
 
@@ -220,7 +222,7 @@ Node kinds and ports:
 | `operation` | `op`: any operation object from section 3 (`add`, `multiply`, `blend`, `min`, `max`, `clamp`, `curve`, `levels`, `invert`, `autolevel`) | `height` (heightfield), `mask` (mask_field, optional) plus, by op: `add`/`multiply` add `layer` (heightfield) and `scale` (scalar); `blend` adds `layer` (heightfield) and `amount` (mask); `min`/`max` add `layer` (heightfield); `clamp` adds `min` (mask) and `max` (mask) | `height` (heightfield) |
 | `erosion` | `params`: `ErosionParams` from section 4 (optional, defaults apply when omitted) | `height` (heightfield), `mask` (mask_field, optional) | `height` (heightfield) plus the four erosion maps |
 | `thermal` | `params`: `ThermalParams` from section 5 (optional), `strata`: optional layer count `1..=512` | `height` (heightfield), `mask` (mask_field, optional) | `height` (heightfield) |
-| `mask_generator` | `generator`: a mask generator object from section 2.3 | `height` (heightfield) for slope, height, curvature, flow and wetness; none for noise and painted | `mask` (mask_field) |
+| `mask_generator` | `generator`: a mask generator object from section 2.3 | `height` (heightfield) for slope, height, curvature, flow and wetness; none for noise, painted and protect | `mask` (mask_field) |
 | `mask_operation` | `op`: a mask operation object from section 2.3 | `a` (mask_field); `combine` also needs `b` (mask_field) | `mask` (mask_field) |
 | `output` | none | `height` (heightfield) | none |
 
@@ -308,6 +310,7 @@ Mask generator objects are tagged by `type`:
 | `wetness` | `radius` (default 3, 0..=64) | Stored wetness map when present; otherwise the D8 flow mask blurred by the separable box blur |
 | `noise` | `seed` (default 1), `frequency` (default 4), `octaves` (1..=24, default 5), `lacunarity` (> 1, default 2), `gain` (0..=1, default 0.5), `offset` (default 0) | fBm noise mapped to `0.5 + 0.5 * n + offset`, clamped to `0..=1` |
 | `painted` | `name` of a stored mask layer | Copy of that layer; missing layer is an error |
+| `protect` | `margin_m` (default 0, >= 0), `feather_m` (default 12, >= 0) | Erosion protection corridor (1.1.0): 1 inside each enabled river corridor (half `width` + `bank_falloff`) and road corridor (half `width` + `shoulder`), widened by `margin_m` and fading to 0 over `feather_m`; needs project rivers and roads context (`run_with_context`), empty context gives all zeros |
 
 Mask operation objects are tagged by `op`:
 
@@ -441,7 +444,13 @@ side quads plus a triangle fan for each cap. Cone: `segments` side triangles
 and a base fan. OBJ import (`parse_obj`, `load_obj_file`) reads `v` and `f`
 faces (tokens `v`, `v/vt`, `v//vn`, `v/vt/vn`, negative indices, polygons
 fanned into triangles), embeds vertices and triangles, and rejects malformed
-indices, non-finite coordinates and oversized meshes.
+indices, non-finite coordinates and oversized meshes. STL import (1.1.0,
+`parse_stl`, `load_stl_file`) reads binary STL (80-byte header, triangle count,
+50 bytes per facet) and ASCII STL (`solid`/`facet normal`/`outer loop`/
+`vertex`/`endloop`/`endfacet`) and merges identical vertex positions so shared
+corners are stored once. Both reject truncated files, missing facets,
+non-finite coordinates, wrong vertex counts and meshes above 200,000 vertices
+or 400,000 triangles with clear `invalid input:` messages.
 
 World placement: scale locally by `scale`, rotate around Y by yaw
 `rotation_deg`, then translate. The base Y is the bilinear terrain height at
@@ -500,15 +509,24 @@ library. Formats:
 | --- | --- | --- | --- |
 | `exr16` | OpenEXR 2.0, scanline, NO_COMPRESSION | IEEE binary16 half float | 1 channel `Y` or 3 channels `B`,`G`,`R` sorted alphabetically |
 | `exr32` | OpenEXR 2.0, scanline, NO_COMPRESSION | IEEE binary32 float | Same channel layout |
-| `tiff16` | Classic little-endian TIFF, one strip per row | 16-bit unsigned integer | Height, shaded and colour maps only |
-| `tiff32` | Classic little-endian TIFF, one strip per row | IEEE binary32 float | Height, shaded, colour and derivative maps |
-| `geotiff16` | `tiff16` plus GeoTIFF tags | 16-bit unsigned integer | Height, shaded and colour maps |
-| `geotiff32` | `tiff32` plus GeoTIFF tags | IEEE binary32 float | Height, shaded, colour and derivative maps |
+| `tiff16` | Classic little-endian TIFF, one strip per row | 16-bit unsigned integer | Height, shaded, colour and normal maps |
+| `tiff32` | Classic little-endian TIFF, one strip per row | IEEE binary32 float | Height, shaded, colour, normal and derivative maps |
+| `geotiff16` | `tiff16` plus GeoTIFF tags | 16-bit unsigned integer | Height, shaded, colour and normal maps |
+| `geotiff32` | `tiff32` plus GeoTIFF tags | IEEE binary32 float | Height, shaded, colour, normal and derivative maps |
+
+Normal map (1.1.0): `maps::normal_map(hf, strength)` computes a tangent-space
+normal per cell from central height differences with tangent `T` east (`+X`,
+red) and bitangent `B` north (`+Y`, green): `n = normalize(-dhdx * s, 1,
+-dhdz * s)` where `s = strength` (`0..=16`, default 1.0). A flat cell encodes
+to `128,128,255`; a surface rising to the east tilts west so red is below 128.
+Values are stored as 8-bit RGB. `MapKind::Normal` accepts `normal`, `normalmap`
+and `normal_map`; CLI and MCP use `--normal-strength` / `normal_strength`.
 
 Map channels: `height` is the normalized grid value (`0..1`, multiply by
 `height_scale_m` for metres); `flow`, `erosion`, `deposition` and `wetness`
 are the raw stored float values and require erosion maps; `shaded` and
-`colour` are the 8-bit map values scaled to `0..1` in three channels. EXR
+`colour` are the 8-bit map values scaled to `0..1` in three channels; `normal`
+(1.1.0) is the tangent-space normal map as RGB values in `0..1`. EXR
 headers include `channels`, `compression` (0), `dataWindow`, `displayWindow`,
 `lineOrder` (0), `pixelAspectRatio`, `screenWindowCenter`, `screenWindowWidth`
 and a `comments` string. Scanline chunks are 4-byte aligned and the offset
@@ -984,9 +1002,16 @@ in the graph header. Details and limits are in `docs/EROSION.md`,
 | `debris` | `iterations` 16, `initiation_angle_deg` 32, `deposition_angle_deg` 12, `yield_strength` 0.3, `flow_rate` 0.35, `entrainment` 0.6, `deposition_rate` 0.35, `max_entrainment` 0.02, `seed` | erosion, deposition, flow, wetness |
 
 Each operator validates its parameters and an optional mask in `0..=1`; mask 0
-protects a cell. All four maps are normalized to `0..=1`; `ProcessReport`
-returns `operator`, `eroded_cells`, `deposited_cells`, `total_erosion` and
-`total_deposition`.
+protects a cell. Since 1.1.0 every operator also scales deposition and snow
+accumulation by the mask at the receiving cell, and debris flow passes
+sediment through fully protected cells, so a zero mask leaves the cell height
+unchanged even when unprotected upstream cells deliver material. The 1.1.0
+`protect` mask generator builds this mask from stored river and road corridors
+(combined with an explicit mask as `base * (1 - protect)`); the graph uses
+`NodeGraph::run_with_context` to supply project rivers and roads to
+`mask_generator` nodes. All four maps are normalized to `0..=1`;
+`ProcessReport` returns `operator`, `eroded_cells`, `deposited_cells`,
+`total_erosion` and `total_deposition`.
 
 ### 10.2 Plugin node kind and ABI v1
 

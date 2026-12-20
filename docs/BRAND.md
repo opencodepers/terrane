@@ -166,6 +166,48 @@ The Prompt panel follows the same surfaces and typography.
   connection counts and every wrapped step. The `editor-prompt.png` showcase
   snapshot shows an unapplied offline mountain-and-river proposal.
 
+## Editor look (v1.1.0): GitHub Primer
+
+Terrane 1.1.0 replaces the hand-rolled editor chrome with GitHub Primer while
+keeping the Meridian palette for terrain, maps and renders.
+
+- **Tokens.** `crates/terrane-app/src/theme.rs` ports the `@primer/primitives`
+  9.1.1 functional roles for dark and light themes: `canvas.default`,
+  `canvas.inset`, `canvas.subtle`, `canvas.overlay`, `fg.default`, `fg.muted`,
+  `fg.onEmphasis`, `fg.accent`, `fg.success`, `fg.attention`, `fg.danger`,
+  `border.default`, `border.muted`, `border.emphasis`, `border.accent*` and
+  the accent/success/attention/danger emphasis fills, plus action and control
+  states. Spacing uses Primer's 4px grid (`4, 8, 12, 16, 24`), borders are
+  1px hairlines (`BORDER_THIN`) or 2px focus rings (`BORDER_THICK`), and radii
+  follow Primer's small/medium/large scale.
+- **Components.** Every panel and widget is drawn as a Primer component:
+  canvas and inset panel surfaces, 1px borders, rounded buttons in default,
+  primary (green emphasis) and danger styles, quiet icon buttons, accent focus
+  outlines on selected tools, nodes and rows, inset list rows and subtle
+  header labels. The top bar, left parameter/tool panel, viewport overlays
+  (Masks/Splats, Colour/Texture, carve rows), Objects panel, Prompt panel,
+  node graph canvas and status bar all use the same theme.
+- **Light/dark toggle.** A working theme toggle button sits in the top bar
+  (sun/moon Octicon) and on `Ctrl+Shift+T`; `terrane-app --theme light|dark`
+  selects the theme for snapshots and startup, and the editor state keeps
+  `theme` (default dark) in undo-independent UI state. The terrain viewport
+  keeps its Meridian data colours; only the chrome switches.
+- **Type.** Inter 4.1 regular and semibold TTFs are vendored under
+  `crates/terrane-app/assets/` (with `Inter-LICENSE.txt`, SIL OFL 1.1) and
+  rasterised at 12, 14, 16 and 20px through `fontdue`. No system font, web
+  font or bitmap glyph set is used.
+- **Icons.** 46 real `@primer/octicons` 19.11.0 16px SVG paths are embedded in
+  `crates/terrane-app/src/icons.rs`, parsed, supersampled and rasterised into
+  an R8 atlas bound as a texture. Tools, file actions, node kinds, panel
+  buttons, the theme toggle and status icons all draw Octicons; there are no
+  typed glyphs or emoji as icons.
+- **Snapshots.** `editor.png`, `editor-graph.png`, `editor-min.png`,
+  `editor-mask.png`, `editor-splat.png`, `editor-texture.png`,
+  `editor-textured.png`, `editor-river.png`, `editor-road.png`,
+  `editor-objects.png`, `editor-prompt.png`, `editor-full-node-set.png`,
+  `editor-tile-node.png` and `splat-terrain.png` are re-rendered in the Primer
+dark theme; `editor-light.png` shows the Primer light theme.
+
 ## Interchange and tiles (v0.7.0)
 
 Version 0.7.0 adds no new editor controls, so the editor look is unchanged

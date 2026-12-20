@@ -1404,6 +1404,7 @@ impl MeshObjectKind {
             MeshObjectKind::Cylinder { .. } => "cylinder",
             MeshObjectKind::Cone { .. } => "cone",
             MeshObjectKind::Obj { .. } => "obj",
+            MeshObjectKind::Stl { .. } => "stl",
         }
     }
 }

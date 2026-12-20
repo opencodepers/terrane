@@ -77,6 +77,9 @@ Run hydraulic erosion and store erosion, deposition, flow and wetness maps.
 | `preset` | string | Erosion preset name |
 | `droplets`, `seed`, `max_steps`, `wave_size` | integer | Droplet count and controls |
 | `inertia`, `capacity`, `erosion_rate`, `deposition_rate`, `evaporation`, `gravity`, `min_slope`, `brush_radius` | number | Erosion parameters |
+| `mask` | string | Stored mask layer name or grayscale mask PNG |
+| `protect` | boolean | Protect stored river and road corridors (1.1.0); requires an enabled river or road |
+| `protect_margin_m`, `protect_feather_m` | number | Protection corridor margin (default 0) and feather (default 12) in metres |
 
 ### terrane_thermal
 
@@ -90,6 +93,8 @@ Run thermal erosion (talus relaxation) with optional hardness.
 | `rate` | number | Relaxation rate (default 0.5) |
 | `hardness_png` | string | Grayscale hardness PNG matching the grid |
 | `strata_layers` | integer | Procedural strata layers (1..512) |
+| `mask` | string | Stored mask layer name or grayscale mask PNG |
+| `protect`, `protect_margin_m`, `protect_feather_m` | boolean, number, number | Same protection corridor as `terrane_erode` (1.1.0) |
 
 ### terrane_migrate
 
@@ -130,8 +135,12 @@ Write 2D PNG maps.
 | Argument | Type | Meaning |
 | --- | --- | --- |
 | `input`, `out_dir` | string, required | Input file and output directory |
-| `maps` | array | Subset of `height`, `shaded`, `colour`, `flow`, `erosion`, `deposition`, `wetness` |
+| `maps` | array | Subset of `height`, `shaded`, `colour`, `normal`, `flow`, `erosion`, `deposition`, `wetness` |
+| `normal_strength` | number | Normal-map strength `0..=16` (default 1.0, 1.1.0) |
 | `grey` | boolean | Grayscale for derivative maps |
+
+The default map list writes eight PNGs after erosion, including `normal.png`
+(OpenGL-convention tangent-space normal map; flat ground is `128,128,255`).
 
 ### terrane_export
 
@@ -149,7 +158,8 @@ See [INTERCHANGE.md](INTERCHANGE.md) for headers and limits.
 | --- | --- | --- |
 | `input`, `output` | string, required | Paths |
 | `format` | string, required | `png16`, `png8`, `raw16`, `raw32`, `obj`, `stl`, `exr16`, `exr32`, `tiff16`, `tiff32`, `geotiff16`, `geotiff32` |
-| `map` | string | Map for `png8` and raster formats (`height` default for rasters) |
+| `map` | string | Map for `png8` and raster formats (`height` default for rasters); `normal` is supported in `png8`, EXR, TIFF and GeoTIFF (1.1.0) |
+| `normal_strength` | number | Normal-map strength `0..=16` (default 1.0) for `--map normal` |
 | `origin_x`, `origin_y` | number | GeoTIFF top-left tiepoint in metres (default 0) |
 | `pixel_size` | number | GeoTIFF pixel size in metres (default `world_size_m / width`) |
 | `stride` | integer | Mesh vertex stride |
@@ -237,10 +247,11 @@ and save it in the project (project schema v2 / envelope 6; older v1 to v5 files
 | --- | --- | --- |
 | `in`, `out` | string | Input project; `out` defaults to `in` |
 | `name` | string, required | Mask layer to create or replace |
-| `type` | string, required | `slope`, `height`, `curvature`, `flow`, `wetness`, `noise`, `painted` |
+| `type` | string, required | `slope`, `height`, `curvature`, `flow`, `wetness`, `noise`, `painted`, `protect` |
 | `min_deg`, `max_deg`, `low`, `high`, `strength`, `radius` | number/integer | Generator parameters |
 | `seed`, `frequency`, `octaves`, `lacunarity`, `gain`, `offset` | number/integer | Noise parameters |
 | `painted` | string | Source mask name for `painted` |
+| `margin_m`, `feather_m` | number | Protection corridor margin (default 0) and feather (default 12) metres for `protect` (1.1.0), which needs an enabled stored river or road |
 
 The result has `output`, `width`, `height`, `name`, `type`, `mask` stats
 (`name`, `min`, `max`, `mean`), `mask_count` and `masks`.
@@ -515,13 +526,14 @@ by `terrane_render` and included in OBJ/STL exports. `output` defaults to
 | `input` | string, required | Input `.terrane` project |
 | `output` | string | Output path (default: in place) |
 | `name` | string, required | Unique object name (must not contain `:`) |
-| `kind` | `box`, `cylinder`, `cone`, `obj` | Object shape |
+| `kind` | `box`, `cylinder`, `cone`, `obj`, `stl` | Object shape |
 | `position` | `[x, y]` or string `"x,y"` | Normalized placement on the terrain |
 | `width`, `depth` | number | Box dimensions in metres (default 10 each) |
 | `height` | number | Box/cylinder/cone height in metres (default 10 box, 12 cylinder/cone) |
 | `radius` | number | Cylinder/cone radius in metres (default 5) |
 | `segments` | integer | Cylinder/cone radial segments 3..256 (default 16) |
 | `obj_path` | string | Wavefront OBJ file for kind `obj` (vertices and triangles are embedded) |
+| `stl_path` | string | Binary or ASCII STL file for kind `stl` (vertices deduplicated and embedded; alias `stl`; 1.1.0) |
 | `rotation` | number | Yaw around Y in degrees (default 0) |
 | `scale` | number | Uniform scale (default 1) |
 | `offset` | number | Extra vertical offset in metres after snapping (default 0) |
@@ -654,8 +666,9 @@ printf '%s\n' \
 Run one of six extended deterministic processes on a `.terrane` project schema v2 file.
 Required arguments: `input`, `output`, `operator` (`fluvial`, `coastal`,
 `wind`, `glacial`, `snow`, `debris`). Optional: `mask` (stored mask layer
-name or grayscale PNG path), `seed` (default: project metadata seed),
-`iterations`, and the operator parameters with the same names as the CLI long
+name or grayscale PNG path), `protect`, `protect_margin_m`, `protect_feather_m`
+(protect stored river and road corridors; 1.1.0), `seed` (default: project
+metadata seed), `iterations`, and the operator parameters with the same names as the CLI long
 flags in snake_case (`precipitation`, `erodibility`, `m`, `n`, `dt`,
 `deposition_rate`, `max_incision`, `sea_level`, `wave_azimuth_deg`,
 `wave_height_m`, `wave_power`, `max_erosion`, `wind_azimuth_deg`, `strength`,
@@ -664,7 +677,7 @@ flags in snake_case (`precipitation`, `erodibility`, `m`, `n`, `dt`,
 `initiation_angle_deg`, `deposition_angle_deg`, `yield_strength`, `flow_rate`,
 `entrainment`, `max_entrainment`). The result adds `process` (`operator`,
 `eroded_cells`, `deposited_cells`, `total_erosion`, `total_deposition`),
-`params` and `mask` to the usual project report. `.terrane` project schema v2 is kept and all
+`params`, `mask` and `protect` to the usual project report. `.terrane` project schema v2 is kept and all
 four maps are stored. Unknown operators return a clear error. Parameters and
 limits are in [EROSION.md](EROSION.md).
 

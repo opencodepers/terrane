@@ -6,6 +6,8 @@
 
 mod editor;
 mod font;
+mod icons;
+mod theme;
 mod ui;
 
 use editor::{
@@ -24,7 +26,11 @@ use terrane_core::generator::{Generator, Op};
 use terrane_core::graph::{Endpoint, Node, NodeKind, PortType};
 use terrane_core::mask::{MaskGenerator, MaskOp};
 use terrane_render::{objects_from_meshes, LiveTerrain, RenderMode, RenderOptions};
-use ui::{col, col_a, colours, UiRenderer};
+use theme::{
+    Theme, ThemeMode, BORDER_THICK, BORDER_THIN, FONT_BODY, FONT_SMALL, FONT_TITLE_SMALL,
+    RADIUS_LARGE, RADIUS_MEDIUM, RADIUS_SMALL, WEIGHT_REGULAR, WEIGHT_SEMIBOLD,
+};
+use ui::{col, col4, UiRenderer};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
@@ -348,6 +354,7 @@ enum ObjectsAction {
     AddCylinder,
     AddCone,
     ImportObj,
+    ImportStl,
     Place,
     Remove,
     ToggleSnap,
@@ -359,11 +366,12 @@ enum ObjectsAction {
     OffsetPlus,
 }
 
-const OBJECTS_ACTIONS: [ObjectsAction; 13] = [
+const OBJECTS_ACTIONS: [ObjectsAction; 14] = [
     ObjectsAction::AddBox,
     ObjectsAction::AddCylinder,
     ObjectsAction::AddCone,
     ObjectsAction::ImportObj,
+    ObjectsAction::ImportStl,
     ObjectsAction::Place,
     ObjectsAction::Remove,
     ObjectsAction::ToggleSnap,
@@ -434,6 +442,7 @@ fn objects_action_label(action: ObjectsAction, editor: &Editor) -> String {
         ObjectsAction::AddCylinder => "Add cylinder".into(),
         ObjectsAction::AddCone => "Add cone".into(),
         ObjectsAction::ImportObj => "Import OBJ".into(),
+        ObjectsAction::ImportStl => "Import STL".into(),
         ObjectsAction::Place => "Place (click)".into(),
         ObjectsAction::Remove => "Remove".into(),
         ObjectsAction::ToggleSnap => match sel {
@@ -579,19 +588,21 @@ enum MaskAction {
     Assign,
     GenNoise,
     GenHeight,
+    GenProtect,
     Invert,
     Blur,
     AddMaskNode,
     AddMaskOp,
 }
 
-const MASK_ACTIONS: [MaskAction; 10] = [
+const MASK_ACTIONS: [MaskAction; 11] = [
     MaskAction::CycleView,
     MaskAction::CycleMask,
     MaskAction::CycleMaterial,
     MaskAction::Assign,
     MaskAction::GenNoise,
     MaskAction::GenHeight,
+    MaskAction::GenProtect,
     MaskAction::Invert,
     MaskAction::Blur,
     MaskAction::AddMaskNode,
@@ -603,7 +614,7 @@ fn mask_panel_rect(l: &Layout) -> Rect {
         x: l.viewport.x + 12.0,
         y: l.viewport.y + 12.0,
         w: (l.viewport.w - 24.0).clamp(60.0, 420.0),
-        h: 26.0 + 5.0 * 28.0 + 10.0,
+        h: 26.0 + 6.0 * 28.0 + 10.0,
     }
 }
 
@@ -649,6 +660,7 @@ fn mask_action_label(action: MaskAction, editor: &Editor) -> String {
         MaskAction::Assign => "Assign mat".into(),
         MaskAction::GenNoise => "New noise".into(),
         MaskAction::GenHeight => "New height".into(),
+        MaskAction::GenProtect => "Protect roads/rivers".into(),
         MaskAction::Invert => "Invert mask".into(),
         MaskAction::Blur => "Blur mask".into(),
         MaskAction::AddMaskNode => "Mask gen node".into(),
@@ -773,9 +785,10 @@ enum TopAction {
     Prompt,
     Render,
     Export,
+    Theme,
 }
 
-const TOP_ACTIONS: [TopAction; 11] = [
+const TOP_ACTIONS: [TopAction; 12] = [
     TopAction::New,
     TopAction::Open,
     TopAction::Save,
@@ -787,22 +800,28 @@ const TOP_ACTIONS: [TopAction; 11] = [
     TopAction::Prompt,
     TopAction::Render,
     TopAction::Export,
+    TopAction::Theme,
 ];
 
+/// Compact top bar uses icon-only buttons below this window width.
+fn top_compact(width: f32) -> bool {
+    width < 1360.0
+}
+
 fn top_rects(width: f32) -> Vec<(TopAction, Rect)> {
-    // Compact widths keep all 11 actions clear of the file info at 960 px;
-    // wider windows use the roomier set.
-    let (widths, mut x) = if width < 1100.0 {
+    // Compact widths keep all 12 actions clear of the file info at 960 px;
+    // wider windows use the roomier icon-and-label set.
+    let (widths, mut x) = if top_compact(width) {
         (
             vec![
-                40.0, 44.0, 44.0, 48.0, 42.0, 42.0, 60.0, 40.0, 56.0, 58.0, 56.0,
+                28.0, 28.0, 28.0, 28.0, 28.0, 28.0, 74.0, 28.0, 78.0, 78.0, 78.0, 28.0,
             ],
-            116.0,
+            112.0,
         )
     } else {
         (
             vec![
-                60.0, 64.0, 64.0, 68.0, 64.0, 64.0, 84.0, 58.0, 74.0, 72.0, 72.0,
+                68.0, 74.0, 72.0, 72.0, 72.0, 72.0, 82.0, 64.0, 88.0, 84.0, 82.0, 76.0,
             ],
             140.0,
         )
@@ -813,14 +832,38 @@ fn top_rects(width: f32) -> Vec<(TopAction, Rect)> {
             *action,
             Rect {
                 x,
-                y: 9.0,
+                y: 8.0,
                 w,
-                h: 30.0,
+                h: 32.0,
             },
         ));
-        x += w + 6.0;
+        x += w + 4.0;
     }
     out
+}
+
+/// Real Octicon used by each top bar action.
+fn top_icon(action: TopAction, editor: &Editor) -> &'static str {
+    match action {
+        TopAction::New => "file",
+        TopAction::Open => "file-directory",
+        TopAction::Save => "download",
+        TopAction::Clear => "trash",
+        TopAction::Undo => "undo",
+        TopAction::Redo => "redo",
+        TopAction::Mode => "paintbrush",
+        TopAction::Eval => "play",
+        TopAction::Prompt => "light-bulb",
+        TopAction::Render => "image",
+        TopAction::Export => "upload",
+        TopAction::Theme => {
+            if editor.theme == ThemeMode::Dark {
+                "sun"
+            } else {
+                "moon"
+            }
+        }
+    }
 }
 
 fn top_label(action: TopAction, editor: &Editor) -> &'static str {
@@ -842,7 +885,23 @@ fn top_label(action: TopAction, editor: &Editor) -> &'static str {
         TopAction::Prompt => "Prompt",
         TopAction::Render => "Render",
         TopAction::Export => "Export",
+        TopAction::Theme => {
+            if editor.theme == ThemeMode::Dark {
+                "Light"
+            } else {
+                "Dark"
+            }
+        }
     }
+}
+
+/// True when a top bar button shows only its icon in compact mode.
+fn top_icon_only(action: TopAction, width: f32) -> bool {
+    top_compact(width)
+        && !matches!(
+            action,
+            TopAction::Mode | TopAction::Prompt | TopAction::Render | TopAction::Export
+        )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1957,6 +2016,7 @@ enum ModalKind {
     Open,
     Save,
     ImportObj,
+    ImportStl,
     Render,
     Export,
 }
@@ -2211,6 +2271,233 @@ fn render_frame(
     ui.render(device, queue, encoder, target_view);
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BtnKind {
+    Default,
+    Primary,
+    Danger,
+    Selected,
+}
+
+/// Real Octicon used by each viewport tool.
+fn tool_icon(tool: Tool) -> &'static str {
+    match tool {
+        Tool::Orbit => "telescope",
+        Tool::Raise => "arrow-up",
+        Tool::Lower => "arrow-down",
+        Tool::Smooth => "iterations",
+        Tool::Flatten => "horizontal-rule",
+        Tool::PaintMask => "paintbrush",
+        Tool::PaintSplat => "apps",
+        Tool::River => "graph",
+        Tool::Road => "milestone",
+        Tool::Object => "package",
+    }
+}
+
+/// Real Octicon used by each node palette entry.
+fn palette_icon(name: &str) -> &'static str {
+    match name {
+        "generator" => "zap",
+        "operation" => "gear",
+        "erosion" => "graph",
+        "thermal" => "flame",
+        "process" => "iterations",
+        "plugin" => "plug",
+        "tile" => "table",
+        "output" => "arrow-right",
+        "scalar" => "hash",
+        "mask" => "paintbrush",
+        _ => "play",
+    }
+}
+
+/// Draw a Primer button (radius 6px, 1px border, 12px semibold label).
+#[allow(clippy::too_many_arguments)]
+fn draw_button(
+    ui: &mut UiRenderer,
+    t: &Theme,
+    r: Rect,
+    s: f32,
+    label: Option<&str>,
+    icon: Option<&str>,
+    kind: BtnKind,
+    hovered: bool,
+    enabled: bool,
+) {
+    if r.w <= 0.0 || r.h <= 0.0 {
+        return;
+    }
+    let rr = r.scaled(s);
+    let (bg, border, fg, icon_fg) = if !enabled {
+        match kind {
+            BtnKind::Primary => (
+                col4(t.btn_primary_bg_disabled),
+                col4(t.btn_primary_bg_disabled),
+                col4(t.btn_primary_fg_disabled),
+                col4(t.btn_primary_fg_disabled),
+            ),
+            _ => (
+                col4(t.bg_disabled),
+                col4(t.border_disabled),
+                col4(t.fg_disabled),
+                col4(t.fg_disabled),
+            ),
+        }
+    } else {
+        match kind {
+            BtnKind::Primary => (
+                col4(if hovered {
+                    t.btn_primary_hover
+                } else {
+                    t.btn_primary_bg
+                }),
+                col4(t.btn_primary_bg),
+                col4(t.btn_primary_fg),
+                col4(t.btn_primary_fg),
+            ),
+            BtnKind::Danger => {
+                if hovered {
+                    (
+                        col4(t.btn_danger_hover),
+                        col4(t.btn_danger_hover),
+                        col4(t.btn_danger_fg_hover),
+                        col4(t.btn_danger_fg_hover),
+                    )
+                } else {
+                    (
+                        col4(t.btn_danger_bg),
+                        col4(t.btn_danger_border),
+                        col4(t.btn_danger_fg),
+                        col4(t.btn_danger_fg),
+                    )
+                }
+            }
+            BtnKind::Selected => (
+                col4(if hovered {
+                    t.btn_default_hover
+                } else {
+                    t.bg_accent_muted
+                }),
+                col4(t.border_accent_muted),
+                col4(t.fg_accent),
+                col4(t.fg_accent),
+            ),
+            BtnKind::Default => (
+                col4(if hovered {
+                    t.btn_default_hover
+                } else {
+                    t.btn_default_bg
+                }),
+                col4(t.btn_default_border),
+                col4(t.btn_default_fg),
+                col4(t.btn_default_fg),
+            ),
+        }
+    };
+    ui.rounded_rect(rr.x, rr.y, rr.w, rr.h, RADIUS_MEDIUM * s, bg);
+    if border[3] > 0.0 {
+        ui.rounded_rect_outline(
+            rr.x,
+            rr.y,
+            rr.w,
+            rr.h,
+            RADIUS_MEDIUM * s,
+            BORDER_THIN * s,
+            border,
+        );
+    }
+    let size = FONT_SMALL * s;
+    let icon_size = 16.0 * s;
+    match (icon, label) {
+        (Some(ic), Some(lbl)) => {
+            let tw = ui.text_width_px(lbl, size, WEIGHT_SEMIBOLD);
+            let total = icon_size + 6.0 * s + tw;
+            if total <= rr.w - 6.0 * s {
+                let start = rr.x + (rr.w - total) * 0.5;
+                ui.icon(
+                    ic,
+                    start.round(),
+                    (rr.y + (rr.h - icon_size) * 0.5).round(),
+                    icon_size,
+                    icon_fg,
+                );
+                ui.text_left_in(
+                    start + icon_size + 6.0 * s,
+                    rr.y,
+                    rr.h,
+                    lbl,
+                    size,
+                    WEIGHT_SEMIBOLD,
+                    fg,
+                );
+            } else {
+                ui.icon(
+                    ic,
+                    rr.x + 6.0 * s,
+                    (rr.y + (rr.h - icon_size) * 0.5).round(),
+                    icon_size,
+                    icon_fg,
+                );
+                ui.text_left_clipped_in(
+                    rr.x + icon_size + 10.0 * s,
+                    rr.y,
+                    rr.w - icon_size - 16.0 * s,
+                    rr.h,
+                    lbl,
+                    size,
+                    WEIGHT_SEMIBOLD,
+                    fg,
+                );
+            }
+        }
+        (Some(ic), None) => {
+            ui.icon_centered(ic, rr.x + rr.w * 0.5, rr.y + rr.h * 0.5, icon_size, icon_fg);
+        }
+        (None, Some(lbl)) => {
+            let tw = ui.text_width_px(lbl, size, WEIGHT_SEMIBOLD);
+            if tw <= rr.w - 8.0 * s {
+                ui.text_in(
+                    rr.x + 4.0 * s,
+                    rr.y,
+                    rr.w - 8.0 * s,
+                    rr.h,
+                    lbl,
+                    size,
+                    WEIGHT_SEMIBOLD,
+                    fg,
+                );
+            } else {
+                ui.text_left_clipped_in(
+                    rr.x + 6.0 * s,
+                    rr.y,
+                    rr.w - 12.0 * s,
+                    rr.h,
+                    lbl,
+                    size,
+                    WEIGHT_SEMIBOLD,
+                    fg,
+                );
+            }
+        }
+        (None, None) => {}
+    }
+}
+
+fn draw_stepper(ui: &mut UiRenderer, t: &Theme, r: Rect, s: f32, icon: &str, hovered: bool) {
+    draw_button(
+        ui,
+        t,
+        r,
+        s,
+        None,
+        Some(icon),
+        BtnKind::Default,
+        hovered,
+        true,
+    );
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_ui(
     ui: &mut UiRenderer,
@@ -2222,45 +2509,63 @@ fn draw_ui(
     graph_pan: (f32, f32),
     modal: Option<&Modal>,
 ) {
-    let snow = col(colours::SNOW);
-    let shallow = col(colours::SHALLOW);
-    let meridian = col(colours::MERIDIAN);
-    let rock = col(colours::ROCK);
-    let ink = col(colours::INK);
-    let deep = col(colours::DEEP);
-    let sea = col(colours::SEA);
-    let amber = col(colours::AMBER);
-    let flow = col(colours::FLOW);
+    let t = Theme::for_mode(editor.theme);
+    let fg = col4(t.fg_default);
+    let muted = col4(t.fg_muted);
+    let accent = col4(t.fg_accent);
+    let on_emphasis = col4(t.fg_on_emphasis);
+    let border = col4(t.border_default);
+    let bg_default = col4(t.bg_default);
+    let bg_muted = col4(t.bg_muted);
+    let bg_inset = col4(t.bg_inset);
+    let bg_accent_muted = col4(t.bg_accent_muted);
+    let bg_neutral_muted = col4(t.bg_neutral_muted);
+    let success = col4(t.fg_success);
+    let attention = col4(t.fg_attention);
     let hover = |r: Rect| pointer.map(|(x, y)| r.contains(x, y)).unwrap_or(false);
+    ui.set_clear(bg_default);
 
-    // Viewport image.
+    // Viewport image (terrain keeps its data colours in both themes).
     let vp = l.viewport.scaled(s);
     ui.image(vp.x, vp.y, vp.w, vp.h);
-    ui.rect_outline(vp.x, vp.y, vp.w, vp.h, s, sea);
+    ui.rect_outline(vp.x, vp.y, vp.w, vp.h, BORDER_THIN * s, border);
 
     // Viewport hints and brush cursor.
-    let hint = if vp.w >= 500.0 * s {
-        "Right-drag orbit  Wheel zoom  Shift+pan  1-0 tools  Enter finish path  V view  Ctrl+Z undo"
+    let hint = if vp.w >= 560.0 * s {
+        "Right-drag orbit  Wheel zoom  Shift+drag pan  1-0 tools  V view  Ctrl+Shift+T theme"
     } else {
         "Drag orbit  Wheel zoom  Shift+drag pan"
     };
-    ui.text_clipped(
-        vp.x + 10.0 * s,
-        vp.y + vp.h - 18.0 * s,
-        vp.w - 20.0 * s,
+    let hint_size = FONT_SMALL * s;
+    let hint_w = ui.text_width_px(hint, hint_size, WEIGHT_REGULAR);
+    let hx = vp.x + 8.0 * s;
+    let hy = vp.y + vp.h - 28.0 * s;
+    ui.rounded_rect(
+        hx,
+        hy,
+        (hint_w + 16.0 * s).min(vp.w - 16.0 * s),
+        22.0 * s,
+        RADIUS_SMALL * s,
+        col4(t.hint_backdrop),
+    );
+    ui.text_px_clipped(
+        hx + 8.0 * s,
+        hy + 3.0 * s,
+        vp.w - 32.0 * s,
         hint,
-        1.0 * s,
-        col_a(colours::SNOW, 0.72),
+        hint_size,
+        WEIGHT_REGULAR,
+        muted,
     );
     if let Some((px, py)) = pointer {
         if l.viewport.contains(px, py) && editor.tool != Tool::Orbit {
             let brush_tool = !matches!(editor.tool, Tool::River | Tool::Road | Tool::Object);
             if brush_tool {
                 let r = editor.brush_radius * l.viewport.w * 0.55;
-                ui.circle_outline(px * s, py * s, r * s, 1.5 * s, meridian, 28);
+                ui.circle_outline(px * s, py * s, r * s, 1.5 * s, accent, 28);
             }
-            ui.rect(px * s - 3.0 * s, py * s - 0.5 * s, 6.0 * s, 1.0 * s, snow);
-            ui.rect(px * s - 0.5 * s, py * s - 3.0 * s, 1.0 * s, 6.0 * s, snow);
+            ui.rect(px * s - 3.0 * s, py * s - 0.5 * s, 6.0 * s, 1.0 * s, fg);
+            ui.rect(px * s - 0.5 * s, py * s - 3.0 * s, 1.0 * s, 6.0 * s, fg);
         }
     }
     // Draft river/road polylines drawn over the viewport.
@@ -2292,126 +2597,209 @@ fn draw_ui(
         }
     }
 
-    // Mask and splat panel inside the viewport.
+    // Primer Box: Masks / Splats overlay panel.
     let mp = mask_panel_rect(l);
     let mpr = mp.scaled(s);
-    ui.rect(mpr.x, mpr.y, mpr.w, mpr.h, col_a(colours::DEEP, 0.94));
-    ui.rect_outline(mpr.x, mpr.y, mpr.w, mpr.h, s, sea);
-    ui.text(
+    ui.rounded_rect(
+        mpr.x,
+        mpr.y + 3.0 * s,
+        mpr.w,
+        mpr.h,
+        RADIUS_MEDIUM * s,
+        col4(t.shadow),
+    );
+    ui.rounded_rect(
+        mpr.x,
+        mpr.y,
+        mpr.w,
+        mpr.h,
+        RADIUS_MEDIUM * s,
+        col4(t.panel_overlay),
+    );
+    ui.rounded_rect_outline(
+        mpr.x,
+        mpr.y,
+        mpr.w,
+        mpr.h,
+        RADIUS_MEDIUM * s,
+        BORDER_THIN * s,
+        border,
+    );
+    ui.icon(
+        "paintbrush",
         (mp.x + 10.0) * s,
         (mp.y + 7.0) * s,
-        "MASKS / SPLATS",
-        2.0 * s,
-        shallow,
+        14.0 * s,
+        muted,
+    );
+    ui.text_left_in(
+        (mp.x + 30.0) * s,
+        (mp.y + 5.0) * s,
+        18.0 * s,
+        "Masks and splats",
+        FONT_SMALL * s,
+        WEIGHT_SEMIBOLD,
+        muted,
     );
     for (action, r) in mask_action_rects(l) {
-        let rr = r.scaled(s);
-        let bg = if hover(r) {
-            col(colours::SHALLOW)
-        } else if matches!(
+        let active = matches!(
             action,
             MaskAction::CycleView | MaskAction::CycleMask | MaskAction::CycleMaterial
-        ) {
-            sea
-        } else {
-            deep
-        };
-        ui.rect(rr.x, rr.y, rr.w, rr.h, bg);
-        ui.rect_outline(rr.x, rr.y, rr.w, rr.h, s, col(colours::SEA));
+        );
         let label = mask_action_label(action, editor);
-        ui.text_clipped(
-            rr.x + 5.0 * s,
-            rr.y + 6.0 * s,
-            rr.w - 10.0 * s,
-            &label,
-            1.0 * s,
-            snow,
+        draw_button(
+            ui,
+            t,
+            r,
+            s,
+            Some(&label),
+            None,
+            if active {
+                BtnKind::Selected
+            } else {
+                BtnKind::Default
+            },
+            hover(r),
+            true,
         );
     }
 
-    // Colour and texture stack panel inside the viewport.
+    // Primer Box: Colour / Texture overlay panel.
     let cp = colour_panel_rect(l);
     let cpr = cp.scaled(s);
-    ui.rect(cpr.x, cpr.y, cpr.w, cpr.h, col_a(colours::DEEP, 0.94));
-    ui.rect_outline(cpr.x, cpr.y, cpr.w, cpr.h, s, sea);
-    ui.text(
+    ui.rounded_rect(
+        cpr.x,
+        cpr.y + 3.0 * s,
+        cpr.w,
+        cpr.h,
+        RADIUS_MEDIUM * s,
+        col4(t.shadow),
+    );
+    ui.rounded_rect(
+        cpr.x,
+        cpr.y,
+        cpr.w,
+        cpr.h,
+        RADIUS_MEDIUM * s,
+        col4(t.panel_overlay),
+    );
+    ui.rounded_rect_outline(
+        cpr.x,
+        cpr.y,
+        cpr.w,
+        cpr.h,
+        RADIUS_MEDIUM * s,
+        BORDER_THIN * s,
+        border,
+    );
+    ui.icon(
+        "image",
         (cp.x + 10.0) * s,
         (cp.y + 7.0) * s,
-        &format!(
-            "COLOUR / TEXTURE  rough {:.2}  layers {}",
-            editor.albedo.roughness.base,
-            editor.albedo.layers.len()
-        ),
-        2.0 * s,
-        shallow,
+        14.0 * s,
+        muted,
     );
+    let colour_stat = format!(
+        "rough {:.2}  layers {}",
+        editor.albedo.roughness.base,
+        editor.albedo.layers.len()
+    );
+    let stat_size = FONT_SMALL * s;
+    let stat_w = ui.text_width_px(&colour_stat, stat_size, WEIGHT_REGULAR);
+    let title_max = (cp.w - 48.0 - stat_w).max(30.0);
+    let colour_title = if title_max >= 120.0 {
+        "Colour and texture"
+    } else {
+        "Colour"
+    };
+    ui.text_left_clipped_in(
+        (cp.x + 30.0) * s,
+        (cp.y + 5.0) * s,
+        title_max * s,
+        18.0 * s,
+        colour_title,
+        FONT_SMALL * s,
+        WEIGHT_SEMIBOLD,
+        muted,
+    );
+    if stat_w < cp.w - 120.0 {
+        ui.text_right_in(
+            (cp.right() - 10.0) * s,
+            (cp.y + 5.0) * s,
+            18.0 * s,
+            &colour_stat,
+            stat_size,
+            WEIGHT_REGULAR,
+            muted,
+        );
+    }
     for (action, r) in colour_action_rects(l) {
-        let rr = r.scaled(s);
-        let bg = if hover(r) {
-            col(colours::SHALLOW)
-        } else if matches!(
+        let active = matches!(
             action,
             ColourAction::CycleLayer | ColourAction::CycleBlend | ColourAction::CycleTexture
-        ) {
-            sea
-        } else {
-            deep
-        };
-        ui.rect(rr.x, rr.y, rr.w, rr.h, bg);
-        ui.rect_outline(rr.x, rr.y, rr.w, rr.h, s, col(colours::SEA));
+        );
         let label = colour_action_label(action, editor);
-        ui.text_clipped(
-            rr.x + 5.0 * s,
-            rr.y + 6.0 * s,
-            rr.w - 10.0 * s,
-            &label,
-            1.0 * s,
-            snow,
+        draw_button(
+            ui,
+            t,
+            r,
+            s,
+            Some(&label),
+            None,
+            if active {
+                BtnKind::Selected
+            } else {
+                BtnKind::Default
+            },
+            hover(r),
+            true,
         );
     }
 
     // Top bar.
     let top = l.top.scaled(s);
-    ui.rect(top.x, top.y, top.w, top.h, deep);
-    ui.rect(top.x, top.bottom() - s, top.w, s, sea);
-    ui.rect(12.0 * s, 14.0 * s, 4.0 * s, 20.0 * s, meridian);
-    ui.text(22.0 * s, 14.0 * s, "TERRANE", 2.0 * s, snow);
-    ui.text(
-        22.0 * s,
-        32.0 * s,
+    ui.rect(top.x, top.y, top.w, top.h, bg_muted);
+    ui.rect(top.x, top.bottom() - s, top.w, s, border);
+    ui.rounded_rect(
+        12.0 * s,
+        11.0 * s,
+        26.0 * s,
+        26.0 * s,
+        RADIUS_MEDIUM * s,
+        col4(t.bg_accent_emphasis),
+    );
+    ui.icon_centered("telescope", 25.0 * s, 24.0 * s, 16.0 * s, on_emphasis);
+    ui.text_px(
+        46.0 * s,
+        6.0 * s,
+        "Terrane",
+        FONT_TITLE_SMALL * s,
+        WEIGHT_SEMIBOLD,
+        fg,
+    );
+    ui.text_px(
+        46.0 * s,
+        28.0 * s,
         &format!("v{APP_VERSION}"),
-        1.0 * s,
-        shallow,
+        FONT_SMALL * s,
+        WEIGHT_REGULAR,
+        muted,
     );
     for (action, r) in top_rects(l.w) {
-        let rr = r.scaled(s);
         let active = (matches!(action, TopAction::Mode) && editor.shaded)
             || (matches!(action, TopAction::Prompt) && editor.prompt_panel_visible());
-        let bg = if active {
-            col(colours::MERIDIAN)
-        } else if hover(r) {
-            col(colours::SHALLOW)
+        let kind = if active {
+            BtnKind::Selected
         } else {
-            sea
+            BtnKind::Default
         };
-        ui.rect(rr.x, rr.y, rr.w, rr.h, bg);
-        ui.rect_outline(
-            rr.x,
-            rr.y,
-            rr.w,
-            rr.h,
-            s,
-            if active { meridian } else { col(colours::DEEP) },
-        );
-        let label = top_label(action, editor);
-        let tw = font::text_width(label, 2.0 * s);
-        ui.text(
-            rr.x + (rr.w - tw) * 0.5,
-            rr.y + (rr.h - 14.0 * s) * 0.5,
-            label,
-            2.0 * s,
-            if active { ink } else { snow },
-        );
+        let icon = top_icon(action, editor);
+        let label = if top_icon_only(action, l.w) {
+            None
+        } else {
+            Some(top_label(action, editor))
+        };
+        draw_button(ui, t, r, s, label, Some(icon), kind, hover(r), true);
     }
     // Top-right file info.
     let file_name = editor
@@ -2421,10 +2809,19 @@ fn draw_ui(
         .and_then(|n| n.to_str())
         .unwrap_or("untitled.terrane");
     let info_x = l.w - 250.0;
-    ui.text_clipped(info_x * s, 10.0 * s, 238.0 * s, file_name, 1.0 * s, snow);
-    ui.text(
-        info_x * s,
-        24.0 * s,
+    ui.text_px_clipped(
+        (info_x + 12.0) * s,
+        7.0 * s,
+        232.0 * s,
+        file_name,
+        FONT_SMALL * s,
+        WEIGHT_SEMIBOLD,
+        fg,
+    );
+    ui.text_px_clipped(
+        (info_x + 12.0) * s,
+        26.0 * s,
+        232.0 * s,
         &format!(
             "{}x{}  undo {}  redo {}",
             editor.heightfield.width,
@@ -2432,74 +2829,85 @@ fn draw_ui(
             editor.undo_depth(),
             editor.redo_depth()
         ),
-        1.0 * s,
-        shallow,
+        FONT_SMALL * s,
+        WEIGHT_REGULAR,
+        muted,
     );
 
     // Left panel.
     let left = l.left.scaled(s);
-    ui.rect(left.x, left.y, left.w, left.h, deep);
-    ui.rect(left.right() - s, left.y, s, left.h, sea);
-    ui.text(12.0 * s, (l.left.y + 9.0) * s, "TOOLS", 2.0 * s, shallow);
+    ui.rect(left.x, left.y, left.w, left.h, bg_default);
+    ui.rect(left.right() - s, left.y, s, left.h, border);
+    ui.text_px(
+        12.0 * s,
+        (l.left.y + 10.0) * s,
+        "Tools",
+        FONT_SMALL * s,
+        WEIGHT_SEMIBOLD,
+        muted,
+    );
     for (i, r) in tool_rects(l).iter().enumerate() {
         let tool = Tool::ALL[i];
         let rr = r.scaled(s);
         let active = editor.tool == tool;
-        let bg = if active || hover(*r) {
-            col(colours::SEA)
+        let hov = hover(*r);
+        let (bg, outline, icon_c, label_c) = if active {
+            (bg_accent_muted, col4(t.border_accent_muted), accent, accent)
+        } else if hov {
+            (bg_neutral_muted, [0.0; 4], fg, fg)
         } else {
-            deep
+            ([0.0; 4], [0.0; 4], muted, fg)
         };
-        ui.rect(rr.x, rr.y, rr.w, rr.h, bg);
-        ui.rect_outline(
-            rr.x,
-            rr.y,
-            rr.w,
-            rr.h,
-            s,
-            if active { meridian } else { col(colours::SEA) },
+        if bg[3] > 0.0 {
+            ui.rounded_rect(rr.x, rr.y, rr.w, rr.h, RADIUS_SMALL * s, bg);
+            if outline[3] > 0.0 {
+                ui.rounded_rect_outline(
+                    rr.x,
+                    rr.y,
+                    rr.w,
+                    rr.h,
+                    RADIUS_SMALL * s,
+                    BORDER_THIN * s,
+                    outline,
+                );
+            }
+        }
+        ui.icon(
+            tool_icon(tool),
+            (r.x + 8.0) * s,
+            (r.y + 1.5) * s,
+            16.0 * s,
+            icon_c,
         );
-        draw_tool_icon(
-            ui,
-            tool,
-            (r.x + 20.0) * s,
-            (r.y + 9.5) * s,
-            s,
-            if active { meridian } else { shallow },
-        );
-        ui.text(
-            (r.x + 38.0) * s,
-            (r.y + 2.0) * s,
+        ui.text_left_in(
+            (r.x + 30.0) * s,
+            (r.y - 0.5) * s,
+            r.h + 1.0 * s,
             tool.label(),
-            2.0 * s,
-            snow,
+            FONT_BODY * s,
+            if active {
+                WEIGHT_SEMIBOLD
+            } else {
+                WEIGHT_REGULAR
+            },
+            label_c,
         );
-        ui.text_right(
-            (r.right() - 8.0) * s,
-            (r.y + 7.0) * s,
+        ui.text_right_in(
+            (r.right() - 6.0) * s,
+            r.y,
+            r.h,
             tool.shortcut(),
-            1.0 * s,
-            rock,
+            FONT_SMALL * s,
+            WEIGHT_REGULAR,
+            muted,
         );
     }
     // Sliders.
     let (r_rad, r_str) = slider_rects(l);
+    draw_slider(ui, t, l, s, "Radius", editor.brush_radius, 0.02, 0.5, r_rad);
     draw_slider(
         ui,
-        l,
-        s,
-        "Radius",
-        editor.brush_radius,
-        0.02,
-        0.5,
-        r_rad,
-        meridian,
-        sea,
-        snow,
-        shallow,
-    );
-    draw_slider(
-        ui,
+        t,
         l,
         s,
         "Strength",
@@ -2507,135 +2915,108 @@ fn draw_ui(
         0.01,
         1.0,
         r_str,
-        meridian,
-        sea,
-        snow,
-        shallow,
     );
+    let section_y = l.left.y + 326.0;
     if editor.prompt_panel_visible() {
         draw_prompt_panel(ui, editor, l, s, pointer);
     } else if matches!(editor.tool, Tool::River | Tool::Road) {
-        let title = if editor.tool == Tool::River {
-            format!("RIVER TOOL  {} pt", editor.river_points.len())
+        let label = if editor.tool == Tool::River {
+            format!("River tool  {} points", editor.river_points.len())
         } else {
-            format!("ROAD TOOL  {} pt", editor.road_points.len())
+            format!("Road tool  {} points", editor.road_points.len())
         };
-        ui.text(12.0 * s, (l.left.y + 326.0) * s, &title, 2.0 * s, shallow);
+        let icon = if editor.tool == Tool::River {
+            "graph"
+        } else {
+            "milestone"
+        };
+        ui.icon(icon, 12.0 * s, (section_y + 4.0) * s, 14.0 * s, muted);
+        ui.text_px(
+            30.0 * s,
+            (section_y + 2.0) * s,
+            &label,
+            FONT_SMALL * s,
+            WEIGHT_SEMIBOLD,
+            muted,
+        );
         for (action, r) in carve_action_rects(l) {
-            let rr = r.scaled(s);
-            let bg = if hover(r) {
-                col(colours::SHALLOW)
-            } else if action == CarveAction::Finish {
-                sea
-            } else {
-                deep
+            let (kind, icon) = match action {
+                CarveAction::Finish => (BtnKind::Primary, "check"),
+                CarveAction::UndoPoint => (BtnKind::Default, "undo"),
+                CarveAction::Cancel => (BtnKind::Danger, "x"),
             };
-            ui.rect(rr.x, rr.y, rr.w, rr.h, bg);
-            ui.rect_outline(
-                rr.x,
-                rr.y,
-                rr.w,
-                rr.h,
-                s,
-                if action == CarveAction::Finish {
-                    meridian
-                } else {
-                    col(colours::SEA)
-                },
-            );
             let label = match action {
                 CarveAction::Finish => "Finish (Enter)",
                 CarveAction::UndoPoint => "Undo point",
                 CarveAction::Cancel => "Cancel (Esc)",
             };
-            let tw = font::text_width(label, 2.0 * s);
-            ui.text(
-                rr.x + (rr.w - tw) * 0.5,
-                rr.y + (rr.h - 14.0 * s) * 0.5,
-                label,
-                2.0 * s,
-                snow,
-            );
+            draw_button(ui, t, r, s, Some(label), Some(icon), kind, hover(r), true);
         }
         for row in carve_rows(editor, l) {
-            let y = row.minus.y - 1.0;
-            ui.text_clipped(
+            ui.text_left_clipped_in(
                 12.0 * s,
-                (y + 4.0) * s,
-                (l.left.w - 150.0) * s,
+                (row.minus.y - 3.0) * s,
+                (l.left.w - 160.0) * s,
+                22.0 * s,
                 row.label,
-                1.0 * s,
-                shallow,
+                FONT_SMALL * s,
+                WEIGHT_REGULAR,
+                muted,
             );
-            ui.text_right(
+            ui.text_right_in(
                 (row.minus.x - 6.0) * s,
-                (y + 4.0) * s,
+                (row.minus.y - 3.0) * s,
+                22.0 * s,
                 &row.value,
-                1.0 * s,
-                snow,
+                FONT_SMALL * s,
+                WEIGHT_SEMIBOLD,
+                fg,
             );
-            for (r, label) in [(&row.minus, "-"), (&row.plus, "+")] {
-                let rr = r.scaled(s);
-                ui.rect(
-                    rr.x,
-                    rr.y,
-                    rr.w,
-                    rr.h,
-                    if hover(*r) {
-                        col(colours::SHALLOW)
-                    } else {
-                        sea
-                    },
-                );
-                ui.rect_outline(rr.x, rr.y, rr.w, rr.h, s, col(colours::DEEP));
-                let tw = font::text_width(label, 2.0 * s);
-                ui.text(
-                    rr.x + (rr.w - tw) * 0.5,
-                    rr.y + (rr.h - 14.0 * s) * 0.5,
-                    label,
-                    2.0 * s,
-                    snow,
-                );
-            }
+            draw_stepper(ui, t, row.minus, s, "dash", hover(row.minus));
+            draw_stepper(ui, t, row.plus, s, "plus", hover(row.plus));
         }
     } else if editor.objects_panel_visible() {
-        ui.text(
-            12.0 * s,
-            (l.left.y + 326.0) * s,
+        ui.icon("package", 12.0 * s, (section_y + 4.0) * s, 14.0 * s, muted);
+        ui.text_px(
+            30.0 * s,
+            (section_y + 2.0) * s,
             &format!(
-                "OBJECTS  {}  {}",
+                "Objects  {}  {}",
                 editor.objects.len(),
                 editor
                     .selected_object
                     .clone()
                     .unwrap_or_else(|| "none".to_string())
             ),
-            2.0 * s,
-            shallow,
+            FONT_SMALL * s,
+            WEIGHT_SEMIBOLD,
+            muted,
         );
         for (name, r) in objects_list_rects(editor, l) {
             let rr = r.scaled(s);
             let selected = editor.selected_object.as_deref() == Some(name.as_str());
+            let hov = hover(r);
             let bg = if selected {
-                sea
-            } else if hover(r) {
-                col(colours::SHALLOW)
+                bg_accent_muted
+            } else if hov {
+                bg_neutral_muted
             } else {
-                deep
+                [0.0; 4]
             };
-            ui.rect(rr.x, rr.y, rr.w, rr.h, bg);
-            ui.rect_outline(
-                rr.x,
-                rr.y,
-                rr.w,
-                rr.h,
-                s,
+            if bg[3] > 0.0 {
+                ui.rounded_rect(rr.x, rr.y, rr.w, rr.h, RADIUS_SMALL * s, bg);
                 if selected {
-                    meridian
-                } else {
-                    col(colours::SEA)
-                },
-            );
+                    ui.rounded_rect_outline(
+                        rr.x,
+                        rr.y,
+                        rr.w,
+                        rr.h,
+                        RADIUS_SMALL * s,
+                        BORDER_THIN * s,
+                        col4(t.border_accent_muted),
+                    );
+                }
+            }
             if let Some(o) = editor.objects.iter().find(|o| o.name == name) {
                 let label = format!(
                     "{}  {}  ({:.2},{:.2})",
@@ -2644,13 +3025,15 @@ fn draw_ui(
                     o.position[0],
                     o.position[1]
                 );
-                ui.text_clipped(
+                ui.text_left_clipped_in(
                     rr.x + 6.0 * s,
-                    rr.y + 5.0 * s,
+                    rr.y,
                     rr.w - 12.0 * s,
+                    rr.h,
                     &label,
-                    1.0 * s,
-                    snow,
+                    FONT_SMALL * s,
+                    WEIGHT_REGULAR,
+                    if selected { accent } else { fg },
                 );
             }
         }
@@ -2669,61 +3052,83 @@ fn draw_ui(
                 )
             })
             .unwrap_or_else(|| "Add an object or Import OBJ.".to_string());
-        ui.text_clipped(
+        ui.text_px_clipped(
             12.0 * s,
             (objects_action_y(l) - 20.0) * s,
             (l.left.w - 24.0) * s,
             &info,
-            1.0 * s,
-            rock,
+            FONT_SMALL * s,
+            WEIGHT_REGULAR,
+            muted,
         );
         for (action, r) in objects_action_rects(l) {
-            let rr = r.scaled(s);
-            let bg = if hover(r) {
-                col(colours::SHALLOW)
-            } else if action == ObjectsAction::Place && editor.tool == Tool::Object {
-                sea
-            } else {
-                deep
+            let icon = match action {
+                ObjectsAction::AddBox => Some("package"),
+                ObjectsAction::AddCylinder => Some("database"),
+                ObjectsAction::AddCone => Some("triangle-up"),
+                ObjectsAction::ImportObj => Some("upload"),
+                ObjectsAction::ImportStl => Some("upload"),
+                ObjectsAction::Remove => Some("trash"),
+                ObjectsAction::Place => Some("screen-full"),
+                _ => None,
             };
-            ui.rect(rr.x, rr.y, rr.w, rr.h, bg);
-            ui.rect_outline(rr.x, rr.y, rr.w, rr.h, s, col(colours::SEA));
+            let kind = if action == ObjectsAction::Place && editor.tool == Tool::Object {
+                BtnKind::Selected
+            } else {
+                BtnKind::Default
+            };
             let label = objects_action_label(action, editor);
-            ui.text_clipped(
-                rr.x + 5.0 * s,
-                rr.y + 4.0 * s,
-                rr.w - 10.0 * s,
-                &label,
-                1.0 * s,
-                snow,
-            );
+            draw_button(ui, t, r, s, Some(&label), icon, kind, hover(r), true);
         }
     } else {
-        ui.text(
-            12.0 * s,
-            (l.left.y + 326.0) * s,
-            "NODE GRAPH",
-            2.0 * s,
-            shallow,
+        ui.icon("workflow", 12.0 * s, (section_y + 4.0) * s, 14.0 * s, muted);
+        ui.text_px(
+            30.0 * s,
+            (section_y + 2.0) * s,
+            "Node graph",
+            FONT_SMALL * s,
+            WEIGHT_SEMIBOLD,
+            muted,
         );
-        for (i, (name, r)) in add_rects(l).iter().enumerate() {
+        for (name, r) in add_rects(l) {
             let rr = r.scaled(s);
-            let active = name == &"evaluate";
-            let bg = if active || hover(*r) {
-                col(colours::SEA)
+            let evaluate = name == "evaluate";
+            let hov = hover(r);
+            let (bg, outline, fg_c, ic_c) = if evaluate {
+                (
+                    col4(t.btn_primary_bg),
+                    col4(t.btn_primary_bg),
+                    on_emphasis,
+                    on_emphasis,
+                )
+            } else if hov {
+                (
+                    col4(t.btn_default_hover),
+                    col4(t.btn_default_border),
+                    fg,
+                    fg,
+                )
             } else {
-                deep
+                (
+                    col4(t.btn_default_bg),
+                    col4(t.btn_default_border),
+                    fg,
+                    muted,
+                )
             };
-            ui.rect(rr.x, rr.y, rr.w, rr.h, bg);
-            ui.rect_outline(
-                rr.x,
-                rr.y,
-                rr.w,
-                rr.h,
-                s,
-                if active { meridian } else { col(colours::SEA) },
-            );
-            let label = match *name {
+            ui.rounded_rect(rr.x, rr.y, rr.w, rr.h, RADIUS_MEDIUM * s, bg);
+            if outline[3] > 0.0 {
+                ui.rounded_rect_outline(
+                    rr.x,
+                    rr.y,
+                    rr.w,
+                    rr.h,
+                    RADIUS_MEDIUM * s,
+                    BORDER_THIN * s,
+                    outline,
+                );
+            }
+            let label = match name {
                 "generator" => "Generator",
                 "operation" => "Operation",
                 "erosion" => "Erosion",
@@ -2736,147 +3141,152 @@ fn draw_ui(
                 "mask" => "Mask",
                 _ => "Evaluate",
             };
-            let tw = font::text_width(label, 2.0 * s);
-            ui.text(
-                rr.x + (rr.w - tw) * 0.5,
-                rr.y + (rr.h - 14.0 * s) * 0.5,
+            ui.icon(
+                palette_icon(name),
+                (r.x + 8.0) * s,
+                (r.y + 5.0) * s,
+                14.0 * s,
+                ic_c,
+            );
+            ui.text_left_clipped_in(
+                (r.x + 28.0) * s,
+                r.y,
+                (r.w - 32.0) * s,
+                r.h,
                 label,
-                2.0 * s,
-                snow,
-            );
-            let _ = i;
-        }
-        ui.text(
-            12.0 * s,
-            (l.left.y + 512.0) * s,
-            "SELECTED NODE",
-            2.0 * s,
-            shallow,
-        );
-        if editor.selected_node.is_some() {
-            let dr = delete_rect(l);
-            let drr = dr.scaled(s);
-            ui.rect(
-                drr.x,
-                drr.y,
-                drr.w,
-                drr.h,
-                if hover(dr) {
-                    col(colours::EROSION)
+                FONT_SMALL * s,
+                if evaluate {
+                    WEIGHT_SEMIBOLD
                 } else {
-                    sea
+                    WEIGHT_REGULAR
                 },
-            );
-            ui.rect_outline(drr.x, drr.y, drr.w, drr.h, s, col(colours::EROSION));
-            let tw = font::text_width("Delete", 2.0 * s);
-            ui.text(
-                drr.x + (drr.w - tw) * 0.5,
-                drr.y + (drr.h - 14.0 * s) * 0.5,
-                "Delete",
-                2.0 * s,
-                snow,
+                fg_c,
             );
         }
         let sel_y = selected_y(l);
+        ui.text_px(
+            12.0 * s,
+            (sel_y - 20.0) * s,
+            "Selected node",
+            FONT_SMALL * s,
+            WEIGHT_SEMIBOLD,
+            muted,
+        );
+        if editor.selected_node.is_some() {
+            draw_button(
+                ui,
+                t,
+                delete_rect(l),
+                s,
+                Some("Delete"),
+                Some("trash"),
+                BtnKind::Danger,
+                hover(delete_rect(l)),
+                true,
+            );
+        }
         if let Some(id) = &editor.selected_node {
             if let Some(node) = editor.graph.node(id) {
                 let title = format!("{id}  {}", node_title(&node.kind));
-                ui.text_clipped(
+                ui.text_px_clipped(
                     12.0 * s,
                     sel_y * s,
                     (l.left.w - 24.0) * s,
                     &title,
-                    2.0 * s,
-                    snow,
+                    FONT_BODY * s,
+                    WEIGHT_SEMIBOLD,
+                    fg,
                 );
                 let rows = param_rows(editor, l);
                 for row in &rows {
-                    let y = row.minus.y - 1.0;
-                    ui.text_clipped(
+                    ui.text_left_clipped_in(
                         12.0 * s,
-                        (y + 4.0) * s,
-                        (l.left.w - 150.0) * s,
+                        (row.minus.y - 3.0) * s,
+                        (l.left.w - 160.0) * s,
+                        22.0 * s,
                         &row.label,
-                        1.0 * s,
-                        shallow,
+                        FONT_SMALL * s,
+                        WEIGHT_REGULAR,
+                        muted,
                     );
-                    ui.text_right(
+                    ui.text_right_in(
                         (row.minus.x - 6.0) * s,
-                        (y + 4.0) * s,
+                        (row.minus.y - 3.0) * s,
+                        22.0 * s,
                         &row.value,
-                        1.0 * s,
-                        snow,
+                        FONT_SMALL * s,
+                        WEIGHT_SEMIBOLD,
+                        fg,
                     );
                     if row.action.is_some() {
-                        for (r, label) in [(&row.minus, "-"), (&row.plus, "+")] {
-                            let rr = r.scaled(s);
-                            ui.rect(
-                                rr.x,
-                                rr.y,
-                                rr.w,
-                                rr.h,
-                                if hover(*r) {
-                                    col(colours::SHALLOW)
-                                } else {
-                                    sea
-                                },
-                            );
-                            ui.rect_outline(rr.x, rr.y, rr.w, rr.h, s, col(colours::DEEP));
-                            let tw = font::text_width(label, 2.0 * s);
-                            ui.text(
-                                rr.x + (rr.w - tw) * 0.5,
-                                rr.y + (rr.h - 14.0 * s) * 0.5,
-                                label,
-                                2.0 * s,
-                                snow,
-                            );
-                        }
+                        draw_stepper(ui, t, row.minus, s, "dash", hover(row.minus));
+                        draw_stepper(ui, t, row.plus, s, "plus", hover(row.plus));
                     }
                 }
             }
         } else {
-            ui.text(
+            ui.text_px(
                 12.0 * s,
-                (sel_y + 4.0) * s,
+                (sel_y + 6.0) * s,
                 "Click a node to edit it.",
-                1.0 * s,
-                rock,
+                FONT_SMALL * s,
+                WEIGHT_REGULAR,
+                muted,
             );
         }
     }
     // Status line.
-    ui.text_clipped(
-        12.0 * s,
-        (l.left.bottom() - 20.0) * s,
-        (l.left.w - 24.0) * s,
+    ui.disc(
+        14.0 * s,
+        (l.left.bottom() - 16.0) * s,
+        3.0 * s,
+        if editor.dirty { attention } else { success },
+    );
+    ui.text_left_clipped_in(
+        22.0 * s,
+        (l.left.bottom() - 26.0) * s,
+        (l.left.w - 34.0) * s,
+        20.0 * s,
         &editor.status,
-        1.0 * s,
-        shallow,
+        FONT_SMALL * s,
+        WEIGHT_REGULAR,
+        muted,
     );
 
     // Right panel: node graph.
     let right = l.right.scaled(s);
-    ui.rect(right.x, right.y, right.w, right.h, ink);
-    ui.rect(right.x, right.y, right.w, 28.0 * s, deep);
-    ui.rect(right.x, right.y + 28.0 * s - s, right.w, s, sea);
-    ui.text(
-        (l.right.x + 12.0) * s,
-        (l.right.y + 6.0) * s,
-        "NODE GRAPH",
-        2.0 * s,
-        shallow,
+    ui.rect(right.x, right.y, right.w, right.h, bg_inset);
+    ui.rect(right.x, right.y, right.w, 28.0 * s, bg_muted);
+    ui.rect(right.x, right.y + 28.0 * s - s, right.w, s, border);
+    ui.icon(
+        "workflow",
+        (l.right.x + 10.0) * s,
+        (l.right.y + 7.0) * s,
+        14.0 * s,
+        muted,
+    );
+    ui.text_left_in(
+        (l.right.x + 30.0) * s,
+        (l.right.y + 4.0) * s,
+        20.0 * s,
+        "Node graph",
+        FONT_SMALL * s,
+        WEIGHT_SEMIBOLD,
+        muted,
     );
     let counts = format!(
         "{} nodes  {} links",
         editor.graph.nodes.len(),
         editor.graph.connections.len()
     );
-    ui.text_right(
+    ui.text_right_in(
         (l.right.right() - 12.0) * s,
-        (l.right.y + 10.0) * s,
+        (l.right.y + 4.0) * s,
+        20.0 * s,
         &counts,
-        1.0 * s,
-        rock,
+        FONT_SMALL * s,
+        WEIGHT_REGULAR,
+        muted,
     );
     let canvas = l.graph_canvas;
     // Subtle grid dots.
@@ -2884,7 +3294,7 @@ fn draw_ui(
     while gx < canvas.right() {
         let mut gy = canvas.y + 20.0;
         while gy < canvas.bottom() {
-            ui.rect(gx * s, gy * s, s, s, col_a(colours::ROCK, 0.18));
+            ui.rect(gx * s, gy * s, 2.0 * s, 2.0 * s, col4(t.bg_neutral_muted));
             gy += 40.0;
         }
         gx += 40.0;
@@ -2950,76 +3360,129 @@ fn draw_ui(
         }
         let rr = r.scaled(s);
         let selected = editor.selected_node.as_deref() == Some(node.id.as_str());
-        ui.rect(rr.x, rr.y, rr.w, rr.h, deep);
-        ui.rect(rr.x, rr.y, rr.w, 24.0 * s, sea);
-        ui.rect_outline(
+        ui.rounded_rect(
+            rr.x,
+            rr.y + 2.0 * s,
+            rr.w,
+            rr.h,
+            RADIUS_MEDIUM * s,
+            col4(t.shadow),
+        );
+        ui.rounded_rect(rr.x, rr.y, rr.w, rr.h, RADIUS_MEDIUM * s, bg_muted);
+        // Header band with square bottom edge.
+        ui.rounded_rect(
+            rr.x + s,
+            rr.y + s,
+            rr.w - 2.0 * s,
+            24.0 * s,
+            (RADIUS_MEDIUM - 1.0) * s,
+            bg_default,
+        );
+        ui.rect(
+            rr.x + s,
+            rr.y + 16.0 * s,
+            rr.w - 2.0 * s,
+            9.0 * s,
+            bg_default,
+        );
+        ui.rect(rr.x + s, rr.y + 25.0 * s, rr.w - 2.0 * s, s, border);
+        ui.rounded_rect_outline(
             rr.x,
             rr.y,
             rr.w,
             rr.h,
-            if selected { 2.0 * s } else { s },
+            RADIUS_MEDIUM * s,
             if selected {
-                meridian
+                BORDER_THICK * s
             } else {
-                col(colours::ROCK_DARK)
+                BORDER_THIN * s
             },
+            if selected { accent } else { border },
         );
-        ui.text_clipped(
+        ui.text_left_clipped_in(
             (r.x + 8.0) * s,
-            (r.y + 5.0) * s,
-            (r.w - 44.0) * s,
+            (r.y + 3.0) * s,
+            (r.w - 52.0) * s,
+            20.0 * s,
             node_title(&node.kind),
-            2.0 * s,
-            snow,
+            FONT_SMALL * s,
+            WEIGHT_SEMIBOLD,
+            fg,
         );
-        ui.text_right(
+        ui.text_right_in(
             (r.right() - 6.0) * s,
-            (r.y + 9.0) * s,
+            (r.y + 3.0) * s,
+            20.0 * s,
             &node.id,
-            1.0 * s,
-            rock,
+            FONT_SMALL * s,
+            WEIGHT_REGULAR,
+            muted,
         );
         for (i, port) in node.kind.inputs().iter().enumerate() {
             let (px, py) = port_pos(node, canvas, graph_pan, false, i);
             let c = col(editor::port_colour(port.ty));
-            ui.rect((px - 5.0) * s, (py - 5.0) * s, 10.0 * s, 10.0 * s, ink);
-            ui.rect((px - 4.0) * s, (py - 4.0) * s, 8.0 * s, 8.0 * s, c);
-            ui.text((r.x + 12.0) * s, (py - 4.0) * s, &port.name, 1.0 * s, snow);
+            ui.disc(px * s, py * s, 5.0 * s, bg_default);
+            ui.disc(px * s, py * s, 3.5 * s, c);
+            ui.text_left_in(
+                (r.x + 12.0) * s,
+                (py - 8.0) * s,
+                16.0 * s,
+                &port.name,
+                FONT_SMALL * s,
+                WEIGHT_REGULAR,
+                muted,
+            );
         }
         for (i, port) in node.kind.outputs().iter().enumerate() {
             let (px, py) = port_pos(node, canvas, graph_pan, true, i);
             let c = col(editor::port_colour(port.ty));
-            ui.rect((px - 5.0) * s, (py - 5.0) * s, 10.0 * s, 10.0 * s, ink);
-            ui.rect((px - 4.0) * s, (py - 4.0) * s, 8.0 * s, 8.0 * s, c);
-            let tw = font::text_width(&port.name, 1.0 * s);
-            ui.text(
-                (r.right() - 12.0) * s - tw,
-                (py - 4.0) * s,
+            ui.disc(px * s, py * s, 5.0 * s, bg_default);
+            ui.disc(px * s, py * s, 3.5 * s, c);
+            ui.text_right_in(
+                (r.right() - 12.0) * s,
+                (py - 8.0) * s,
+                16.0 * s,
                 &port.name,
-                1.0 * s,
-                snow,
+                FONT_SMALL * s,
+                WEIGHT_REGULAR,
+                muted,
             );
         }
     }
-    // Port type legend in graph header.
-    let legend_y = (l.right.y + 10.0) * s;
-    let _ = legend_y;
-    // Small legend at bottom of graph canvas.
-    let legend = "heightfield  scalar  mask  mask field";
-    ui.text(
-        (canvas.x + 10.0) * s,
-        (canvas.bottom() - 16.0) * s,
-        legend,
-        1.0 * s,
-        col_a(colours::ROCK, 0.9),
-    );
-    let _ = (amber, flow);
+    // Port type legend at bottom of graph canvas.
+    let legend_items = [
+        ("heightfield", PortType::Heightfield),
+        ("scalar", PortType::Scalar),
+        ("mask", PortType::Mask),
+        ("mask field", PortType::MaskField),
+    ];
+    let mut lx = (canvas.x + 10.0) * s;
+    let ly = (canvas.bottom() - 18.0) * s;
+    let legend_size = FONT_SMALL * s;
+    for (label, ty) in legend_items {
+        ui.disc(
+            lx + 4.0 * s,
+            ly + 8.0 * s,
+            4.0 * s,
+            col(editor::port_colour(ty)),
+        );
+        let tw = ui.text_left_in(
+            lx + 12.0 * s,
+            ly,
+            16.0 * s,
+            label,
+            legend_size,
+            WEIGHT_REGULAR,
+            muted,
+        );
+        lx += 12.0 * s + tw + 14.0 * s;
+    }
 
-    // Modal dialog.
+    // Modal dialog (Primer dialog: 12px radius, backdrop, inset text field).
     if let Some(m) = modal {
-        ui.rect(0.0, 0.0, l.w * s, l.h * s, col_a(colours::INK, 0.78));
+        ui.rect(0.0, 0.0, l.w * s, l.h * s, col4(t.overlay_backdrop));
         let bw = 560.0_f32.min(l.w - 80.0);
-        let bh = 132.0;
+        let bh = 148.0;
         let bx = (l.w - bw) * 0.5;
         let by = (l.h - bh) * 0.5;
         let br = Rect {
@@ -3029,39 +3492,83 @@ fn draw_ui(
             h: bh,
         }
         .scaled(s);
-        ui.rect(br.x, br.y, br.w, br.h, deep);
-        ui.rect_outline(br.x, br.y, br.w, br.h, 2.0 * s, meridian);
+        ui.rounded_rect(
+            br.x,
+            br.y + 4.0 * s,
+            br.w,
+            br.h,
+            RADIUS_LARGE * s,
+            col4(t.shadow),
+        );
+        ui.rounded_rect(br.x, br.y, br.w, br.h, RADIUS_LARGE * s, bg_default);
+        ui.rounded_rect_outline(
+            br.x,
+            br.y,
+            br.w,
+            br.h,
+            RADIUS_LARGE * s,
+            BORDER_THIN * s,
+            border,
+        );
         let title = match m.kind {
             ModalKind::Open => "Open project",
             ModalKind::Save => "Save project",
             ModalKind::ImportObj => "Import OBJ (path)",
+            ModalKind::ImportStl => "Import STL (path)",
             ModalKind::Render => "Render PNG (path)",
             ModalKind::Export => "Export OBJ (path)",
         };
-        ui.text((bx + 20.0) * s, (by + 16.0) * s, title, 2.0 * s, snow);
+        ui.text_left_in(
+            (bx + 24.0) * s,
+            (by + 16.0) * s,
+            24.0 * s,
+            title,
+            FONT_TITLE_SMALL * s,
+            WEIGHT_SEMIBOLD,
+            fg,
+        );
         let field = Rect {
-            x: bx + 20.0,
-            y: by + 46.0,
-            w: bw - 40.0,
+            x: bx + 24.0,
+            y: by + 52.0,
+            w: bw - 48.0,
             h: 34.0,
         }
         .scaled(s);
-        ui.rect(field.x, field.y, field.w, field.h, ink);
-        ui.rect_outline(field.x, field.y, field.w, field.h, s, sea);
-        ui.text_clipped(
-            field.x + 10.0 * s,
-            field.y + 9.0 * s,
-            field.w - 20.0 * s,
-            &format!("{}_", m.text),
-            2.0 * s,
-            snow,
+        ui.rounded_rect(
+            field.x,
+            field.y,
+            field.w,
+            field.h,
+            RADIUS_MEDIUM * s,
+            bg_inset,
         );
-        ui.text(
-            (bx + 20.0) * s,
-            (by + 94.0) * s,
+        ui.rounded_rect_outline(
+            field.x,
+            field.y,
+            field.w,
+            field.h,
+            RADIUS_MEDIUM * s,
+            BORDER_THIN * s,
+            accent,
+        );
+        ui.text_left_clipped_in(
+            field.x + 10.0 * s,
+            field.y,
+            field.w - 20.0 * s,
+            field.h,
+            &format!("{}_", m.text),
+            FONT_BODY * s,
+            WEIGHT_REGULAR,
+            fg,
+        );
+        ui.text_left_in(
+            (bx + 24.0) * s,
+            (by + 102.0) * s,
+            20.0 * s,
             "Enter: confirm   Esc: cancel",
-            1.0 * s,
-            shallow,
+            FONT_SMALL * s,
+            WEIGHT_REGULAR,
+            muted,
         );
     }
 }
@@ -3074,25 +3581,27 @@ fn draw_prompt_panel(
     s: f32,
     pointer: Option<(f32, f32)>,
 ) {
-    let snow = col(colours::SNOW);
-    let shallow = col(colours::SHALLOW);
-    let meridian = col(colours::MERIDIAN);
-    let rock = col(colours::ROCK);
-    let ink = col(colours::INK);
-    let deep = col(colours::DEEP);
-    let sea = col(colours::SEA);
-    let amber = col(colours::AMBER);
+    let t = Theme::for_mode(editor.theme);
+    let fg = col4(t.fg_default);
+    let muted = col4(t.fg_muted);
+    let accent = col4(t.fg_accent);
+    let border = col4(t.border_default);
+    let bg_inset = col4(t.bg_inset);
+    let attention = col4(t.fg_attention);
     let hover = |r: Rect| pointer.map(|(x, y)| r.contains(x, y)).unwrap_or(false);
     let top = l.left.y + 326.0;
     let x = l.left.x + 12.0;
     let w = l.left.w - 24.0;
 
-    ui.text(
-        x * s,
-        (top + 4.0) * s,
-        "PROMPT TO HEIGHTMAP",
-        2.0 * s,
-        shallow,
+    ui.icon("light-bulb", x * s, (top + 4.0) * s, 14.0 * s, muted);
+    ui.text_left_in(
+        (x + 20.0) * s,
+        (top + 1.0) * s,
+        20.0 * s,
+        "Prompt to heightmap",
+        FONT_SMALL * s,
+        WEIGHT_SEMIBOLD,
+        muted,
     );
 
     // Description field.
@@ -3103,80 +3612,82 @@ fn draw_prompt_panel(
         h: PROMPT_TEXT_H,
     };
     let tbr = text_box.scaled(s);
-    ui.rect(tbr.x, tbr.y, tbr.w, tbr.h, ink);
-    ui.rect_outline(tbr.x, tbr.y, tbr.w, tbr.h, s, sea);
-    let text_size = 1.4;
-    let text_chars = ((w - 12.0) / font::text_width("n", text_size * s).max(1.0))
+    ui.rounded_rect(tbr.x, tbr.y, tbr.w, tbr.h, RADIUS_MEDIUM * s, bg_inset);
+    ui.rounded_rect_outline(
+        tbr.x,
+        tbr.y,
+        tbr.w,
+        tbr.h,
+        RADIUS_MEDIUM * s,
+        BORDER_THIN * s,
+        border,
+    );
+    let text_chars = ((w - 16.0) / font::text_width_px("n", FONT_SMALL, WEIGHT_REGULAR).max(1.0))
         .floor()
         .max(8.0) as usize;
     let shown = if editor.prompt_text.is_empty() {
-        "type a description..._".to_string()
+        "Type a description..._".to_string()
     } else {
         format!("{}_", editor.prompt_text)
     };
     let text_colour = if editor.prompt_text.is_empty() {
-        rock
+        muted
     } else {
-        snow
+        fg
     };
     for (i, line) in wrap_prompt_text(&shown, text_chars)
         .into_iter()
         .take(3)
         .enumerate()
     {
-        ui.text_clipped(
-            tbr.x + 6.0 * s,
-            (text_box.y + 5.0 + i as f32 * 14.0) * s,
-            (w - 12.0) * s,
+        ui.text_px_clipped(
+            (text_box.x + 8.0) * s,
+            (text_box.y + 6.0 + i as f32 * 13.0) * s,
+            (w - 16.0) * s,
             &line,
-            text_size * s,
+            FONT_SMALL * s,
+            WEIGHT_REGULAR,
             text_colour,
         );
     }
 
-    // Seed row with -/+ buttons.
-    ui.text(
+    // Seed row with Octicon +/- steppers.
+    ui.text_left_in(
         x * s,
-        (top + PROMPT_SEED_Y + 3.0) * s,
-        &format!("seed: {}", editor.prompt_seed),
-        1.2 * s,
-        shallow,
+        (top + PROMPT_SEED_Y - 2.0) * s,
+        20.0 * s,
+        &format!("Seed  {}", editor.prompt_seed),
+        FONT_SMALL * s,
+        WEIGHT_REGULAR,
+        muted,
     );
-    ui.text_right(
-        (l.left.x + l.left.w - 72.0) * s,
-        (top + PROMPT_SEED_Y + 5.0) * s,
-        "EDIT",
-        1.0 * s,
-        rock,
+    ui.text_right_in(
+        (l.left.x + l.left.w - 76.0) * s,
+        (top + PROMPT_SEED_Y - 2.0) * s,
+        20.0 * s,
+        "Edit",
+        FONT_SMALL * s,
+        WEIGHT_REGULAR,
+        muted,
     );
     for (action, r) in prompt_action_rects(l) {
         if matches!(action, PromptAction::SeedMinus | PromptAction::SeedPlus) {
-            let rr = r.scaled(s);
-            ui.rect(
-                rr.x,
-                rr.y,
-                rr.w,
-                rr.h,
-                if hover(r) { col(colours::SHALLOW) } else { sea },
-            );
-            ui.rect_outline(rr.x, rr.y, rr.w, rr.h, s, col(colours::DEEP));
-            let label = prompt_action_label(action);
-            let tw = font::text_width(label, 2.0 * s);
-            ui.text(
-                rr.x + (rr.w - tw) * 0.5,
-                rr.y + (rr.h - 14.0 * s) * 0.5,
-                label,
-                2.0 * s,
-                snow,
-            );
+            let icon = if action == PromptAction::SeedMinus {
+                "dash"
+            } else {
+                "plus"
+            };
+            draw_stepper(ui, t, r, s, icon, hover(r));
         }
     }
-    ui.text(
+    ui.text_px_clipped(
         x * s,
-        (top + PROMPT_HINT_Y) * s,
+        (top + PROMPT_HINT_Y - 2.0) * s,
+        w * s,
         "Type to edit text. Enter: propose or accept.",
-        1.0 * s,
-        rock,
+        FONT_SMALL * s,
+        WEIGHT_REGULAR,
+        muted,
     );
 
     // Action buttons.
@@ -3186,7 +3697,6 @@ fn draw_prompt_panel(
         if matches!(action, PromptAction::SeedMinus | PromptAction::SeedPlus) {
             continue;
         }
-        let rr = r.scaled(s);
         let enabled = match action {
             PromptAction::Propose => has_text,
             PromptAction::Accept => has_plan,
@@ -3194,57 +3704,52 @@ fn draw_prompt_panel(
             PromptAction::Reject => has_plan,
             _ => true,
         };
-        let primary = matches!(
-            action,
-            PromptAction::Propose | PromptAction::Accept | PromptAction::Edit
-        );
-        let bg = if enabled && (hover(r) || action == PromptAction::Accept) {
-            sea
-        } else {
-            deep
+        let (kind, icon) = match action {
+            PromptAction::Propose => (BtnKind::Primary, "play"),
+            PromptAction::Accept => (BtnKind::Primary, "check"),
+            PromptAction::Edit => (BtnKind::Default, "pencil"),
+            PromptAction::Reject => (BtnKind::Danger, "x"),
+            _ => (BtnKind::Default, "dot"),
         };
-        ui.rect(rr.x, rr.y, rr.w, rr.h, bg);
-        ui.rect_outline(
-            rr.x,
-            rr.y,
-            rr.w,
-            rr.h,
-            s,
-            if enabled && primary {
-                meridian
-            } else {
-                col(colours::SEA)
-            },
-        );
         let label = prompt_action_label(action);
-        ui.text_clipped(
-            rr.x + 5.0 * s,
-            rr.y + 5.0 * s,
-            rr.w - 10.0 * s,
-            label,
-            1.2 * s,
-            if enabled { snow } else { rock },
+        draw_button(
+            ui,
+            t,
+            r,
+            s,
+            Some(label),
+            Some(icon),
+            kind,
+            hover(r),
+            enabled,
         );
     }
 
     // Proposal details: disclosure, parameters, graph summary and steps.
     let detail_x = x;
-    let bottom = l.left.bottom() - 26.0;
-    let max_chars = ((w / font::text_width("n", 1.0 * s).max(1.0)).floor() as usize).max(8);
-    let line_h = 12.5;
+    let bottom = l.left.bottom() - 28.0;
+    let max_chars = ((w / font::text_width_px("n", FONT_SMALL, WEIGHT_REGULAR).max(1.0)).floor()
+        as usize)
+        .max(8);
+    let line_h = 14.5;
     let mut y = top + PROMPT_DETAILS_Y;
-    macro_rules! put {
-        ($text:expr, $colour:expr) => {{
-            let text = $text;
-            for line in wrap_prompt_text(&text, max_chars) {
-                if y + line_h > bottom {
-                    break;
-                }
-                ui.text_clipped(detail_x * s, y * s, w * s, &line, 1.0 * s, $colour);
-                y += line_h;
+    let put = |ui: &mut UiRenderer, text: &str, colour: [f32; 4], y: &mut f32| {
+        for line in wrap_prompt_text(text, max_chars) {
+            if *y + line_h > bottom {
+                break;
             }
-        }};
-    }
+            ui.text_px_clipped(
+                detail_x * s,
+                *y * s,
+                w * s,
+                &line,
+                FONT_SMALL * s,
+                WEIGHT_REGULAR,
+                colour,
+            );
+            *y += line_h;
+        }
+    };
     if let Some(plan) = &editor.prompt_plan {
         let source = if plan.source == "model" {
             format!(
@@ -3255,44 +3760,65 @@ fn draw_prompt_panel(
         } else {
             "SOURCE: OFFLINE KEYWORD RULES (NO MODEL, NO NETWORK)".to_string()
         };
-        put!(source, amber);
-        put!(plan.disclosure.clone(), snow);
-        put!(
-            format!("preset: {}  seed: {}", plan.preset, plan.seed),
-            snow
+        let origin = if plan.source == "model" {
+            attention
+        } else {
+            accent
+        };
+        put(ui, &source, origin, &mut y);
+        put(ui, &plan.disclosure, fg, &mut y);
+        put(
+            ui,
+            &format!("preset: {}  seed: {}", plan.preset, plan.seed),
+            fg,
+            &mut y,
         );
         if plan.keywords.is_empty() {
-            put!("keywords: (from model)", shallow);
+            put(ui, "keywords: (from model)", muted, &mut y);
         } else {
-            put!(format!("keywords: {}", plan.keywords.join(", ")), shallow);
+            put(
+                ui,
+                &format!("keywords: {}", plan.keywords.join(", ")),
+                muted,
+                &mut y,
+            );
         }
-        put!(
-            format!(
+        put(
+            ui,
+            &format!(
                 "graph: {} nodes, {} links, {} steps",
                 plan.graph.nodes.len(),
                 plan.graph.connections.len(),
                 plan.steps.len()
             ),
-            snow
+            fg,
+            &mut y,
         );
-        put!(
-            format!(
+        put(
+            ui,
+            &format!(
                 "rivers {}  roads {}  objects {}  materials {}",
                 plan.rivers.len(),
                 plan.roads.len(),
                 plan.objects.len(),
                 plan.materials.len()
             ),
-            shallow
+            muted,
+            &mut y,
         );
         y += 4.0;
-        put!("PROPOSED STEPS (not applied yet):", amber);
+        put(ui, "PROPOSED STEPS (not applied yet):", attention, &mut y);
         for (i, step) in plan.steps.iter().enumerate() {
-            put!(format!("{}. {}", i + 1, step), snow);
+            put(ui, &format!("{}. {}", i + 1, step), fg, &mut y);
         }
     } else {
-        put!("No proposal yet.", amber);
-        put!("Describe a terrain, then press Propose. Examples:", shallow);
+        put(ui, "No proposal yet.", attention, &mut y);
+        put(
+            ui,
+            "Describe a terrain, then press Propose. Examples:",
+            muted,
+            &mut y,
+        );
         for example in [
             "snowy mountain ridge with a river valley",
             "desert dunes",
@@ -3300,19 +3826,23 @@ fn draw_prompt_panel(
             "rolling hills with a road over the pass",
             "volcanic crater lake",
         ] {
-            put!(format!("- {example}"), snow);
+            put(ui, &format!("- {example}"), fg, &mut y);
         }
         y += 4.0;
-        put!(
+        put(
+            ui,
             "Nothing changes until you press Accept. Reject or editing text discards the proposal.",
-            col_a(colours::ROCK, 0.95)
+            muted,
+            &mut y,
         );
     }
+    let _ = (bg_inset, border);
 }
 
 #[allow(clippy::too_many_arguments)]
 fn draw_slider(
     ui: &mut UiRenderer,
+    t: &Theme,
     l: &Layout,
     s: f32,
     label: &str,
@@ -3320,107 +3850,52 @@ fn draw_slider(
     min: f32,
     max: f32,
     track: Rect,
-    accent: [f32; 4],
-    track_bg: [f32; 4],
-    text: [f32; 4],
-    dim: [f32; 4],
 ) {
-    let block_y = track.y - 24.0;
-    ui.text((l.left.x + 12.0) * s, block_y * s, label, 2.0 * s, dim);
-    ui.text_right(
+    let block_y = track.y - 22.0;
+    ui.text_left_in(
+        (l.left.x + 12.0) * s,
+        block_y * s,
+        20.0 * s,
+        label,
+        FONT_SMALL * s,
+        WEIGHT_SEMIBOLD,
+        col4(t.fg_muted),
+    );
+    ui.text_right_in(
         (l.left.right() - 12.0) * s,
         block_y * s,
+        20.0 * s,
         &format!("{value:.2}"),
-        2.0 * s,
-        text,
+        FONT_SMALL * s,
+        WEIGHT_SEMIBOLD,
+        col4(t.fg_default),
     );
     let tr = track.scaled(s);
-    ui.rect(tr.x, tr.y, tr.w, tr.h, track_bg);
-    let t = ((value - min) / (max - min)).clamp(0.0, 1.0);
-    ui.rect(tr.x, tr.y, tr.w * t, tr.h, accent);
-    let kx = tr.x + tr.w * t;
-    ui.rect(
-        kx - 4.0 * s,
-        tr.y - 4.0 * s,
-        8.0 * s,
-        tr.h + 8.0 * s,
-        col(colours::SNOW),
+    let bar_h = 4.0 * s;
+    let bar_y = tr.y + (tr.h - bar_h) * 0.5;
+    ui.rounded_rect(
+        tr.x,
+        bar_y,
+        tr.w,
+        bar_h,
+        bar_h * 0.5,
+        col4(t.bg_neutral_muted),
     );
-}
-
-fn draw_tool_icon(ui: &mut UiRenderer, tool: Tool, cx: f32, cy: f32, s: f32, c: [f32; 4]) {
-    let t = 1.6 * s;
-    match tool {
-        Tool::Orbit => {
-            ui.circle_outline(cx, cy, 7.0 * s, t, c, 20);
-            ui.line(cx - 9.0 * s, cy, cx + 9.0 * s, cy, t, c);
-            ui.disc(cx, cy, 2.0 * s, c);
-        }
-        Tool::Raise => {
-            ui.line(cx, cy + 7.0 * s, cx, cy - 7.0 * s, t, c);
-            ui.line(cx, cy - 7.0 * s, cx - 4.0 * s, cy - 3.0 * s, t, c);
-            ui.line(cx, cy - 7.0 * s, cx + 4.0 * s, cy - 3.0 * s, t, c);
-            ui.line(cx - 6.0 * s, cy + 7.0 * s, cx + 6.0 * s, cy + 7.0 * s, t, c);
-        }
-        Tool::Lower => {
-            ui.line(cx, cy - 7.0 * s, cx, cy + 7.0 * s, t, c);
-            ui.line(cx, cy + 7.0 * s, cx - 4.0 * s, cy + 3.0 * s, t, c);
-            ui.line(cx, cy + 7.0 * s, cx + 4.0 * s, cy + 3.0 * s, t, c);
-            ui.line(cx - 6.0 * s, cy - 7.0 * s, cx + 6.0 * s, cy - 7.0 * s, t, c);
-        }
-        Tool::Smooth => {
-            for row in [-4.0f32, 0.0, 4.0] {
-                let y = cy + row * s;
-                ui.line(cx - 8.0 * s, y, cx - 4.0 * s, y - 2.0 * s, t, c);
-                ui.line(cx - 4.0 * s, y - 2.0 * s, cx, y, t, c);
-                ui.line(cx, y, cx + 4.0 * s, y + 2.0 * s, t, c);
-                ui.line(cx + 4.0 * s, y + 2.0 * s, cx + 8.0 * s, y, t, c);
-            }
-        }
-        Tool::Flatten => {
-            ui.line(cx - 8.0 * s, cy, cx + 8.0 * s, cy, t, c);
-            ui.line(cx - 8.0 * s, cy - 5.0 * s, cx + 8.0 * s, cy - 5.0 * s, t, c);
-            ui.line(cx - 8.0 * s, cy + 5.0 * s, cx + 8.0 * s, cy + 5.0 * s, t, c);
-        }
-        Tool::PaintMask => {
-            ui.circle_outline(cx, cy, 7.0 * s, t, c, 20);
-            ui.disc(cx, cy, 3.0 * s, c);
-            ui.line(cx + 5.0 * s, cy + 5.0 * s, cx + 9.0 * s, cy + 9.0 * s, t, c);
-        }
-        Tool::PaintSplat => {
-            for (dx, dy) in [(-5.0f32, -5.0), (5.0, -5.0), (-5.0, 5.0), (5.0, 5.0)] {
-                ui.rect(
-                    cx + (dx - 3.0) * s,
-                    cy + (dy - 3.0) * s,
-                    6.0 * s,
-                    6.0 * s,
-                    c,
-                );
-            }
-        }
-        Tool::River => {
-            ui.line(cx - 9.0 * s, cy - 4.0 * s, cx - 3.0 * s, cy + 2.0 * s, t, c);
-            ui.line(cx - 3.0 * s, cy + 2.0 * s, cx + 3.0 * s, cy - 2.0 * s, t, c);
-            ui.line(cx + 3.0 * s, cy - 2.0 * s, cx + 9.0 * s, cy + 5.0 * s, t, c);
-            ui.line(cx - 9.0 * s, cy + 2.0 * s, cx + 9.0 * s, cy + 2.0 * s, t, c);
-        }
-        Tool::Road => {
-            ui.line(cx - 9.0 * s, cy + 4.0 * s, cx - 2.0 * s, cy - 4.0 * s, t, c);
-            ui.line(cx - 2.0 * s, cy - 4.0 * s, cx + 8.0 * s, cy - 4.0 * s, t, c);
-            ui.line(cx - 9.0 * s, cy + 4.0 * s, cx + 8.0 * s, cy + 4.0 * s, t, c);
-            ui.line(cx - 4.0 * s, cy + 4.0 * s, cx - 4.0 * s, cy, t, c);
-            ui.line(cx + 1.0 * s, cy + 4.0 * s, cx + 1.0 * s, cy, t, c);
-        }
-        Tool::Object => {
-            ui.line(cx - 7.0 * s, cy - 3.0 * s, cx, cy - 8.0 * s, t, c);
-            ui.line(cx, cy - 8.0 * s, cx + 7.0 * s, cy - 3.0 * s, t, c);
-            ui.line(cx + 7.0 * s, cy - 3.0 * s, cx + 7.0 * s, cy + 4.0 * s, t, c);
-            ui.line(cx + 7.0 * s, cy + 4.0 * s, cx, cy + 8.0 * s, t, c);
-            ui.line(cx, cy + 8.0 * s, cx - 7.0 * s, cy + 4.0 * s, t, c);
-            ui.line(cx - 7.0 * s, cy + 4.0 * s, cx - 7.0 * s, cy - 3.0 * s, t, c);
-            ui.line(cx - 7.0 * s, cy - 3.0 * s, cx + 7.0 * s, cy + 4.0 * s, t, c);
-        }
+    let ratio = ((value - min) / (max - min)).clamp(0.0, 1.0);
+    if ratio > 0.0 {
+        ui.rounded_rect(
+            tr.x,
+            bar_y,
+            (tr.w * ratio).max(bar_h),
+            bar_h,
+            bar_h * 0.5,
+            col4(t.bg_accent_emphasis),
+        );
     }
+    let kx = (tr.x + tr.w * ratio).round();
+    let cy = tr.y + tr.h * 0.5;
+    ui.disc(kx, cy, 6.0 * s, col4(t.bg_default));
+    ui.circle_outline(kx, cy, 6.0 * s, 2.0 * s, col4(t.bg_accent_emphasis), 20);
 }
 
 fn create_device(
@@ -3585,12 +4060,17 @@ struct Args {
     prompt_seed: Option<u64>,
     prompt_model_endpoint: Option<String>,
     prompt_model: Option<String>,
+    theme: ThemeMode,
     backend: String,
     version: bool,
     help: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
+    parse_args_from(&std::env::args().skip(1).collect::<Vec<_>>())
+}
+
+fn parse_args_from(argv: &[String]) -> Result<Args, String> {
     let mut args = Args {
         open: None,
         width: DEFAULT_W,
@@ -3614,11 +4094,12 @@ fn parse_args() -> Result<Args, String> {
         prompt_seed: None,
         prompt_model_endpoint: None,
         prompt_model: None,
+        theme: ThemeMode::Dark,
         backend: "auto".to_string(),
         version: false,
         help: false,
     };
-    let mut it = std::env::args().skip(1);
+    let mut it = argv.iter().cloned();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--version" | "-V" => args.version = true,
@@ -3689,6 +4170,11 @@ fn parse_args() -> Result<Args, String> {
             "--prompt-model" => {
                 args.prompt_model = Some(it.next().ok_or("--prompt-model needs a name")?)
             }
+            "--theme" => {
+                let value = it.next().ok_or("--theme needs light or dark")?;
+                args.theme = ThemeMode::parse(&value)
+                    .ok_or_else(|| format!("unknown theme '{value}' (choose light or dark)"))?;
+            }
             "--backend" => args.backend = it.next().ok_or("--backend needs a value")?,
             other => return Err(format!("unknown argument '{other}' (try --help)")),
         }
@@ -3722,6 +4208,7 @@ fn load_editor_for(args: &Args) -> Result<Editor, String> {
     } else {
         Editor::new_default()
     };
+    editor.theme = args.theme;
     if let Some(sel) = &args.select {
         if editor.graph.node(sel).is_none() {
             return Err(format!("no node '{sel}' in the graph"));
@@ -3873,6 +4360,7 @@ fn run_snapshot(args: &Args, out: &Path) -> Result<(), String> {
         "{}",
         serde_json::to_string_pretty(&json!({
             "mode": "snapshot",
+            "theme": editor.theme.as_str(),
             "output": out.display().to_string(),
             "width": args.width,
             "height": args.height,
@@ -4183,6 +4671,13 @@ impl WindowState {
                     self.editor.view_mode = ViewMode::Mask;
                 }
             }
+            MaskAction::GenProtect => {
+                if let Err(e) = self.editor.generate_protect_mask(Some("protect")) {
+                    self.editor.status = format!("Mask error: {e}");
+                } else {
+                    self.editor.view_mode = ViewMode::Mask;
+                }
+            }
             MaskAction::Invert => {
                 if let Err(e) = self.editor.invert_active_mask() {
                     self.editor.status = format!("Mask error: {e}");
@@ -4256,6 +4751,11 @@ impl WindowState {
             }
             ModalKind::ImportObj => {
                 if let Err(e) = self.editor.import_obj(&path) {
+                    self.editor.status = format!("Import failed: {e}");
+                }
+            }
+            ModalKind::ImportStl => {
+                if let Err(e) = self.editor.import_stl(&path) {
                     self.editor.status = format!("Import failed: {e}");
                 }
             }
@@ -4360,6 +4860,11 @@ impl WindowState {
                     kind: ModalKind::Export,
                     text,
                 });
+            }
+            TopAction::Theme => {
+                self.editor.theme = self.editor.theme.toggled();
+                self.editor.status = format!("Theme: {} (Primer)", self.editor.theme.as_str());
+                self.mark_interacting();
             }
         }
     }
@@ -4616,6 +5121,20 @@ impl WindowState {
                     .unwrap_or_else(|| "model.obj".to_string());
                 self.modal = Some(Modal {
                     kind: ModalKind::ImportObj,
+                    text: base,
+                });
+                Ok(())
+            }
+            ObjectsAction::ImportStl => {
+                let base = self
+                    .editor
+                    .file_path
+                    .as_ref()
+                    .and_then(|p| p.parent())
+                    .map(|d| d.join("model.stl").display().to_string())
+                    .unwrap_or_else(|| "model.stl".to_string());
+                self.modal = Some(Modal {
+                    kind: ModalKind::ImportStl,
                     text: base,
                 });
                 Ok(())
@@ -4950,6 +5469,10 @@ impl WindowState {
                 }
                 Key::Character(s) if s.eq_ignore_ascii_case("y") => {
                     self.top_action(TopAction::Redo);
+                    return;
+                }
+                Key::Character(s) if shift && s.eq_ignore_ascii_case("t") => {
+                    self.top_action(TopAction::Theme);
                     return;
                 }
                 _ => {}
@@ -5417,11 +5940,11 @@ fn print_help() {
     println!(
         "terrane-app {APP_VERSION} - Terrane interactive editor and node graph\n\n\
 Usage:\n  terrane-app [options]\n\n\
-Options:\n  --open PATH          Open a .terrane project at startup\n  --width N            Window or snapshot width (default {DEFAULT_W})\n  --height N           Window or snapshot height (default {DEFAULT_H})\n  --backend NAME       auto, vulkan or gl (default auto)\n  --snapshot PATH      Render the editor UI offscreen to a PNG and exit
+Options:\n  --open PATH          Open a .terrane project at startup\n  --width N            Window or snapshot width (default {DEFAULT_W})\n  --height N           Window or snapshot height (default {DEFAULT_H})\n  --backend NAME       auto, vulkan or gl (default auto)\n  --theme NAME         light or dark Primer UI theme (default dark)\n  --snapshot PATH      Render the editor UI offscreen to a PNG and exit
   --render-out PATH    Headless: render the project terrain to a PNG and exit (size from --width/--height)
   --export-obj PATH    Headless: export the project terrain (and objects) as OBJ and exit
   --max-vertices N     Vertex budget for --export-obj (default 750000)\n  --select ID          Select a graph node in snapshot mode\n  --tool NAME          orbit, raise, lower, smooth, flatten, mask, splat, river, road or object\n  --view NAME          terrain, mask, splat, texture, river, road or objects viewport view\n  --mask-name NAME     Active mask layer for mask view and painting\n  --material NAME      Active splat material for assignment and painting\n  --colour-layer NAME  Active albedo layer in the Colour panel (Texture view)\n  --objects-panel      Show the Objects panel in the left panel (snapshot or window)\n  --prompt-panel       Show the Prompt panel in the left panel (snapshot or window)\n  --prompt TEXT        Type TEXT in the Prompt panel and propose a plan (offline by default)\n  --prompt-seed N      Seed for the Prompt proposal (default 7)\n  --prompt-model-endpoint URL  Explicit loopback OpenAI-compatible endpoint for the Prompt panel\n  --prompt-model NAME  Model name sent to the Prompt endpoint (default local-model)\n  --bench-preview      Benchmark the offscreen preview path and exit\n  --frames N           Frame count for --smoke or --bench-preview\n  --smoke              Open the window, render a few frames, test brush/undo, exit\n  --version            Print the version\n  --help               Print this help\n\n\
-Controls:\n  Right-drag orbit, Shift+right-drag pan, wheel zoom, 1-7 tools, V cycles view\n  Left-drag paints height, mask or splat with the active brush, or orbits with Orbit\n  Graph: drag nodes, drag from a port to a port to connect, right-click a link to delete\n  Ctrl+Z undo, Ctrl+Shift+Z / Ctrl+Y redo, Ctrl+S save, Ctrl+O open, Ctrl+N new\n  G evaluate graph, M colour/shaded, R reset camera, Delete removes selected node"
+Controls:\n  Right-drag orbit, Shift+right-drag pan, wheel zoom, 1-7 tools, V cycles view\n  Left-drag paints height, mask or splat with the active brush, or orbits with Orbit\n  Graph: drag nodes, drag from a port to a port to connect, right-click a link to delete\n  Ctrl+Z undo, Ctrl+Shift+Z / Ctrl+Y redo, Ctrl+S save, Ctrl+O open, Ctrl+N new\n  G evaluate graph, M colour/shaded, R reset camera, Delete removes selected node\n  Ctrl+Shift+T toggles the Primer light/dark theme"
     );
 }
 
@@ -5600,6 +6123,7 @@ mod tests {
             prompt_model_endpoint: None,
             prompt_model: None,
             backend: "auto".into(),
+            theme: ThemeMode::Dark,
             version: false,
             help: false,
         };
@@ -5663,6 +6187,7 @@ mod tests {
             prompt_model_endpoint: None,
             prompt_model: None,
             backend: "auto".into(),
+            theme: ThemeMode::Dark,
             version: false,
             help: false,
         };
@@ -5709,6 +6234,7 @@ mod tests {
             prompt_model_endpoint: None,
             prompt_model: None,
             backend: "auto".into(),
+            theme: ThemeMode::Dark,
             version: false,
             help: false,
         };
@@ -5838,7 +6364,7 @@ mod tests {
             assert!(adds.iter().any(|(n, _)| *n == expected), "{expected}");
         }
         let tops = top_rects(MIN_W);
-        assert_eq!(tops.len(), 11);
+        assert_eq!(tops.len(), 12);
         let last = tops.last().unwrap().1;
         assert!(
             last.right() <= MIN_W - 8.0,
@@ -5920,13 +6446,41 @@ mod tests {
     }
 
     #[test]
-    fn bitmap_font_covers_printable_ascii() {
+    fn embedded_font_covers_printable_ascii() {
         let a = crate::font::atlas();
-        assert!(!a.is_empty());
+        assert!(a.width > 0 && a.height > 0);
+        assert!(a.covers_printable_ascii());
         for c in ' '..='~' {
-            let uv = crate::font::glyph_uv(c);
-            assert!(uv[0] >= 0.0 && uv[2] <= 1.0 && uv[3] <= 1.0, "{c}");
+            let g = a.glyph(crate::font::REGULAR, 14, c).unwrap();
+            assert!(g.uv[0] >= 0.0 && g.uv[2] <= 1.0 && g.uv[3] <= 1.0, "{c}");
         }
-        assert!(crate::font::text_width("Terrane", 2.0) > 0.0);
+        assert!(crate::font::text_width_px("Terrane", 16.0, crate::font::SEMIBOLD) > 0.0);
+    }
+
+    #[test]
+    fn theme_flag_and_toggle_switch_primer_roles() {
+        let args = parse_args_from(&["--theme".into(), "light".into()]).unwrap();
+        assert_eq!(args.theme, ThemeMode::Light);
+        let bad = parse_args_from(&["--theme".into(), "sepia".into()]);
+        assert!(bad.is_err());
+        let mut ed = Editor::new_default();
+        assert_eq!(ed.theme, ThemeMode::Dark);
+        ed.theme = ed.theme.toggled();
+        assert_eq!(ed.theme, ThemeMode::Light);
+        assert_eq!(Theme::for_mode(ed.theme).mode, ThemeMode::Light);
+        // The theme button is present and fits clear of the file info.
+        for w in [MIN_W, DEFAULT_W as f32, 1920.0] {
+            let tops = top_rects(w);
+            assert!(tops.iter().any(|(a, _)| *a == TopAction::Theme));
+            let info_x = w - 250.0;
+            for (a, r) in tops {
+                assert!(r.right() <= info_x, "{a:?} overlaps file info at {w}");
+                assert!(r.bottom() <= 48.0);
+            }
+        }
+        assert_eq!(top_icon(TopAction::Theme, &ed), "moon");
+        ed.theme = ThemeMode::Dark;
+        assert_eq!(top_icon(TopAction::Theme, &ed), "sun");
+        assert_eq!(top_label(TopAction::Theme, &ed), "Light");
     }
 }

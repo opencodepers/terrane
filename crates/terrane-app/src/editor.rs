@@ -2,6 +2,7 @@
 //! undo/redo. The windowed app and the offscreen snapshot/benchmark modes all
 //! drive this same state, and unit tests exercise it without a display.
 
+use crate::theme::ThemeMode;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 use terrane_core::brush::{apply_brush, BrushReport, BrushStroke, BrushTool};
@@ -23,7 +24,8 @@ use terrane_core::mask::{
     MaskPaintReport, SplatMap,
 };
 use terrane_core::objects::{
-    load_obj_file, object_footprint_mask, validate_objects, MeshObject, MeshObjectKind,
+    load_obj_file, load_stl_file, object_footprint_mask, validate_objects, MeshObject,
+    MeshObjectKind,
 };
 use terrane_core::prompt::{plan_for, PromptPlan, DEFAULT_PROMPT_SEED};
 use terrane_core::{ErosionParams, Heightfield, Meta, ThermalParams};
@@ -309,6 +311,8 @@ pub struct Editor {
     pub show_objects_panel: bool,
     /// True when the Prompt panel is open.
     pub show_prompt_panel: bool,
+    /// Active UI colour theme (Primer light or dark).
+    pub theme: ThemeMode,
     /// Description typed into the Prompt panel.
     pub prompt_text: String,
     /// Seed used for the prompt proposal.
@@ -425,6 +429,7 @@ impl Editor {
             objects: Vec::new(),
             show_objects_panel: false,
             show_prompt_panel: false,
+            theme: ThemeMode::Dark,
             prompt_text: String::new(),
             prompt_seed: DEFAULT_PROMPT_SEED,
             prompt_plan: None,
@@ -531,6 +536,7 @@ impl Editor {
             objects: project.objects,
             show_objects_panel: false,
             show_prompt_panel: false,
+            theme: ThemeMode::Dark,
             prompt_text: String::new(),
             prompt_seed: DEFAULT_PROMPT_SEED,
             prompt_plan: None,
@@ -711,11 +717,13 @@ impl Editor {
         let started = Instant::now();
         let out = self
             .graph
-            .run_with_masks(
+            .run_with_context(
                 self.heightfield.width,
                 self.heightfield.height,
                 self.heightfield.meta.clone(),
                 &self.masks,
+                &self.rivers,
+                &self.roads,
             )
             .map_err(|e| e.to_string())?;
         self.heightfield = out.heightfield;
@@ -1092,7 +1100,16 @@ impl Editor {
         let h = self.heightfield.height;
         let meta = self.heightfield.meta.clone();
         let layer = kind
-            .generate(&chosen, Some(&self.heightfield), w, h, &meta, &self.masks)
+            .generate_with_context(
+                &chosen,
+                Some(&self.heightfield),
+                w,
+                h,
+                &meta,
+                &self.masks,
+                &self.rivers,
+                &self.roads,
+            )
             .map_err(|e| e.to_string())?;
         self.record();
         if let Some(existing) = self.masks.iter_mut().find(|m| m.name == chosen) {
@@ -2077,18 +2094,22 @@ impl Editor {
         self.add_object(obj)
     }
 
-    /// Import a Wavefront OBJ file as a placed mesh object.
-    pub fn import_obj(&mut self, path: &Path) -> Result<String, String> {
-        let kind = load_obj_file(path).map_err(|e| e.to_string())?;
+    fn import_mesh_kind(
+        &mut self,
+        path: &Path,
+        kind: Result<MeshObjectKind, terrane_core::TerraneError>,
+        fallback: &str,
+    ) -> Result<String, String> {
+        let kind = kind.map_err(|e| e.to_string())?;
         let stem: String = path
             .file_stem()
             .and_then(|s| s.to_str())
-            .unwrap_or("obj")
+            .unwrap_or(fallback)
             .chars()
             .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
             .collect();
         let base = if stem.is_empty() {
-            "obj".to_string()
+            fallback.to_string()
         } else {
             stem
         };
@@ -2100,6 +2121,36 @@ impl Editor {
         }
         let obj = MeshObject::new(name, kind, [0.5, 0.5]);
         self.add_object(obj)
+    }
+
+    /// Import a Wavefront OBJ file as a placed mesh object.
+    pub fn import_obj(&mut self, path: &Path) -> Result<String, String> {
+        let kind = load_obj_file(path);
+        self.import_mesh_kind(path, kind, "obj")
+    }
+
+    /// Import a binary or ASCII STL file as a placed mesh object.
+    pub fn import_stl(&mut self, path: &Path) -> Result<String, String> {
+        let kind = load_stl_file(path);
+        self.import_mesh_kind(path, kind, "stl")
+    }
+
+    /// Build an erosion protection mask from the stored river and road
+    /// corridors. Returns an error when the project has no enabled river or
+    /// road.
+    pub fn generate_protect_mask(&mut self, name: Option<&str>) -> Result<String, String> {
+        let has_paths =
+            self.rivers.iter().any(|r| r.enabled) || self.roads.iter().any(|r| r.enabled);
+        if !has_paths {
+            return Err("carve a river or road first to build a protect mask".to_string());
+        }
+        self.generate_mask(
+            MaskGenerator::Protect {
+                margin_m: 0.0,
+                feather_m: 12.0,
+            },
+            name,
+        )
     }
 
     /// Select an object by name.
@@ -2494,7 +2545,11 @@ pub fn cycle_mask_generator(g: &MaskGenerator) -> MaskGenerator {
         MaskGenerator::Wetness { .. } => MaskGenerator::Painted {
             name: "valley".to_string(),
         },
-        MaskGenerator::Painted { .. } => MaskGenerator::Noise {
+        MaskGenerator::Painted { .. } => MaskGenerator::Protect {
+            margin_m: 0.0,
+            feather_m: 12.0,
+        },
+        MaskGenerator::Protect { .. } => MaskGenerator::Noise {
             seed: 1,
             frequency: 4.0,
             octaves: 5,
@@ -4144,6 +4199,77 @@ mod tests {
         let bytes = std::fs::read(&a).unwrap();
         assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
         assert_eq!(bytes, std::fs::read(&b).unwrap());
+    }
+
+    fn test_cube_stl(size: f32) -> Vec<u8> {
+        let v = [
+            [0.0f32, 0.0, 0.0],
+            [size, 0.0, 0.0],
+            [size, size, 0.0],
+            [0.0, size, 0.0],
+            [0.0, 0.0, size],
+            [size, 0.0, size],
+            [size, size, size],
+            [0.0, size, size],
+        ];
+        let tris: [[usize; 3]; 12] = [
+            [0, 2, 1],
+            [0, 3, 2],
+            [4, 5, 6],
+            [4, 6, 7],
+            [0, 1, 5],
+            [0, 5, 4],
+            [1, 2, 6],
+            [1, 6, 5],
+            [2, 3, 7],
+            [2, 7, 6],
+            [3, 0, 4],
+            [3, 4, 7],
+        ];
+        let mut bytes = vec![0u8; 80];
+        bytes[..12].copy_from_slice(b"terrane cube");
+        bytes.extend_from_slice(&12u32.to_le_bytes());
+        for t in tris {
+            bytes.extend_from_slice(&[0u8; 12]);
+            for idx in t {
+                for c in v[idx] {
+                    bytes.extend_from_slice(&c.to_le_bytes());
+                }
+            }
+            bytes.extend_from_slice(&[0u8; 2]);
+        }
+        bytes
+    }
+
+    #[test]
+    fn editor_imports_stl_and_builds_protect_mask() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ed = Editor::new_default_for_test();
+        let err = ed.generate_protect_mask(Some("guard")).unwrap_err();
+        assert!(err.contains("river or road"), "{err}");
+        ed.roads
+            .push(RoadSpec::new("trail", vec![[0.1, 0.5], [0.9, 0.5]], 40.0));
+        let name = ed.generate_protect_mask(Some("guard")).unwrap();
+        assert_eq!(name, "guard");
+        let mask = ed.masks.iter().find(|m| m.name == "guard").unwrap();
+        assert_eq!(mask.data[32 * 64 + 32], 1.0);
+        assert_eq!(mask.data[0], 0.0);
+
+        let path = dir.path().join("cube.stl");
+        std::fs::write(&path, test_cube_stl(200.0)).unwrap();
+        let added = ed.import_stl(&path).unwrap();
+        assert_eq!(added, "cube");
+        assert_eq!(ed.objects.len(), 1);
+        assert!(matches!(ed.objects[0].kind, MeshObjectKind::Stl { .. }));
+        let footprint = object_footprint_mask(&ed.heightfield, &ed.objects).unwrap();
+        assert!(footprint.iter().any(|&v| v > 0.0));
+        let err = ed.import_stl(&dir.path().join("missing.stl")).unwrap_err();
+        assert!(!err.is_empty());
+        let corrupt = dir.path().join("empty.stl");
+        std::fs::write(&corrupt, b"solid x\nendsolid x\n").unwrap();
+        let err = ed.import_stl(&corrupt).unwrap_err();
+        assert!(err.contains("no facets"), "{err}");
+        assert_eq!(ed.objects.len(), 1);
     }
 
     impl Editor {

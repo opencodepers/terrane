@@ -9,7 +9,50 @@ MCP, and write their fields into the four existing maps (`erosion`,
 Every operator validates its parameters and an optional mask (a stored mask
 layer or a grayscale PNG in the CLI/MCP). A mask value of 0 protects a cell and
 1 applies the full process. All operators are deterministic for a given input,
-parameter set and seed, independent of thread count.
+parameter set and seed, independent of thread count. Since 1.1.0 the mask is
+honoured at the receiving cell as well: deposition, till, snow and debris that
+would land on a protected cell is scaled to zero (debris passes through), so a
+fully protected cell's height never changes.
+
+## Protecting roads and rivers (1.1.0)
+
+Carved rivers and roads resist later erosion through a `protect` corridor mask
+built from the stored path geometry:
+
+- **River corridor**: half the river `width` plus `bank_falloff`, with the same
+  polyline distance used by carving. Disabled rivers are skipped.
+- **Road corridor**: half the road `width` plus `shoulder`, using the road
+  centreline. Disabled roads are skipped.
+- **Margin and feather**: `margin_m` (default 0) widens every corridor and
+  `feather_m` (default 12 m) sets the distance over which the mask fades from 1
+  at the corridor edge to 0. The mask is 1 in the core, smoothsteps in the
+  feather band, and 0 outside; with the default margin and feather the corridor
+  core is fully protected and the transition is soft.
+- **Combining with a mask**: when an explicit mask is also given, the effective
+  mask is `base * (1 - protect)`, so the carved corridor is removed from the
+  allowed-erosion area.
+
+Usage:
+
+```bash
+# Build and store the mask, or use --protect directly
+terrane mask generate --in road.terrane --name guard --kind protect --margin-m 2 --feather-m 12 --json
+terrane erode --in road.terrane --out road.terrane --droplets 150000 --protect --json
+terrane thermal --in road.terrane --out road.terrane --iterations 40 --protect --json
+terrane process fluvial --in road.terrane --out road.terrane --protect --protect-margin-m 2 --json
+```
+
+`--protect-margin-m` and `--protect-feather-m` apply to `erode`, `thermal` and
+all six `process` operators; `--protect` requires at least one enabled stored
+river or road and fails with a clear message otherwise. `protect` is also a
+mask generator kind (CLI, MCP, graph node) with `margin_m` and `feather_m`.
+MCP tools accept `protect`, `protect_margin_m` and `protect_feather_m` on
+`terrane_erode`, `terrane_thermal` and `terrane_process`. In the editor the
+`Protect roads/rivers` action in the Masks panel creates a protect mask from
+the stored paths. Protected cells keep their exact heights through hydraulic,
+thermal and all six process operators, while unprotected cells still erode;
+this is covered by `crates/terrane-core/tests/protect.rs`, CLI, MCP and editor
+tests.
 
 ## Original operators
 
@@ -128,9 +171,12 @@ no channel confinement beyond the grid slope.
 `crates/terrane-core/tests/process_plugin.rs` checks determinism, seed
 sensitivity, mask protection, parameter validation, mass conservation for
 coastal, wind, glacial and debris flow, monotonic non-decreasing heights for
-snow, and v5 project and graph round trips for all six operators. CLI and MCP
-tests run every operator end to end and check byte-identical output for the
-same seed.
+snow, and v5 project and graph round trips for all six operators.
+`crates/terrane-core/tests/protect.rs` checks the protect corridor geometry,
+feather, margin, disabled paths, mask combination, graph context evaluation,
+and that zero-mask cells stay unchanged in hydraulic, thermal and all six
+process operators. CLI and MCP tests run every operator end to end and check
+byte-identical output for the same seed, plus `--protect` flows.
 
 ## Benchmarks
 

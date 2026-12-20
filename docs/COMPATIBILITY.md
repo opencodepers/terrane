@@ -75,12 +75,20 @@ Consumers should ignore unknown fields.
   `terrane-tile-renders` v1 manifest. Neither changes the project schema.
 - The process, plugin and tile node kinds store their parameters in the graph
   header and add no payload channels; they remain valid in project schema v2.
+- Terrane 1.1.0 keeps envelope 6 and `schema_version: 2` unchanged. It adds the
+  `stl` mesh object kind, the `protect` mask generator, and a `normal` map in
+  CLI/MCP exports; all are additive within existing fields and flags, so 1.0.0
+  projects load in 1.1.0 and 1.1.0 projects that do not use the new kinds load
+  in 1.0.0. `terrane maps` now includes `normal.png` by default.
 
 ## CLI backward compatibility
 
 - Existing top-level commands and flags keep their names and meanings within
   the 1.x series. New commands (`process`, `plugin`, `migrate`) and new flags
-  are additive. 1.0.0 has 27 top-level commands.
+  are additive. 1.0.0 has 27 top-level commands; 1.1.0 adds no top-level
+  commands and adds `--protect`, `--protect-margin-m`, `--protect-feather-m`,
+  `--normal-strength`, `--stl` and the `protect` mask kind plus `stl` object
+  kind.
 - Removing or renaming a command or flag, or changing the meaning of an
   existing flag, requires a major release and is listed in the changelog.
 - Human-readable output may change wording; `--json` output keeps documented
@@ -92,7 +100,10 @@ Consumers should ignore unknown fields.
 
 - Existing tool names, required arguments and documented result fields are
   kept within the 1.x series. New tools and new optional arguments are
-  additive (1.0.0 adds `terrane_migrate`, 47 tools total).
+  additive (1.0.0 adds `terrane_migrate`, 47 tools total; 1.1.0 keeps 47 tools
+  and adds optional `protect`, `protect_margin_m`, `protect_feather_m`,
+  `normal_strength` and `stl_path` arguments plus `protect` mask and `stl`
+  object kinds).
 - Unknown arguments are rejected or ignored as documented per tool; consumers
   should ignore unknown result fields.
 - The JSON-RPC protocol version (`2024-11-05`) and stdio transport stay

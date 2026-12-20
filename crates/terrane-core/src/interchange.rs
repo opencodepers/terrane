@@ -156,6 +156,16 @@ pub struct RasterInfo {
 /// (height in normalized grid units, derivatives as stored by erosion).
 /// Shaded and colour maps use the 8-bit map values scaled to `0..1`.
 pub fn map_planes(hf: &Heightfield, kind: MapKind) -> Result<(Vec<&'static str>, Vec<Vec<f32>>)> {
+    map_planes_with_normal_strength(hf, kind, 1.0)
+}
+
+/// Extract floating-point channel planes for a map, using `normal_strength`
+/// for the derived normal map.
+pub fn map_planes_with_normal_strength(
+    hf: &Heightfield,
+    kind: MapKind,
+    normal_strength: f32,
+) -> Result<(Vec<&'static str>, Vec<Vec<f32>>)> {
     let cells = hf.cells();
     match kind {
         MapKind::Height => Ok((vec!["Y"], vec![hf.data.clone()])),
@@ -172,6 +182,23 @@ pub fn map_planes(hf: &Heightfield, kind: MapKind) -> Result<(Vec<&'static str>,
             if rgb.len() != cells * 3 {
                 return Err(TerraneError::Invalid(
                     "colour map has an unexpected length".to_string(),
+                ));
+            }
+            let mut r = Vec::with_capacity(cells);
+            let mut g = Vec::with_capacity(cells);
+            let mut b = Vec::with_capacity(cells);
+            for px in rgb.chunks_exact(3) {
+                r.push(px[0] as f32 / 255.0);
+                g.push(px[1] as f32 / 255.0);
+                b.push(px[2] as f32 / 255.0);
+            }
+            Ok((vec!["R", "G", "B"], vec![r, g, b]))
+        }
+        MapKind::Normal => {
+            let rgb = maps::normal_map(hf, normal_strength)?;
+            if rgb.len() != cells * 3 {
+                return Err(TerraneError::Invalid(
+                    "normal map has an unexpected length".to_string(),
                 ));
             }
             let mut r = Vec::with_capacity(cells);
@@ -208,6 +235,19 @@ pub fn write_raster(
     kind: MapKind,
     georef: Option<GeoRef>,
 ) -> Result<RasterInfo> {
+    write_raster_with_normal_strength(path, hf, format, kind, georef, 1.0)
+}
+
+/// Write a raster interchange file with a normal-map strength for
+/// `MapKind::Normal`. The file is written without a GPU.
+pub fn write_raster_with_normal_strength(
+    path: &Path,
+    hf: &Heightfield,
+    format: RasterFormat,
+    kind: MapKind,
+    georef: Option<GeoRef>,
+    normal_strength: f32,
+) -> Result<RasterInfo> {
     hf.validate()?;
     if format.is_georeferenced() && georef.is_none() {
         return Err(TerraneError::Invalid(
@@ -218,13 +258,14 @@ pub fn write_raster(
         && kind != MapKind::Height
         && kind != MapKind::Shaded
         && kind != MapKind::Colour
+        && kind != MapKind::Normal
     {
         return Err(TerraneError::Invalid(format!(
-            "16-bit TIFF supports height, shaded and colour maps; map '{}' needs tiff32 or geotiff32",
+            "16-bit TIFF supports height, shaded, colour and normal maps; map '{}' needs tiff32 or geotiff32",
             kind.name()
         )));
     }
-    let (channels, planes) = map_planes(hf, kind)?;
+    let (channels, planes) = map_planes_with_normal_strength(hf, kind, normal_strength)?;
     let info_common = |sample: &'static str, nch: usize| RasterInfo {
         format: format.name(),
         map: kind.name(),
@@ -249,9 +290,10 @@ pub fn write_raster(
                 && kind != MapKind::Height
                 && kind != MapKind::Shaded
                 && kind != MapKind::Colour
+                && kind != MapKind::Normal
             {
                 return Err(TerraneError::Invalid(format!(
-                    "16-bit TIFF supports height, shaded and colour maps; map '{}' needs tiff32 or geotiff32",
+                    "16-bit TIFF supports height, shaded, colour and normal maps; map '{}' needs tiff32 or geotiff32",
                     kind.name()
                 )));
             }
@@ -278,9 +320,10 @@ pub fn write_raster(
                 && kind != MapKind::Height
                 && kind != MapKind::Shaded
                 && kind != MapKind::Colour
+                && kind != MapKind::Normal
             {
                 return Err(TerraneError::Invalid(format!(
-                    "16-bit GeoTIFF supports height, shaded and colour maps; map '{}' needs geotiff32",
+                    "16-bit GeoTIFF supports height, shaded, colour and normal maps; map '{}' needs geotiff32",
                     kind.name()
                 )));
             }

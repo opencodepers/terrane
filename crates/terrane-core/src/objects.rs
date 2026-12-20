@@ -1,4 +1,4 @@
-//! Mesh objects placed on the terrain: primitives and imported OBJ meshes.
+//! Mesh objects placed on the terrain: primitives and imported OBJ or STL meshes.
 //!
 //! Objects are stored in the project and are exported with the terrain in OBJ
 //! and STL, and rendered by the offscreen renderer. Local meshes have their
@@ -8,7 +8,7 @@ use crate::carve::sample_height;
 use crate::heightfield::Heightfield;
 use crate::{Result, TerraneError};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 /// Shape of a placed mesh object.
@@ -44,6 +44,13 @@ pub enum MeshObjectKind {
     },
     /// Imported Wavefront OBJ mesh (vertices and triangles embedded).
     Obj {
+        /// Vertex positions in local metres.
+        vertices: Vec<[f32; 3]>,
+        /// Triangle vertex indices into `vertices`.
+        triangles: Vec<[u32; 3]>,
+    },
+    /// Imported STL mesh, binary or ASCII (vertices and triangles embedded).
+    Stl {
         /// Vertex positions in local metres.
         vertices: Vec<[f32; 3]>,
         /// Triangle vertex indices into `vertices`.
@@ -135,7 +142,7 @@ pub fn parse_obj(text: &str) -> Result<MeshObjectKind> {
                         )));
                     }
                 }
-                if vertices.len() >= 200_000 {
+                if vertices.len() >= MAX_IMPORT_VERTICES {
                     return Err(TerraneError::Invalid(
                         "OBJ mesh has too many vertices (maximum 200000)".to_string(),
                     ));
@@ -188,12 +195,233 @@ pub fn parse_obj(text: &str) -> Result<MeshObjectKind> {
             "OBJ file has no faces to import".to_string(),
         ));
     }
-    if triangles.len() > 400_000 {
+    if triangles.len() > MAX_IMPORT_TRIANGLES {
         return Err(TerraneError::Invalid(
             "OBJ mesh has too many triangles (maximum 400000)".to_string(),
         ));
     }
     Ok(MeshObjectKind::Obj {
+        vertices,
+        triangles,
+    })
+}
+
+/// Maximum vertices accepted from an imported OBJ or STL mesh.
+pub const MAX_IMPORT_VERTICES: usize = 200_000;
+/// Maximum triangles accepted from an imported OBJ or STL mesh.
+pub const MAX_IMPORT_TRIANGLES: usize = 400_000;
+
+/// Load a binary or ASCII STL file as a mesh object kind.
+pub fn load_stl_file(path: &Path) -> Result<MeshObjectKind> {
+    let bytes = std::fs::read(path)?;
+    parse_stl(&bytes)
+}
+
+/// Parse a binary or ASCII STL file from bytes into vertices and triangles.
+///
+/// Binary STL is detected by its exact size (`84 + 50 * triangles`); ASCII
+/// STL is detected by a leading `solid` keyword and `facet` records. Triangle
+/// corners are merged into shared vertices so the embedded mesh stays compact.
+pub fn parse_stl(bytes: &[u8]) -> Result<MeshObjectKind> {
+    if bytes.len() >= 84 {
+        let count = u32::from_le_bytes([bytes[80], bytes[81], bytes[82], bytes[83]]) as usize;
+        if count > 0 {
+            if let Some(expected) = count.checked_mul(50).and_then(|n| n.checked_add(84)) {
+                if expected == bytes.len() {
+                    return parse_stl_binary(bytes);
+                }
+            }
+        }
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| {
+        TerraneError::Invalid("STL file is neither binary STL nor UTF-8 ASCII STL".to_string())
+    })?;
+    let lower = text.trim_start().to_ascii_lowercase();
+    if lower.starts_with("solid") || lower.contains("facet") {
+        return parse_stl_ascii(text);
+    }
+    if bytes.len() >= 84 {
+        return parse_stl_binary(bytes);
+    }
+    Err(TerraneError::Invalid(
+        "STL file is too short or has no facets".to_string(),
+    ))
+}
+
+fn canonical_bits(v: f32) -> u32 {
+    if v == 0.0 {
+        0
+    } else {
+        v.to_bits()
+    }
+}
+
+fn stl_key(v: [f32; 3]) -> [u32; 3] {
+    [
+        canonical_bits(v[0]),
+        canonical_bits(v[1]),
+        canonical_bits(v[2]),
+    ]
+}
+
+fn push_stl_vertex(
+    vertices: &mut Vec<[f32; 3]>,
+    index: &mut HashMap<[u32; 3], u32>,
+    v: [f32; 3],
+) -> Result<u32> {
+    if v.iter().any(|c| !c.is_finite()) {
+        return Err(TerraneError::Invalid(
+            "STL vertex coordinate is not finite".to_string(),
+        ));
+    }
+    let key = stl_key(v);
+    if let Some(&i) = index.get(&key) {
+        return Ok(i);
+    }
+    if vertices.len() >= MAX_IMPORT_VERTICES {
+        return Err(TerraneError::Invalid(format!(
+            "STL mesh has too many vertices (maximum {MAX_IMPORT_VERTICES})"
+        )));
+    }
+    let i = vertices.len() as u32;
+    vertices.push([v[0], v[1], v[2]]);
+    index.insert(key, i);
+    Ok(i)
+}
+
+/// Parse binary STL bytes: 80-byte header, u32 triangle count, 50 bytes per
+/// triangle (normal, three vertices, 16-bit attribute).
+pub fn parse_stl_binary(bytes: &[u8]) -> Result<MeshObjectKind> {
+    if bytes.len() < 84 {
+        return Err(TerraneError::Invalid(format!(
+            "binary STL needs at least 84 bytes, got {}",
+            bytes.len()
+        )));
+    }
+    let count = u32::from_le_bytes([bytes[80], bytes[81], bytes[82], bytes[83]]) as usize;
+    if count == 0 {
+        return Err(TerraneError::Invalid(
+            "STL file has no triangles".to_string(),
+        ));
+    }
+    if count > MAX_IMPORT_TRIANGLES {
+        return Err(TerraneError::Invalid(format!(
+            "STL mesh has too many triangles ({count}; maximum {MAX_IMPORT_TRIANGLES})"
+        )));
+    }
+    let expected = 84usize
+        .checked_add(count.checked_mul(50).ok_or_else(|| {
+            TerraneError::Invalid("binary STL triangle count is too large".to_string())
+        })?)
+        .ok_or_else(|| TerraneError::Invalid("binary STL size overflow".to_string()))?;
+    if bytes.len() != expected {
+        return Err(TerraneError::Invalid(format!(
+            "binary STL is truncated or has trailing bytes: {} bytes, expected {expected} for {count} triangles",
+            bytes.len()
+        )));
+    }
+    let mut vertices = Vec::new();
+    let mut triangles = Vec::with_capacity(count);
+    let mut index = HashMap::new();
+    for t in 0..count {
+        let base = 84 + t * 50;
+        // Bytes 0..12 are the facet normal; OBJ/STL import recomputes normals.
+        let mut tri = [0u32; 3];
+        for (k, slot) in tri.iter_mut().enumerate() {
+            let o = base + 12 + k * 12;
+            let f = |off: usize| {
+                f32::from_le_bytes([
+                    bytes[o + off],
+                    bytes[o + off + 1],
+                    bytes[o + off + 2],
+                    bytes[o + off + 3],
+                ])
+            };
+            *slot = push_stl_vertex(&mut vertices, &mut index, [f(0), f(4), f(8)])?;
+        }
+        triangles.push(tri);
+    }
+    Ok(MeshObjectKind::Stl {
+        vertices,
+        triangles,
+    })
+}
+
+/// Parse ASCII STL text (`solid`, `facet normal`, `outer loop`, three
+/// `vertex x y z` lines, `endloop`, `endfacet`, `endsolid`). Multiple solids
+/// in one file are merged.
+pub fn parse_stl_ascii(text: &str) -> Result<MeshObjectKind> {
+    let mut vertices = Vec::new();
+    let mut triangles = Vec::new();
+    let mut index = HashMap::new();
+    let mut facet: Vec<[f32; 3]> = Vec::new();
+    let mut saw_facet = false;
+    for (lineno, line) in text.lines().enumerate() {
+        let mut parts = line.split_whitespace();
+        let Some(first) = parts.next() else {
+            continue;
+        };
+        match first.to_ascii_lowercase().as_str() {
+            "facet" => {
+                if !facet.is_empty() {
+                    return Err(TerraneError::Invalid(format!(
+                        "ASCII STL line {}: facet starts before the previous facet ends",
+                        lineno + 1
+                    )));
+                }
+                saw_facet = true;
+            }
+            "vertex" => {
+                let mut v = [0.0f32; 3];
+                for slot in v.iter_mut() {
+                    let tok = parts.next().ok_or_else(|| {
+                        TerraneError::Invalid(format!(
+                            "ASCII STL line {}: vertex needs 3 coordinates",
+                            lineno + 1
+                        ))
+                    })?;
+                    *slot = tok.parse::<f32>().map_err(|_| {
+                        TerraneError::Invalid(format!(
+                            "ASCII STL line {}: bad vertex coordinate '{tok}'",
+                            lineno + 1
+                        ))
+                    })?;
+                }
+                facet.push(v);
+            }
+            "endfacet" => {
+                if facet.len() != 3 {
+                    return Err(TerraneError::Invalid(format!(
+                        "ASCII STL line {}: facet has {} vertices, expected 3",
+                        lineno + 1,
+                        facet.len()
+                    )));
+                }
+                if triangles.len() >= MAX_IMPORT_TRIANGLES {
+                    return Err(TerraneError::Invalid(format!(
+                        "STL mesh has too many triangles (maximum {MAX_IMPORT_TRIANGLES})"
+                    )));
+                }
+                let a = push_stl_vertex(&mut vertices, &mut index, facet[0])?;
+                let b = push_stl_vertex(&mut vertices, &mut index, facet[1])?;
+                let c = push_stl_vertex(&mut vertices, &mut index, facet[2])?;
+                triangles.push([a, b, c]);
+                facet.clear();
+            }
+            _ => {}
+        }
+    }
+    if !facet.is_empty() {
+        return Err(TerraneError::Invalid(
+            "ASCII STL ends inside an unterminated facet".to_string(),
+        ));
+    }
+    if !saw_facet || triangles.is_empty() {
+        return Err(TerraneError::Invalid(
+            "ASCII STL file has no facets to import".to_string(),
+        ));
+    }
+    Ok(MeshObjectKind::Stl {
         vertices,
         triangles,
     })
@@ -207,6 +435,7 @@ impl MeshObjectKind {
             MeshObjectKind::Cylinder { .. } => "cylinder",
             MeshObjectKind::Cone { .. } => "cone",
             MeshObjectKind::Obj { .. } => "obj",
+            MeshObjectKind::Stl { .. } => "stl",
         }
     }
 
@@ -255,19 +484,26 @@ impl MeshObjectKind {
             MeshObjectKind::Obj {
                 vertices,
                 triangles,
+            }
+            | MeshObjectKind::Stl {
+                vertices,
+                triangles,
             } => {
+                let label = self.as_str().to_uppercase();
                 if vertices.is_empty() || triangles.is_empty() {
-                    return Err(TerraneError::Invalid(
-                        "OBJ object needs vertices and triangles".to_string(),
-                    ));
+                    return Err(TerraneError::Invalid(format!(
+                        "{label} object needs vertices and triangles"
+                    )));
                 }
-                if vertices.len() > 200_000 || triangles.len() > 400_000 {
-                    return Err(TerraneError::Invalid("OBJ object is too large".to_string()));
+                if vertices.len() > MAX_IMPORT_VERTICES || triangles.len() > MAX_IMPORT_TRIANGLES {
+                    return Err(TerraneError::Invalid(format!(
+                        "{label} object is too large"
+                    )));
                 }
                 for (i, v) in vertices.iter().enumerate() {
                     if v.iter().any(|c| !c.is_finite()) {
                         return Err(TerraneError::Invalid(format!(
-                            "OBJ vertex {i} is not finite"
+                            "{label} vertex {i} is not finite"
                         )));
                     }
                 }
@@ -275,7 +511,7 @@ impl MeshObjectKind {
                     for &idx in t {
                         if idx as usize >= vertices.len() {
                             return Err(TerraneError::Invalid(format!(
-                                "OBJ triangle {i} references missing vertex {idx}"
+                                "{label} triangle {i} references missing vertex {idx}"
                             )));
                         }
                     }
@@ -406,6 +642,10 @@ impl MeshObjectKind {
                 (v, tris)
             }
             MeshObjectKind::Obj {
+                vertices,
+                triangles,
+            }
+            | MeshObjectKind::Stl {
                 vertices,
                 triangles,
             } => (vertices.clone(), triangles.clone()),

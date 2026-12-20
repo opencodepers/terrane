@@ -24,6 +24,7 @@ pub mod palette;
 pub mod plugin;
 pub mod presets;
 pub mod prompt;
+pub mod protect;
 pub mod tile;
 
 pub use brush::{apply_brush, BrushReport, BrushStroke, BrushTool};
@@ -49,6 +50,7 @@ pub use format::{load, load_project, save, save_project, Project};
 pub use generator::{apply_op, apply_ops, generate, Generator, Op, OpInputs, Operand, Pipeline};
 pub use graph::{Connection, Endpoint, GraphOutput, Node, NodeGraph, NodeKind, Port, PortType};
 pub use heightfield::{Heightfield, Maps, Meta, Stats};
+pub use interchange::write_raster_with_normal_strength;
 pub use interchange::{map_planes, write_raster, GeoRef, RasterFormat, RasterInfo};
 pub use mask::{
     apply_mask_op, apply_mask_op_sized, blend_generated_with_mask, load_mask_png, paint_mask,
@@ -56,8 +58,9 @@ pub use mask::{
 };
 pub use mesh::{export_obj, export_obj_scene, export_stl, export_stl_scene, mesh_stride};
 pub use objects::{
-    load_obj_file, object_footprint_mask, parse_obj, render_meshes, scene_meshes, validate_objects,
-    MeshObject, MeshObjectKind, WorldMesh,
+    load_obj_file, load_stl_file, object_footprint_mask, parse_obj, parse_stl, parse_stl_ascii,
+    parse_stl_binary, render_meshes, scene_meshes, validate_objects, MeshObject, MeshObjectKind,
+    WorldMesh,
 };
 pub use plugin::{
     apply_plugin, apply_plugin_bytes, list_plugins, validate_plugin, validate_plugin_bytes,
@@ -69,6 +72,10 @@ pub use prompt::{
     model_plan, offline_plan, plan_for, validate_local_endpoint, PromptPlan, PromptSplat,
     DEFAULT_MODEL_NAME, DEFAULT_MODEL_TIMEOUT_SECS, DEFAULT_PROMPT_SEED, PROMPT_PLAN_FORMAT,
     PROMPT_PLAN_VERSION,
+};
+pub use protect::{
+    combine_with_mask, protect_layer, protect_mask, protect_mask_grid, DEFAULT_PROTECT_FEATHER_M,
+    DEFAULT_PROTECT_MARGIN_M,
 };
 
 /// Crate version, kept in step with the workspace version.

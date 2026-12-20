@@ -12,12 +12,12 @@ library. They are uncompressed and deterministic.
 
 | Format | Container | Samples | Maps |
 | --- | --- | --- | --- |
-| `exr16` | OpenEXR 2.0, scanline, `NO_COMPRESSION` | IEEE binary16 half float | height, shaded, colour, flow, erosion, deposition, wetness |
+| `exr16` | OpenEXR 2.0, scanline, `NO_COMPRESSION` | IEEE binary16 half float | height, shaded, colour, normal, flow, erosion, deposition, wetness |
 | `exr32` | OpenEXR 2.0, scanline, `NO_COMPRESSION` | IEEE binary32 float | same as `exr16` |
-| `tiff16` | Classic little-endian TIFF, one strip per row | 16-bit unsigned integer | height, shaded, colour |
-| `tiff32` | Classic little-endian TIFF, one strip per row | IEEE binary32 float | height, shaded, colour, flow, erosion, deposition, wetness |
-| `geotiff16` | `tiff16` plus GeoTIFF tags | 16-bit unsigned integer | height, shaded, colour |
-| `geotiff32` | `tiff32` plus GeoTIFF tags | IEEE binary32 float | height, shaded, colour, flow, erosion, deposition, wetness |
+| `tiff16` | Classic little-endian TIFF, one strip per row | 16-bit unsigned integer | height, shaded, colour, normal |
+| `tiff32` | Classic little-endian TIFF, one strip per row | IEEE binary32 float | height, shaded, colour, normal, flow, erosion, deposition, wetness |
+| `geotiff16` | `tiff16` plus GeoTIFF tags | 16-bit unsigned integer | height, shaded, colour, normal |
+| `geotiff32` | `tiff32` plus GeoTIFF tags | IEEE binary32 float | height, shaded, colour, normal, flow, erosion, deposition, wetness |
 
 Map values:
 
@@ -25,8 +25,12 @@ Map values:
   metres. This matches `raw32` and the 16-bit PNG heightmap.
 - `flow`, `erosion`, `deposition`, `wetness`: the raw stored float values.
   They need erosion maps; without them the export fails with a clear error.
-- `shaded`, `colour`: the 8-bit map values scaled to `0..1` in three channels
-  (`R`, `G`, `B`). They are not recomputed at float precision.
+- `shaded`, `colour`, `normal`: the 8-bit map values scaled to `0..1` in
+  three channels (`R`, `G`, `B`). They are not recomputed at float precision.
+- `normal` (1.1.0): OpenGL-convention tangent-space normal map (`R` east `+X`,
+  `G` north `+Y`, `B` out `+Z`; flat terrain is `128,128,255`). CLI and MCP
+  accept `--normal-strength` / `normal_strength` in `0..=16` (default 1.0)
+  for PNG, EXR, TIFF and GeoTIFF exports; `0` gives a flat map.
 
 ### OpenEXR details
 
@@ -68,8 +72,8 @@ Map values:
 - GeoTIFF uses a user-defined projected CRS in metres. Arbitrary EPSG codes,
   datum shifts and vertical CRS tags are not written.
 - `tiff16` and `geotiff16` are unsigned 16-bit, not half float. They support
-  height, shaded and colour maps only; raw derivative floats need `tiff32` or
-  `geotiff32`.
+  height, shaded, colour and normal maps only; raw derivative floats need
+  `tiff32` or `geotiff32`.
 - EXR and TIFF files are limited by memory and the 8192x8192 heightfield limit;
   classic TIFF offsets are 32-bit.
 
@@ -80,7 +84,8 @@ OpenEXR and TIFF/GeoTIFF. They read the magic, version, attributes, offset
 table, scanline chunks, IFD entries, tags and sample bytes, decode half and
 float samples, and compare values with the source heightfield and maps. The
 tests cover `exr16`, `exr32`, RGB EXR, `tiff16`, `tiff32`, RGB TIFF,
-`geotiff16`, `geotiff32`, geo tags and error cases. CLI and MCP tests check the
+`geotiff16`, `geotiff32`, geo tags and error cases, and the 1.1.0 normal-map
+exports (`normal` map in EXR, TIFF and GeoTIFF). CLI and MCP tests check the
 same formats through the public commands.
 
 No external image viewer, GIS tool or EXR tool was installed in the build VM

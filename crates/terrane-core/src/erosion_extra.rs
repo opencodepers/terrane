@@ -376,13 +376,13 @@ pub fn erode_fluvial_masked(
             }
             if params.deposition_rate > 0.0 {
                 let low = 1.0 - smoothstep(0.002, 0.03, slope[i]);
-                let dep = e * params.deposition_rate * low;
+                let target = if receiver[i] != usize::MAX {
+                    receiver[i]
+                } else {
+                    i
+                };
+                let dep = e * params.deposition_rate * low * mask_at(mask, target);
                 if dep > 0.0 {
-                    let target = if receiver[i] != usize::MAX {
-                        receiver[i]
-                    } else {
-                        i
-                    };
                     hf.data[target] += dep;
                     deposition[target] += dep;
                 }
@@ -633,10 +633,12 @@ pub fn erode_coastal_masked(
                 deposition[i] += e;
             } else {
                 for (j, wt) in weights {
-                    let d = e * wt / sum;
-                    step_dep[j] += d;
-                    hf.data[j] += d;
-                    deposition[j] += d;
+                    let d = e * wt / sum * mask_at(mask, j);
+                    if d > 0.0 {
+                        step_dep[j] += d;
+                        hf.data[j] += d;
+                        deposition[j] += d;
+                    }
                 }
             }
         }
@@ -801,10 +803,12 @@ pub fn erode_wind_masked(
                 (iy1 * w + ix1, fx * fy),
             ];
             for (j, wt) in corners {
-                let d = e * wt;
-                step_dep[j] += d;
-                hf.data[j] += d;
-                deposition[j] += d;
+                let d = e * wt * mask_at(mask, j);
+                if d > 0.0 {
+                    step_dep[j] += d;
+                    hf.data[j] += d;
+                    deposition[j] += d;
+                }
             }
             hf.data[i] = (hf.data[i] - e).max(0.0);
             erosion[i] += e;
@@ -971,9 +975,10 @@ pub fn erode_glacial_masked(
             step_dep[sink] += remainder;
         }
         for i in 0..cells {
-            hf.data[i] = (hf.data[i] - step_ero[i] + step_dep[i]).max(0.0);
+            let dep = step_dep[i] * mask_at(mask, i);
+            hf.data[i] = (hf.data[i] - step_ero[i] + dep).max(0.0);
             erosion[i] += step_ero[i];
-            deposition[i] += step_dep[i];
+            deposition[i] += dep;
             if discharge[i] > flow[i] {
                 flow[i] = discharge[i];
             }
@@ -1206,7 +1211,8 @@ pub fn accumulate_snow_masked(
     let mut deposition = vec![0.0f32; cells];
     for i in 0..cells {
         let before = hf.data[i];
-        let after = (before + snow[i]).min(1.0);
+        let add = snow[i].max(0.0) * mask_at(mask, i);
+        let after = (before + add).min(1.0);
         hf.data[i] = after;
         deposition[i] = (after - before).max(0.0);
     }
@@ -1393,12 +1399,17 @@ pub fn erode_debris_masked(
             }
             let r = receiver[i];
             if r == usize::MAX || s <= tan_dep {
-                step_dep[i] += load;
-                hf.data[i] += load;
+                let dep = load * m;
+                step_dep[i] += dep;
+                hf.data[i] += dep;
+            } else if m <= 0.0 {
+                // Fully protected cells pass sediment through unchanged.
+                pending[r] += load;
+                flow[i] += load;
             } else {
                 let frac = (params.deposition_rate * (1.0 - smoothstep(tan_dep, tan_dep * 2.5, s)))
                     .clamp(0.0, 1.0);
-                let dep = load * frac;
+                let dep = load * frac * m;
                 let mv = load - dep;
                 step_dep[i] += dep;
                 hf.data[i] += dep;

@@ -114,7 +114,11 @@ Flags: `--in`, `--out` (required; may be the same path), `--preset`, `--droplets
 `--inertia`, `--capacity`, `--erosion-rate`, `--deposition-rate`,
 `--evaporation`, `--gravity`, `--min-slope`, `--brush-radius`, `--seed`,
 `--max-steps`, `--wave-size`, `--mask NAME_OR_PNG` (stored project mask name or
-grayscale mask PNG; limits where erosion and deposition apply), `--json`.
+grayscale mask PNG; limits where erosion and deposition apply), `--protect`
+(keep stored river and road corridors intact; 1.1.0), `--protect-margin-m`
+(default 0) and `--protect-feather-m` (default 12) for the protection corridor,
+`--json`. `--protect` requires at least one enabled river or road; when used
+together with `--mask`, the effective mask is `base * (1 - protect)`.
 Explicit flags override the preset. Defaults match `ErosionParams` in
 [SPEC.md](SPEC.md) section 4. `--wave-size` changes batching only and never
 changes output with thread count. The command loads and saves the whole
@@ -133,7 +137,9 @@ Flags: `--in`, `--out` (required), `--talus` (degrees, default 35),
 `--iterations` (default 40), `--rate` (default 0.5), `--hardness` (8-bit
 grayscale PNG sized to the grid, or resampled), `--strata N` (procedural strata
 layers, 1 to 512), `--mask NAME_OR_PNG` (stored project mask name or grayscale
-mask PNG; limits thermal relaxation), `--json`. `--hardness` and `--strata` both give hard rock a
+mask PNG; limits thermal relaxation), `--protect`, `--protect-margin-m` and
+`--protect-feather-m` (protect stored river and road corridors; 1.1.0),
+`--json`. `--hardness` and `--strata` both give hard rock a
 higher talus angle; use one at a time.
 
 ## info
@@ -244,10 +250,13 @@ terrane mask export --in hills.terrane --name slope --out slope.png --json
 terrane mask list --in hills.terrane --json
 ```
 
-- `generate`: `--name NAME --kind slope|height|curvature|flow|wetness|noise|painted`.
+- `generate`: `--name NAME --kind slope|height|curvature|flow|wetness|noise|painted|protect`.
   Parameters: `--min-deg`, `--max-deg`, `--low`, `--high`, `--strength`,
   `--radius`, `--seed`, `--frequency`, `--octaves`, `--lacunarity`, `--gain`,
-  `--offset`, `--painted NAME` (source layer for `painted`).
+  `--offset`, `--painted NAME` (source layer for `painted`), and for `protect`
+  (1.1.0) `--margin-m` (default 0) and `--feather-m` (default 12). `protect`
+  builds the road and river protection corridor from the stored paths; it
+  needs at least one enabled river or road.
 - `op`: `--name NAME --op combine|invert|blur|erode|dilate|levels --a MASK`
   plus `--b MASK` for `combine`, and parameters `--mode add|multiply|min|max|subtract|screen`,
   `--amount`, `--radius`, `--in-low`, `--in-high`, `--gamma`, `--out-low`,
@@ -363,14 +372,17 @@ terrane maps --in hills.terrane --out-dir maps --maps height,shaded,colour,albed
 ```
 
 Flags: `--in`, `--out-dir` (required), `--maps` (comma-separated: `height`,
-`shaded`, `colour`, `albedo` (aliases `baked`, `material`), `flow`, `erosion`,
-`deposition`, `wetness`; default all), `--grey` (grayscale for derivative maps
+`shaded`, `colour`, `normal`, `albedo` (aliases `baked`, `material`), `flow`,
+`erosion`, `deposition`, `wetness`; default all), `--normal-strength`
+(`0..=16`, default 1.0; 1.1.0), `--grey` (grayscale for derivative maps
 instead of colour ramps), `--json`. Files are named `heightmap.png`,
-`shaded.png`, `colour.png`, `albedo.png`, `flow.png`, `erosion.png`,
-`deposition.png`, `wetness.png`. The default map list includes `albedo.png`
-when the project has albedo layers or a splat map. Flow, erosion, deposition
-and wetness need a prior hydraulic erosion run; otherwise the command fails
-with a message saying so.
+`shaded.png`, `colour.png`, `normal.png`, `albedo.png`, `flow.png`,
+`erosion.png`, `deposition.png`, `wetness.png`. The default map list is eight
+maps (plus `albedo.png` when the project has albedo layers or a splat map) and
+includes `normal.png` since 1.1.0. Flow, erosion, deposition and wetness need a
+prior hydraulic erosion run; otherwise the command fails with a message saying
+so. The normal map is OpenGL-convention tangent space: flat ground is
+`128,128,255`, red is east `+X`, green is north `+Y`.
 
 ## export
 
@@ -392,9 +404,10 @@ terrane export --in hills.terrane --out hills-geo.tif --format geotiff32 --map h
 
 Flags: `--in`, `--out`, `--format` (required; `png16`, `png8`, `raw16`, `raw32`,
 `obj`, `stl`, `exr16`, `exr32`, `tiff16`, `tiff32`, `geotiff16`, `geotiff32`),
-`--map` (for `png8` and raster formats: `height`, `shaded`, `colour`, `albedo`,
-`flow`, `erosion`, `deposition`, `wetness`; `albedo` writes the baked colour
-map; raster formats default to `height`), `--origin-x`, `--origin-y` (GeoTIFF
+`--map` (for `png8` and raster formats: `height`, `shaded`, `colour`, `normal`,
+`albedo`, `flow`, `erosion`, `deposition`, `wetness`; `albedo` writes the baked
+colour map; raster formats default to `height`), `--normal-strength`
+(`0..=16`, default 1.0, applies to `--map normal`; 1.1.0), `--origin-x`, `--origin-y` (GeoTIFF
 top-left tiepoint in metres, default 0), `--pixel-size` (GeoTIFF pixel size in
 metres, default `world_size_m / width`), `--stride` (mesh vertex stride),
 `--grey` (grayscale for `png8` derivative maps), `--max-vertices` (default 512,
@@ -413,8 +426,8 @@ Raster formats write uncompressed scanline OpenEXR (`exr16` half float,
 `exr32` float) or uncompressed classic TIFF (`tiff16` unsigned 16-bit,
 `tiff32` float), with optional GeoTIFF tags (`geotiff16`, `geotiff32`). Height
 is normalized `0..1`; derivative maps are raw stored floats and need erosion
-maps; shaded and colour are 8-bit values scaled to `0..1` in RGB. `tiff16` and
-`geotiff16` support height, shaded and colour only. The JSON result adds
+maps; shaded, colour and normal are 8-bit values scaled to `0..1` in RGB.
+`tiff16` and `geotiff16` support height, shaded, colour and normal only. The JSON result adds
 `channels`, `sample`, `georeferenced`, `origin_x`, `origin_y` and `pixel_size`
 for raster formats. See [INTERCHANGE.md](INTERCHANGE.md) for headers and limits.
 
@@ -528,14 +541,18 @@ terrane object add --in scene.terrane --name spire --kind cone --position 0.65,0
   --radius 7 --height 26 --json
 terrane object add --in scene.terrane --name shrine --kind obj --position 0.3,0.7 \
   --obj shrine.obj --no-snap --offset 1.5 --json
+terrane object add --in scene.terrane --name monument --kind stl --position 0.5,0.5 \
+  --stl monument.stl --scale 2 --json
 terrane object list --in scene.terrane --json
 terrane object move --in scene.terrane --name tower --position 0.5,0.5 --rotation 45 --no-snap --json
 terrane object remove --in scene.terrane --name spire --json
 ```
 
 Kinds are `box` (`--width`, `--depth`, `--height`), `cylinder` and `cone`
-(`--radius`, `--height`, optional `--segments` default 16) and `obj` (Wavefront
-OBJ file via `--obj`; vertices and triangles are embedded in the project).
+(`--radius`, `--height`, optional `--segments` default 16), `obj` (Wavefront
+OBJ file via `--obj`) and `stl` (binary or ASCII STL file via `--stl`, 1.1.0;
+vertices deduplicated, at most 200,000 vertices and 400,000 triangles).
+Vertices and triangles are embedded in the project for `obj` and `stl`.
 Common flags: `--in`, `--out` (default overwrite input), `--name` (unique for
 `add`), `--position "x,y"` in normalized `0..=1` tile coordinates,
 `--rotation` (yaw degrees, default 0), `--scale` (default 1), `--offset`
@@ -740,8 +757,11 @@ terrane process snow --in alpine.terrane --out snow.terrane --snowfall 0.02 --js
 terrane process debris --in alpine.terrane --out debris.terrane --initiation-angle-deg 32 --json
 ```
 
-Each subcommand accepts `--in`, `--out`, `--mask`, `--seed`, `--json` and its
-operator flags: `fluvial` (`--iterations`, `--precipitation`, `--erodibility`,
+Each subcommand accepts `--in`, `--out`, `--mask`, `--protect`,
+`--protect-margin-m` (default 0), `--protect-feather-m` (default 12), `--seed`,
+`--json` and its operator flags. `--protect` protects stored river and road
+corridors and requires at least one enabled path; with `--mask` the effective
+mask is `base * (1 - protect)`. `fluvial` (`--iterations`, `--precipitation`, `--erodibility`,
 `--m`, `--n`, `--dt`, `--deposition-rate`, `--max-incision`); `coastal`
 (`--iterations`, `--sea-level`, `--wave-azimuth-deg`, `--wave-height-m`,
 `--wave-power`, `--max-erosion`); `wind` (`--iterations`, `--wind-azimuth-deg`,

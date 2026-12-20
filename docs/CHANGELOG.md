@@ -5,6 +5,70 @@ All notable changes to Terrane are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 Terrane uses [Semantic Versioning](https://semver.org/).
 
+## [1.1.0] - 2026-12-20
+
+Tenth release: **Erosion guard, normal maps and STL import**, plus a full
+GitHub Primer desktop UI. Project schema v2 and envelope 6 are unchanged, so
+v1.1.0 opens and writes the same stable `.terrane` files as v1.0.0.
+
+### Added
+
+- **Erosion protection for roads and rivers**: a new `protect` erosion mask
+  corridor built from the stored river and road geometry (half-width plus bank
+  falloff or shoulder, optional `margin_m` and `feather_m`). It is available as
+  the `protect` mask generator in the graph, CLI and MCP, and as
+  `--protect`, `--protect-margin-m` and `--protect-feather-m` on `terrane
+  erode`, `terrane thermal` and all six `terrane process` operators (MCP
+  `protect`, `protect_margin_m`, `protect_feather_m` on `terrane_erode`,
+  `terrane_thermal` and `terrane_process`). Protection combines with an explicit
+  mask as `base * (1 - protect)`. A cell with mask value 0 never erodes and
+  never receives deposition or snow in any of the eight operators. The editor
+  adds **Protect roads/rivers** to the mask panel. See
+  [docs/EROSION.md](docs/EROSION.md) and [docs/SPEC.md](docs/SPEC.md).
+- **Normal-map generator**: `terrane maps` now writes `normal.png` by default
+  (eight default maps with erosion maps), `terrane export --format png8|raster
+  --map normal` writes it in PNG, EXR, TIFF and GeoTIFF, and MCP
+  `terrane_maps`/`terrane_export` accept `normal` plus `normal_strength`.
+  Normals are OpenGL-convention tangent-space RGB (east `+X` red, north `+Y`
+  green, out `+Z` blue; flat ground is `128,128,255`); `normal_strength` is
+  `0..=16`, default `1.0`. `tiff16` and `geotiff16` now accept `normal`. See
+  [docs/INTERCHANGE.md](docs/INTERCHANGE.md).
+- **STL import**: binary and ASCII STL files become embedded `stl` mesh
+  objects with shared-vertex dedupe and import limits of 200,000 vertices and
+  400,000 triangles. CLI: `terrane object add --kind stl --stl FILE`. MCP:
+  `terrane_object_add` with `kind: "stl"` and `stl_path`. Editor: **Import
+  STL** in the Objects panel. Imported meshes render and appear in OBJ/STL
+  scene exports like OBJ meshes. See [docs/FORMAT.md](docs/FORMAT.md) and
+  [docs/CLI.md](docs/CLI.md).
+- **GitHub Primer desktop UI**: the native Rust editor theme now ports the
+  `@primer/primitives` light and dark colour roles, typography scale, 4px
+  spacing, borders and radii, and every panel and widget is restyled to Primer
+  components. A working light/dark toggle sits in the top bar, on
+  `Ctrl+Shift+T`, and as `--theme light|dark` for snapshots. Text uses
+  vendored Inter 4.1 through `fontdue`; icons are 46 real `@primer/octicons`
+  16px SVG paths rasterised into an atlas, with no typed glyphs or emoji. See
+  [docs/BRAND.md](docs/BRAND.md).
+- Tests for protect mask geometry and feathering, all eight operators' zero-mask
+  guarantee, graph context evaluation, CLI and MCP flags, normal-map values and
+  exports, STL parsing and error messages, project round trips and editor
+  actions; new showcase renders and v1.1.0 benchmarks on the VM.
+
+### Changed
+
+- Default `terrane maps` output adds `normal.png` (now 8 files after erosion);
+  existing explicit `--maps` selections behave as before.
+- MCP `terrane_export` PNG8 results now include the `map` field used by raster
+  results.
+- Version bumped to `1.1.0` in the workspace and refreshed packaging for the
+  v1.1.0 archives.
+
+### Fixed
+
+- All six extended process operators now scale deposition and snow
+  accumulation by the mask at the receiving cell (and pass debris sediment
+  through fully protected cells), so a zero mask value protects a cell from
+  upstream deposits as well as local erosion.
+
 ## [1.0.0] - 2026-12-19
 
 Ninth release, the final Terrane milestone: **Parity with the big tools**.

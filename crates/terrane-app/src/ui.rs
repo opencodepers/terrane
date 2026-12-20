@@ -1,7 +1,9 @@
-//! Immediate-mode 2D renderer for the editor UI (panels, text, icons, graph
-//! and the viewport image). One instanced quad pipeline draws everything.
+//! Immediate-mode 2D renderer for the editor UI (panels, text, Octicons,
+//! rounded Primer surfaces, graph and the viewport image). One instanced quad
+//! pipeline draws everything.
 
 use crate::font;
+use crate::icons;
 use bytemuck::{Pod, Zeroable};
 use std::borrow::Cow;
 
@@ -14,6 +16,7 @@ struct Uniforms {
 @group(0) @binding(2) var scene_tex: texture_2d<f32>;
 @group(0) @binding(3) var samp_nearest: sampler;
 @group(0) @binding(4) var samp_linear: sampler;
+@group(0) @binding(5) var icon_tex: texture_2d<f32>;
 
 struct Instance {
   @location(0) p0: vec2<f32>,
@@ -57,7 +60,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   if (in.mode < 1.5) {
     return vec4<f32>(in.color.rgb, in.color.a * fa);
   }
-  return vec4<f32>(sc, 1.0);
+  if (in.mode < 2.5) {
+    return vec4<f32>(sc, 1.0);
+  }
+  let ia = textureSample(icon_tex, samp_linear, in.uv).r;
+  return vec4<f32>(in.color.rgb, in.color.a * ia);
 }
 "#;
 
@@ -67,27 +74,10 @@ pub fn col(c: [u8; 3]) -> [f32; 4] {
     [l(c[0]), l(c[1]), l(c[2]), 1.0]
 }
 
-/// Same as [`col`] with an explicit alpha.
-pub fn col_a(c: [u8; 3], a: f32) -> [f32; 4] {
-    let mut v = col(c);
-    v[3] = a;
-    v
-}
-
-/// Meridian palette shortcuts (sRGB bytes).
-pub mod colours {
-    use terrane_core::palette as p;
-    pub const INK: [u8; 3] = p::INK.rgb;
-    pub const DEEP: [u8; 3] = p::DEEP.rgb;
-    pub const SEA: [u8; 3] = p::SEA.rgb;
-    pub const MERIDIAN: [u8; 3] = p::MERIDIAN.rgb;
-    pub const SHALLOW: [u8; 3] = p::SHALLOW.rgb;
-    pub const SNOW: [u8; 3] = p::SNOW.rgb;
-    pub const ROCK: [u8; 3] = p::ROCK.rgb;
-    pub const ROCK_DARK: [u8; 3] = p::ROCK_DARK.rgb;
-    pub const AMBER: [u8; 3] = p::AMBER.rgb;
-    pub const FLOW: [u8; 3] = p::FLOW.rgb;
-    pub const EROSION: [u8; 3] = p::EROSION.rgb;
+/// Convert an sRGB byte colour with alpha (`[r, g, b, a]`) to linear floats.
+pub fn col4(c: [u8; 4]) -> [f32; 4] {
+    let l = |v: u8| (v as f32 / 255.0).powf(2.2);
+    [l(c[0]), l(c[1]), l(c[2]), c[3] as f32 / 255.0]
 }
 
 #[repr(C)]
@@ -113,6 +103,7 @@ pub struct UiRenderer {
     bgl: wgpu::BindGroupLayout,
     uniform_buf: wgpu::Buffer,
     font_tex: wgpu::Texture,
+    icon_tex: wgpu::Texture,
     scene_tex: wgpu::Texture,
     scene_view: wgpu::TextureView,
     scene_size: (u32, u32),
@@ -123,20 +114,23 @@ pub struct UiRenderer {
     capacity: usize,
     instances: Vec<Instance>,
     screen: [f32; 2],
+    clear: [f32; 4],
 }
 
 impl UiRenderer {
-    /// Create the UI pipeline, font atlas and a 2x2 placeholder scene texture.
+    /// Create the UI pipeline, text and icon atlases and a 2x2 placeholder
+    /// scene texture.
     pub fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         target_format: wgpu::TextureFormat,
     ) -> Self {
+        let text_atlas = font::atlas();
         let font_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("ui font atlas"),
             size: wgpu::Extent3d {
-                width: font::ATLAS_W,
-                height: font::ATLAS_H,
+                width: text_atlas.width,
+                height: text_atlas.height,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
@@ -146,7 +140,6 @@ impl UiRenderer {
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        let atlas = font::atlas();
         queue.write_texture(
             wgpu::ImageCopyTexture {
                 texture: &font_tex,
@@ -154,15 +147,49 @@ impl UiRenderer {
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            &atlas,
+            &text_atlas.pixels,
             wgpu::ImageDataLayout {
                 offset: 0,
-                bytes_per_row: Some(font::ATLAS_W),
-                rows_per_image: Some(font::ATLAS_H),
+                bytes_per_row: Some(text_atlas.width),
+                rows_per_image: Some(text_atlas.height),
             },
             wgpu::Extent3d {
-                width: font::ATLAS_W,
-                height: font::ATLAS_H,
+                width: text_atlas.width,
+                height: text_atlas.height,
+                depth_or_array_layers: 1,
+            },
+        );
+        let icon_atlas = icons::atlas();
+        let icon_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("ui icon atlas"),
+            size: wgpu::Extent3d {
+                width: icon_atlas.width,
+                height: icon_atlas.height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            wgpu::ImageCopyTexture {
+                texture: &icon_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &icon_atlas.pixels,
+            wgpu::ImageDataLayout {
+                offset: 0,
+                bytes_per_row: Some(icon_atlas.width),
+                rows_per_image: Some(icon_atlas.height),
+            },
+            wgpu::Extent3d {
+                width: icon_atlas.width,
+                height: icon_atlas.height,
                 depth_or_array_layers: 1,
             },
         );
@@ -203,6 +230,7 @@ impl UiRenderer {
                 texture_entry(2),
                 sampler_entry(3),
                 sampler_entry(4),
+                texture_entry(5),
             ],
         });
         let bind_group = make_bind_group(
@@ -213,6 +241,7 @@ impl UiRenderer {
             &scene_view,
             &sampler_nearest,
             &sampler_linear,
+            &icon_tex,
         );
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("ui shader"),
@@ -286,13 +315,14 @@ impl UiRenderer {
             multisample: wgpu::MultisampleState::default(),
             multiview: None,
         });
-        let capacity = 4096usize;
+        let capacity = 8192usize;
         let instance_buf = create_instance_buf(device, capacity);
         UiRenderer {
             pipeline,
             bgl,
             uniform_buf,
             font_tex,
+            icon_tex,
             scene_tex,
             scene_view,
             scene_size: (2, 2),
@@ -303,6 +333,7 @@ impl UiRenderer {
             capacity,
             instances: Vec::with_capacity(capacity),
             screen: [1.0, 1.0],
+            clear: [0.0, 0.0, 0.0, 1.0],
         }
     }
 
@@ -330,6 +361,7 @@ impl UiRenderer {
                 &self.scene_view,
                 &self.sampler_nearest,
                 &self.sampler_linear,
+                &self.icon_tex,
             );
         }
         &self.scene_view
@@ -339,6 +371,11 @@ impl UiRenderer {
     pub fn begin_frame(&mut self, width: f32, height: f32) {
         self.screen = [width.max(1.0), height.max(1.0)];
         self.instances.clear();
+    }
+
+    /// Set the clear colour of the UI pass.
+    pub fn set_clear(&mut self, color: [f32; 4]) {
+        self.clear = color;
     }
 
     /// Push a solid axis-aligned rectangle.
@@ -362,6 +399,68 @@ impl UiRenderer {
         self.rect(x, y + h - t, w, t, color);
         self.rect(x, y + t, t, h - 2.0 * t, color);
         self.rect(x + w - t, y + t, t, h - 2.0 * t, color);
+    }
+
+    /// Push a filled rounded rectangle (Primer radius, default 6px).
+    pub fn rounded_rect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, color: [f32; 4]) {
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let r = r.max(0.0).min(w * 0.5).min(h * 0.5);
+        if r < 0.75 {
+            self.rect(x, y, w, h, color);
+            return;
+        }
+        self.rect(x + r, y, w - 2.0 * r, h, color);
+        self.rect(x, y + r, r, h - 2.0 * r, color);
+        self.rect(x + w - r, y + r, r, h - 2.0 * r, color);
+        self.disc(x + r, y + r, r, color);
+        self.disc(x + w - r, y + r, r, color);
+        self.disc(x + r, y + h - r, r, color);
+        self.disc(x + w - r, y + h - r, r, color);
+    }
+
+    /// Push a rounded rectangle border of thickness `t`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn rounded_rect_outline(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        r: f32,
+        t: f32,
+        color: [f32; 4],
+    ) {
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let r = r.max(0.0).min(w * 0.5).min(h * 0.5);
+        if r < 0.75 {
+            self.rect_outline(x, y, w, h, t, color);
+            return;
+        }
+        self.rect(x + r, y, w - 2.0 * r, t, color);
+        self.rect(x + r, y + h - t, w - 2.0 * r, t, color);
+        self.rect(x, y + r, t, h - 2.0 * r, color);
+        self.rect(x + w - t, y + r, t, h - 2.0 * r, color);
+        let cc = r - t * 0.5;
+        let segs = ((r * 1.2).ceil() as usize).clamp(4, 12);
+        let corners = [
+            (x + r, y + r, std::f32::consts::PI),
+            (x + w - r, y + r, std::f32::consts::PI * 1.5),
+            (x + w - r, y + h - r, 0.0),
+            (x + r, y + h - r, std::f32::consts::FRAC_PI_2),
+        ];
+        for (cx, cy, start) in corners {
+            let mut prev = (cx + cc * start.cos(), cy + cc * start.sin());
+            for i in 1..=segs {
+                let a = start + std::f32::consts::FRAC_PI_2 * i as f32 / segs as f32;
+                let p = (cx + cc * a.cos(), cy + cc * a.sin());
+                self.line(prev.0, prev.1, p.0, p.1, t, color);
+                prev = p;
+            }
+        }
     }
 
     /// Push a filled rotated/axis-aligned quad.
@@ -438,7 +537,7 @@ impl UiRenderer {
         }
     }
 
-    /// Draw a filled circle using horizontal spans (for port dots and icons).
+    /// Draw a filled circle using horizontal spans (for port dots and corners).
     pub fn disc(&mut self, cx: f32, cy: f32, radius: f32, color: [f32; 4]) {
         let steps = ((radius * 2.0).ceil() as usize).clamp(4, 24);
         let mut y = cy - radius;
@@ -452,46 +551,192 @@ impl UiRenderer {
         }
     }
 
-    /// Draw a line of text and return its width in pixels.
-    pub fn text(&mut self, x: f32, y: f32, text: &str, scale: f32, color: [f32; 4]) -> f32 {
-        let mut cx = x;
-        let gw = font::GLYPH_W as f32 * scale;
-        let gh = font::GLYPH_H as f32 * scale;
-        for ch in text.chars() {
-            if ch != ' ' {
-                let uv = font::glyph_uv(ch);
-                self.quad([cx, y], [cx + gw, y], [cx, y + gh], uv, color, 1.0);
-            }
-            cx += font::CELL_W as f32 * scale;
+    /// Draw a real Octicon from the icon atlas at `size` px (top-left at x, y).
+    pub fn icon(&mut self, name: &str, x: f32, y: f32, size: f32, color: [f32; 4]) {
+        if let Some(uv) = icons::atlas().uv(name) {
+            self.quad([x, y], [x + size, y], [x, y + size], uv, color, 3.0);
         }
-        cx - x
     }
 
-    /// Draw right-aligned text ending at `right`.
-    pub fn text_right(&mut self, right: f32, y: f32, text: &str, scale: f32, color: [f32; 4]) {
-        let w = font::text_width(text, scale);
-        self.text(right - w, y, text, scale, color);
+    /// Draw an Octicon centred on `(cx, cy)`.
+    pub fn icon_centered(&mut self, name: &str, cx: f32, cy: f32, size: f32, color: [f32; 4]) {
+        self.icon(name, cx - size * 0.5, cy - size * 0.5, size, color);
     }
 
-    /// Draw text clipped to `max_w` pixels, ending with `..` when truncated.
-    pub fn text_clipped(
+    /// Draw text at `(x, y)` (top-left of the line box) at `size` px and
+    /// Primer `weight`. Returns the advance width in pixels.
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_px(
+        &mut self,
+        x: f32,
+        y: f32,
+        text: &str,
+        size: f32,
+        weight: u8,
+        color: [f32; 4],
+    ) -> f32 {
+        let atlas = font::atlas();
+        let key = font::size_key(size);
+        let top = y.round();
+        let mut pen = x.round();
+        for ch in text.chars() {
+            let Some(g) = atlas.glyph(weight, key, ch) else {
+                pen += size * 0.3;
+                continue;
+            };
+            if ch != ' ' && g.w > 0.0 && g.h > 0.0 {
+                let gx = (pen + g.x).round();
+                let gy = (top + g.y).round();
+                self.quad([gx, gy], [gx + g.w, gy], [gx, gy + g.h], g.uv, color, 1.0);
+            }
+            pen += g.advance;
+        }
+        pen - x.round()
+    }
+
+    /// Width of `text` at `size` px and `weight`.
+    pub fn text_width_px(&self, text: &str, size: f32, weight: u8) -> f32 {
+        font::text_width_px(text, size, weight)
+    }
+
+    /// Draw text vertically centred in `(x, y, w, h)` and return its width.
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_in(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        text: &str,
+        size: f32,
+        weight: u8,
+        color: [f32; 4],
+    ) -> f32 {
+        let atlas = font::atlas();
+        let key = font::size_key(size);
+        let (_, line_h) = atlas.line_metrics(weight, key);
+        let ty = y + (h - line_h).max(0.0) * 0.5;
+        let tw = font::text_width_px(text, size, weight);
+        let tx = x + (w - tw).max(0.0) * 0.5;
+        self.text_px(tx, ty, text, size, weight, color);
+        tw
+    }
+
+    /// Draw left-aligned text vertically centred in a box.
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_left_in(
+        &mut self,
+        x: f32,
+        y: f32,
+        h: f32,
+        text: &str,
+        size: f32,
+        weight: u8,
+        color: [f32; 4],
+    ) -> f32 {
+        let atlas = font::atlas();
+        let key = font::size_key(size);
+        let (_, line_h) = atlas.line_metrics(weight, key);
+        self.text_px(
+            x,
+            y + (h - line_h).max(0.0) * 0.5,
+            text,
+            size,
+            weight,
+            color,
+        )
+    }
+
+    /// Draw right-aligned text at `right`, vertically centred in a box of
+    /// height `h` starting at `y`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_right_in(
+        &mut self,
+        right: f32,
+        y: f32,
+        h: f32,
+        text: &str,
+        size: f32,
+        weight: u8,
+        color: [f32; 4],
+    ) -> f32 {
+        let tw = font::text_width_px(text, size, weight);
+        let atlas = font::atlas();
+        let key = font::size_key(size);
+        let (_, line_h) = atlas.line_metrics(weight, key);
+        self.text_px(
+            right - tw,
+            y + (h - line_h).max(0.0) * 0.5,
+            text,
+            size,
+            weight,
+            color,
+        );
+        tw
+    }
+
+    /// Draw text clipped to `max_w` pixels, ending with an ellipsis.
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_px_clipped(
         &mut self,
         x: f32,
         y: f32,
         max_w: f32,
         text: &str,
-        scale: f32,
+        size: f32,
+        weight: u8,
         color: [f32; 4],
-    ) {
-        let full = font::text_width(text, scale);
-        if full <= max_w {
-            self.text(x, y, text, scale, color);
-            return;
+    ) -> f32 {
+        if max_w <= 0.0 {
+            return 0.0;
         }
-        let cw = font::CELL_W as f32 * scale;
-        let max_chars = ((max_w - 2.0 * cw) / cw).floor().max(0.0) as usize;
-        let clipped: String = text.chars().take(max_chars).collect();
-        self.text(x, y, &format!("{clipped}.."), scale, color);
+        let full = font::text_width_px(text, size, weight);
+        if full <= max_w {
+            return self.text_px(x, y, text, size, weight, color);
+        }
+        let ell = font::text_width_px("...", size, weight);
+        if ell >= max_w {
+            return 0.0;
+        }
+        let mut out = String::new();
+        let mut w = 0.0f32;
+        for ch in text.chars() {
+            let cw = font::text_width_px(&ch.to_string(), size, weight);
+            if w + cw + ell > max_w {
+                break;
+            }
+            out.push(ch);
+            w += cw;
+        }
+        out.push_str("...");
+        self.text_px(x, y, &out, size, weight, color)
+    }
+
+    /// Clipped text vertically centred in a box starting at `(x, y)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_left_clipped_in(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        text: &str,
+        size: f32,
+        weight: u8,
+        color: [f32; 4],
+    ) -> f32 {
+        let atlas = font::atlas();
+        let key = font::size_key(size);
+        let (_, line_h) = atlas.line_metrics(weight, key);
+        self.text_px_clipped(
+            x,
+            y + (h - line_h).max(0.0) * 0.5,
+            w,
+            text,
+            size,
+            weight,
+            color,
+        )
     }
 
     /// Submit the UI pass into `target_view`.
@@ -513,7 +758,7 @@ impl UiRenderer {
         if !self.instances.is_empty() {
             queue.write_buffer(&self.instance_buf, 0, bytemuck::cast_slice(&self.instances));
         }
-        let ink = col(colours::INK);
+        let clear = self.clear;
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("ui pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -521,9 +766,9 @@ impl UiRenderer {
                 resolve_target: None,
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Clear(wgpu::Color {
-                        r: ink[0] as f64,
-                        g: ink[1] as f64,
-                        b: ink[2] as f64,
+                        r: clear[0] as f64,
+                        g: clear[1] as f64,
+                        b: clear[2] as f64,
                         a: 1.0,
                     }),
                     store: wgpu::StoreOp::Store,
@@ -590,6 +835,7 @@ fn create_instance_buf(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn make_bind_group(
     device: &wgpu::Device,
     bgl: &wgpu::BindGroupLayout,
@@ -598,8 +844,10 @@ fn make_bind_group(
     scene_view: &wgpu::TextureView,
     sampler_nearest: &wgpu::Sampler,
     sampler_linear: &wgpu::Sampler,
+    icon_tex: &wgpu::Texture,
 ) -> wgpu::BindGroup {
     let font_view = font_tex.create_view(&wgpu::TextureViewDescriptor::default());
+    let icon_view = icon_tex.create_view(&wgpu::TextureViewDescriptor::default());
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("ui bind group"),
         layout: bgl,
@@ -623,6 +871,10 @@ fn make_bind_group(
             wgpu::BindGroupEntry {
                 binding: 4,
                 resource: wgpu::BindingResource::Sampler(sampler_linear),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: wgpu::BindingResource::TextureView(&icon_view),
             },
         ],
     })

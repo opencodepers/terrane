@@ -302,6 +302,15 @@ struct ErodeArgs {
     /// Mask layer name from the project, or a grayscale mask PNG
     #[arg(long)]
     mask: Option<String>,
+    /// Protect stored rivers and roads from erosion (combined with --mask)
+    #[arg(long)]
+    protect: bool,
+    /// Extra protection width around river and road corridors in metres
+    #[arg(long, default_value_t = 0.0)]
+    protect_margin_m: f32,
+    /// Fade distance outside the protected corridors in metres
+    #[arg(long, default_value_t = 12.0)]
+    protect_feather_m: f32,
     /// Print JSON
     #[arg(long)]
     json: bool,
@@ -333,6 +342,15 @@ struct ThermalArgs {
     /// Mask layer name from the project, or a grayscale mask PNG
     #[arg(long)]
     mask: Option<String>,
+    /// Protect stored rivers and roads from thermal relaxation (combined with --mask)
+    #[arg(long)]
+    protect: bool,
+    /// Extra protection width around river and road corridors in metres
+    #[arg(long, default_value_t = 0.0)]
+    protect_margin_m: f32,
+    /// Fade distance outside the protected corridors in metres
+    #[arg(long, default_value_t = 12.0)]
+    protect_feather_m: f32,
     /// Print JSON
     #[arg(long)]
     json: bool,
@@ -369,12 +387,15 @@ struct MapsArgs {
     /// Output directory
     #[arg(long)]
     out_dir: PathBuf,
-    /// Comma-separated maps: height,shaded,colour,albedo,flow,erosion,deposition,wetness
+    /// Comma-separated maps: height,shaded,colour,normal,albedo,flow,erosion,deposition,wetness
     #[arg(long)]
     maps: Option<String>,
     /// Write derivative maps as 8-bit grayscale instead of colour ramps
     #[arg(long)]
     grey: bool,
+    /// Normal map strength (0 flat, 1 physical, up to 16)
+    #[arg(long, default_value_t = 1.0)]
+    normal_strength: f32,
     /// Print JSON
     #[arg(long)]
     json: bool,
@@ -391,7 +412,7 @@ struct ExportArgs {
     /// Format: png16, png8, raw16, raw32, obj, stl, exr16, exr32, tiff16, tiff32, geotiff16, geotiff32
     #[arg(long)]
     format: String,
-    /// Map for png8 and raster formats: height, shaded, colour, albedo, flow, erosion, deposition, wetness
+    /// Map for png8 and raster formats: height, shaded, colour, normal, albedo, flow, erosion, deposition, wetness
     #[arg(long)]
     map: Option<String>,
     /// GeoTIFF easting of the top-left pixel corner (metres, default 0)
@@ -412,6 +433,9 @@ struct ExportArgs {
     /// Write derivative png8 maps as grayscale
     #[arg(long)]
     grey: bool,
+    /// Normal map strength for map normal (0 flat, 1 physical, up to 16)
+    #[arg(long, default_value_t = 1.0)]
+    normal_strength: f32,
     /// Do not include stored mesh objects in OBJ/STL exports
     #[arg(long)]
     no_objects: bool,
@@ -644,7 +668,7 @@ struct MaskGenerateArgs {
     /// Name of the mask layer to create or replace
     #[arg(long)]
     name: String,
-    /// Generator: slope, height, curvature, flow, wetness, noise, painted
+    /// Generator: slope, height, curvature, flow, wetness, noise, painted, protect
     #[arg(long)]
     kind: String,
     /// Slope lower angle in degrees
@@ -686,6 +710,12 @@ struct MaskGenerateArgs {
     /// Source mask name for kind painted
     #[arg(long)]
     painted: Option<String>,
+    /// Extra corridor width in metres for kind protect
+    #[arg(long)]
+    margin_m: Option<f32>,
+    /// Fade distance outside the corridor in metres for kind protect
+    #[arg(long)]
+    feather_m: Option<f32>,
     /// Print JSON
     #[arg(long)]
     json: bool,
@@ -1239,6 +1269,15 @@ struct FluvialArgs {
     /// Mask layer name from the project, or a grayscale mask PNG
     #[arg(long)]
     mask: Option<String>,
+    /// Protect stored rivers and roads from this process (combined with --mask)
+    #[arg(long)]
+    protect: bool,
+    /// Extra protection width around river and road corridors in metres
+    #[arg(long, default_value_t = 0.0)]
+    protect_margin_m: f32,
+    /// Fade distance outside the protected corridors in metres
+    #[arg(long, default_value_t = 12.0)]
+    protect_feather_m: f32,
     /// Iterations (flow routing and incision passes)
     #[arg(long, default_value_t = 16)]
     iterations: u32,
@@ -1282,6 +1321,15 @@ struct CoastalArgs {
     /// Mask layer name from the project, or a grayscale mask PNG
     #[arg(long)]
     mask: Option<String>,
+    /// Protect stored rivers and roads from this process (combined with --mask)
+    #[arg(long)]
+    protect: bool,
+    /// Extra protection width around river and road corridors in metres
+    #[arg(long, default_value_t = 0.0)]
+    protect_margin_m: f32,
+    /// Fade distance outside the protected corridors in metres
+    #[arg(long, default_value_t = 12.0)]
+    protect_feather_m: f32,
     /// Iterations
     #[arg(long, default_value_t = 12)]
     iterations: u32,
@@ -1319,6 +1367,15 @@ struct WindArgs {
     /// Mask layer name from the project, or a grayscale mask PNG
     #[arg(long)]
     mask: Option<String>,
+    /// Protect stored rivers and roads from this process (combined with --mask)
+    #[arg(long)]
+    protect: bool,
+    /// Extra protection width around river and road corridors in metres
+    #[arg(long, default_value_t = 0.0)]
+    protect_margin_m: f32,
+    /// Fade distance outside the protected corridors in metres
+    #[arg(long, default_value_t = 12.0)]
+    protect_feather_m: f32,
     /// Iterations
     #[arg(long, default_value_t = 16)]
     iterations: u32,
@@ -1353,6 +1410,15 @@ struct GlacialArgs {
     /// Mask layer name from the project, or a grayscale mask PNG
     #[arg(long)]
     mask: Option<String>,
+    /// Protect stored rivers and roads from this process (combined with --mask)
+    #[arg(long)]
+    protect: bool,
+    /// Extra protection width around river and road corridors in metres
+    #[arg(long, default_value_t = 0.0)]
+    protect_margin_m: f32,
+    /// Fade distance outside the protected corridors in metres
+    #[arg(long, default_value_t = 12.0)]
+    protect_feather_m: f32,
     /// Iterations
     #[arg(long, default_value_t = 16)]
     iterations: u32,
@@ -1390,6 +1456,15 @@ struct SnowArgs {
     /// Mask layer name from the project, or a grayscale mask PNG
     #[arg(long)]
     mask: Option<String>,
+    /// Protect stored rivers and roads from this process (combined with --mask)
+    #[arg(long)]
+    protect: bool,
+    /// Extra protection width around river and road corridors in metres
+    #[arg(long, default_value_t = 0.0)]
+    protect_margin_m: f32,
+    /// Fade distance outside the protected corridors in metres
+    #[arg(long, default_value_t = 12.0)]
+    protect_feather_m: f32,
     /// Iterations
     #[arg(long, default_value_t = 10)]
     iterations: u32,
@@ -1427,6 +1502,15 @@ struct DebrisArgs {
     /// Mask layer name from the project, or a grayscale mask PNG
     #[arg(long)]
     mask: Option<String>,
+    /// Protect stored rivers and roads from this process (combined with --mask)
+    #[arg(long)]
+    protect: bool,
+    /// Extra protection width around river and road corridors in metres
+    #[arg(long, default_value_t = 0.0)]
+    protect_margin_m: f32,
+    /// Fade distance outside the protected corridors in metres
+    #[arg(long, default_value_t = 12.0)]
+    protect_feather_m: f32,
     /// Iterations
     #[arg(long, default_value_t = 16)]
     iterations: u32,
@@ -1894,7 +1978,7 @@ struct ObjectAddArgs {
     /// Unique object name
     #[arg(long)]
     name: String,
-    /// Kind: box, cylinder, cone or obj
+    /// Kind: box, cylinder, cone, obj or stl
     #[arg(long)]
     kind: String,
     /// Position on the tile as "x,y" in normalized 0..=1 coordinates
@@ -1918,6 +2002,9 @@ struct ObjectAddArgs {
     /// Wavefront OBJ file to import (for kind obj)
     #[arg(long)]
     obj: Option<PathBuf>,
+    /// Binary or ASCII STL file to import (for kind stl)
+    #[arg(long)]
+    stl: Option<PathBuf>,
     /// Yaw rotation around Y in degrees
     #[arg(long, default_value_t = 0.0)]
     rotation: f32,
@@ -2276,10 +2363,13 @@ fn opt_json<T: serde::Serialize>(v: Option<T>) -> Option<Value> {
 fn cmd_erode(args: ErodeArgs) -> Result<Value> {
     let mut project = format::load_project(&args.input)
         .with_context(|| format!("cannot load {}", args.input.display()))?;
-    let mask = match &args.mask {
-        Some(arg) => Some(resolve_mask(&project, arg)?),
-        None => None,
-    };
+    let mask = protected_mask(
+        &project,
+        &args.mask,
+        args.protect,
+        args.protect_margin_m,
+        args.protect_feather_m,
+    )?;
     let seed = args.seed.unwrap_or(project.heightfield.meta.seed);
     let default = if let Some(preset) = &args.preset {
         presets::erosion_preset(preset, seed).map_err(|e| anyhow!("{e}"))?
@@ -2323,6 +2413,9 @@ fn cmd_erode(args: ErodeArgs) -> Result<Value> {
             "params": params,
             "preset": args.preset,
             "mask": args.mask,
+            "protect": args.protect,
+            "protect_margin_m": args.protect_margin_m,
+            "protect_feather_m": args.protect_feather_m,
             "elapsed_ms": elapsed,
         }),
     )?;
@@ -2354,10 +2447,13 @@ fn cmd_thermal(args: ThermalArgs) -> Result<Value> {
     }
     let mut project = format::load_project(&args.input)
         .with_context(|| format!("cannot load {}", args.input.display()))?;
-    let mask = match &args.mask {
-        Some(arg) => Some(resolve_mask(&project, arg)?),
-        None => None,
-    };
+    let mask = protected_mask(
+        &project,
+        &args.mask,
+        args.protect,
+        args.protect_margin_m,
+        args.protect_feather_m,
+    )?;
     let params = ThermalParams {
         talus_angle_deg: args.talus,
         iterations: args.iterations,
@@ -2397,6 +2493,9 @@ fn cmd_thermal(args: ThermalArgs) -> Result<Value> {
             "thermal": report,
             "params": params,
             "mask": args.mask,
+            "protect": args.protect,
+            "protect_margin_m": args.protect_margin_m,
+            "protect_feather_m": args.protect_feather_m,
             "elapsed_ms": elapsed,
         }),
     )?;
@@ -2767,9 +2866,17 @@ fn cmd_graph_run(args: GraphRunArgs) -> Result<Value> {
         .as_ref()
         .map(|p| p.masks.clone())
         .unwrap_or_default();
+    let rivers_in = project
+        .as_ref()
+        .map(|p| p.rivers.clone())
+        .unwrap_or_default();
+    let roads_in = project
+        .as_ref()
+        .map(|p| p.roads.clone())
+        .unwrap_or_default();
     let started = Instant::now();
     let out = graph
-        .run_with_masks(w, h, meta, &masks_in)
+        .run_with_context(w, h, meta, &masks_in, &rivers_in, &roads_in)
         .map_err(|e| anyhow!("{e}"))?;
     let elapsed = started.elapsed().as_secs_f64() * 1000.0;
     let mut out_project = match project {
@@ -2912,18 +3019,28 @@ fn cmd_mask_generate(args: MaskGenerateArgs) -> Result<Value> {
         "painted" => MaskGenerator::Painted {
             name: args.painted.clone().unwrap_or_else(|| args.name.clone()),
         },
+        "protect" => MaskGenerator::Protect {
+            margin_m: args
+                .margin_m
+                .unwrap_or(terrane_core::protect::DEFAULT_PROTECT_MARGIN_M),
+            feather_m: args
+                .feather_m
+                .unwrap_or(terrane_core::protect::DEFAULT_PROTECT_FEATHER_M),
+        },
         other => bail!(
-            "unknown mask generator '{other}' (choose slope, height, curvature, flow, wetness, noise, painted)"
+            "unknown mask generator '{other}' (choose slope, height, curvature, flow, wetness, noise, painted, protect)"
         ),
     };
     let layer = generator
-        .generate(
+        .generate_with_context(
             &args.name,
             Some(&project.heightfield),
             project.heightfield.width,
             project.heightfield.height,
             &project.heightfield.meta,
             &project.masks,
+            &project.rivers,
+            &project.roads,
         )
         .map_err(|e| anyhow!("{e}"))?;
     let mut out_project = project;
@@ -3997,6 +4114,7 @@ fn cmd_maps(args: MapsArgs) -> Result<Value> {
                 ("height".into(), Some(MapKind::Height)),
                 ("shaded".into(), Some(MapKind::Shaded)),
                 ("colour".into(), Some(MapKind::Colour)),
+                ("normal".into(), Some(MapKind::Normal)),
                 ("flow".into(), Some(MapKind::Flow)),
                 ("erosion".into(), Some(MapKind::Erosion)),
                 ("deposition".into(), Some(MapKind::Deposition)),
@@ -4062,13 +4180,19 @@ fn cmd_maps(args: MapsArgs) -> Result<Value> {
             MapKind::Height => "heightmap.png",
             MapKind::Shaded => "shaded.png",
             MapKind::Colour => "colour.png",
+            MapKind::Normal => "normal.png",
             MapKind::Flow => "flow.png",
             MapKind::Erosion => "erosion.png",
             MapKind::Deposition => "deposition.png",
             MapKind::Wetness => "wetness.png",
         };
         let path = args.out_dir.join(name);
-        maps::save_map_png(&hf, kind, &path, !args.grey).map_err(|e| anyhow!("{e}"))?;
+        if kind == MapKind::Normal {
+            maps::save_normal_map_png(&hf, &path, args.normal_strength)
+                .map_err(|e| anyhow!("{e}"))?;
+        } else {
+            maps::save_map_png(&hf, kind, &path, !args.grey).map_err(|e| anyhow!("{e}"))?;
+        }
         files.push(json!(path.display().to_string()));
         let _ = kind_name;
     }
@@ -4252,6 +4376,12 @@ fn object_summary(o: &MeshObject) -> Value {
             triangles,
         } => json!({
             "type": "obj", "vertices": vertices.len(), "triangles": triangles.len()
+        }),
+        MeshObjectKind::Stl {
+            vertices,
+            triangles,
+        } => json!({
+            "type": "stl", "vertices": vertices.len(), "triangles": triangles.len()
         }),
     };
     json!({
@@ -4660,7 +4790,17 @@ fn cmd_object(args: ObjectArgs) -> Result<Value> {
                     load_obj_file(path)
                         .with_context(|| format!("cannot import OBJ {}", path.display()))?
                 }
-                other => bail!("unknown object kind '{other}' (choose box, cylinder, cone, obj)"),
+                "stl" => {
+                    let path = a
+                        .stl
+                        .as_ref()
+                        .ok_or_else(|| anyhow!("kind stl needs --stl FILE"))?;
+                    terrane_core::objects::load_stl_file(path)
+                        .with_context(|| format!("cannot import STL {}", path.display()))?
+                }
+                other => {
+                    bail!("unknown object kind '{other}' (choose box, cylinder, cone, obj, stl)")
+                }
             };
             let mut obj = MeshObject::new(a.name.clone(), kind, position);
             obj.rotation_deg = a.rotation;
@@ -4840,7 +4980,13 @@ fn cmd_export(args: ExportArgs) -> Result<Value> {
             } else {
                 let kind = MapKind::parse(map_name).map_err(|e| anyhow!("{e}"))?;
                 map_used = Some(kind.name().to_string());
-                maps::save_map_png(&hf, kind, &args.out, !args.grey).map_err(|e| anyhow!("{e}"))?;
+                if kind == MapKind::Normal {
+                    maps::save_normal_map_png(&hf, &args.out, args.normal_strength)
+                        .map_err(|e| anyhow!("{e}"))?;
+                } else {
+                    maps::save_map_png(&hf, kind, &args.out, !args.grey)
+                        .map_err(|e| anyhow!("{e}"))?;
+                }
             }
         }
         "raw16" => maps::save_raw16(&args.out, &hf).map_err(|e| anyhow!("{e}"))?,
@@ -4880,8 +5026,15 @@ fn cmd_export(args: ExportArgs) -> Result<Value> {
             } else {
                 None
             };
-            let info = interchange::write_raster(&args.out, &hf, rf, kind, georef)
-                .map_err(|e| anyhow!("{e}"))?;
+            let info = interchange::write_raster_with_normal_strength(
+                &args.out,
+                &hf,
+                rf,
+                kind,
+                georef,
+                args.normal_strength,
+            )
+            .map_err(|e| anyhow!("{e}"))?;
             map_used = Some(kind.name().to_string());
             raster_info = Some(info);
         }
@@ -5401,19 +5554,60 @@ fn cmd_batch(args: BatchArgs) -> Result<Value> {
     Ok(value)
 }
 
+/// Resolve the optional erosion mask and combine it with protection for stored
+/// river and road corridors when `protect` is true.
+fn protected_mask(
+    project: &format::Project,
+    mask_arg: &Option<String>,
+    protect: bool,
+    margin_m: f32,
+    feather_m: f32,
+) -> Result<Option<Vec<f32>>> {
+    let base = match mask_arg {
+        Some(arg) => Some(resolve_mask(project, arg)?),
+        None => None,
+    };
+    if !protect {
+        return Ok(base);
+    }
+    let has_paths =
+        project.rivers.iter().any(|r| r.enabled) || project.roads.iter().any(|r| r.enabled);
+    if !has_paths {
+        bail!("--protect needs at least one stored river or road (carve one first)");
+    }
+    let protection = terrane_core::protect::protect_mask(
+        &project.heightfield,
+        &project.rivers,
+        &project.roads,
+        margin_m,
+        feather_m,
+    )
+    .map_err(|e| anyhow!("{e}"))?;
+    let combined = terrane_core::protect::combine_with_mask(base.as_deref(), &protection)
+        .map_err(|e| anyhow!("{e}"))?;
+    Ok(Some(combined))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn run_process(
     input: &Path,
     out: &Path,
     mask_arg: &Option<String>,
+    protect: bool,
+    protect_margin_m: f32,
+    protect_feather_m: f32,
     params: ProcessParams,
     json_out: bool,
 ) -> Result<Value> {
     let mut project =
         format::load_project(input).with_context(|| format!("cannot load {}", input.display()))?;
-    let mask = match mask_arg {
-        Some(arg) => Some(resolve_mask(&project, arg)?),
-        None => None,
-    };
+    let mask = protected_mask(
+        &project,
+        mask_arg,
+        protect,
+        protect_margin_m,
+        protect_feather_m,
+    )?;
     let started = Instant::now();
     let report = params
         .apply_masked(&mut project.heightfield, mask.as_deref())
@@ -5426,6 +5620,9 @@ fn run_process(
             "process": report,
             "params": params,
             "mask": mask_arg,
+            "protect": protect,
+            "protect_margin_m": protect_margin_m,
+            "protect_feather_m": protect_feather_m,
             "elapsed_ms": elapsed,
         }),
     )?;
@@ -5471,7 +5668,16 @@ fn cmd_process(args: ProcessArgs) -> Result<Value> {
                 max_incision: a.max_incision,
                 seed: seed_or_project(a.seed, &a.input)?,
             };
-            run_process(&a.input, &a.out, &a.mask, ProcessParams::Fluvial(p), a.json)
+            run_process(
+                &a.input,
+                &a.out,
+                &a.mask,
+                a.protect,
+                a.protect_margin_m,
+                a.protect_feather_m,
+                ProcessParams::Fluvial(p),
+                a.json,
+            )
         }
         ProcessCommand::Coastal(a) => {
             let p = CoastalParams {
@@ -5483,7 +5689,16 @@ fn cmd_process(args: ProcessArgs) -> Result<Value> {
                 max_erosion: a.max_erosion,
                 seed: seed_or_project(a.seed, &a.input)?,
             };
-            run_process(&a.input, &a.out, &a.mask, ProcessParams::Coastal(p), a.json)
+            run_process(
+                &a.input,
+                &a.out,
+                &a.mask,
+                a.protect,
+                a.protect_margin_m,
+                a.protect_feather_m,
+                ProcessParams::Coastal(p),
+                a.json,
+            )
         }
         ProcessCommand::Wind(a) => {
             let p = WindParams {
@@ -5494,7 +5709,16 @@ fn cmd_process(args: ProcessArgs) -> Result<Value> {
                 max_erosion: a.max_erosion,
                 seed: seed_or_project(a.seed, &a.input)?,
             };
-            run_process(&a.input, &a.out, &a.mask, ProcessParams::Wind(p), a.json)
+            run_process(
+                &a.input,
+                &a.out,
+                &a.mask,
+                a.protect,
+                a.protect_margin_m,
+                a.protect_feather_m,
+                ProcessParams::Wind(p),
+                a.json,
+            )
         }
         ProcessCommand::Glacial(a) => {
             let p = GlacialParams {
@@ -5506,7 +5730,16 @@ fn cmd_process(args: ProcessArgs) -> Result<Value> {
                 max_erosion: a.max_erosion,
                 seed: seed_or_project(a.seed, &a.input)?,
             };
-            run_process(&a.input, &a.out, &a.mask, ProcessParams::Glacial(p), a.json)
+            run_process(
+                &a.input,
+                &a.out,
+                &a.mask,
+                a.protect,
+                a.protect_margin_m,
+                a.protect_feather_m,
+                ProcessParams::Glacial(p),
+                a.json,
+            )
         }
         ProcessCommand::Snow(a) => {
             let p = SnowParams {
@@ -5518,7 +5751,16 @@ fn cmd_process(args: ProcessArgs) -> Result<Value> {
                 avalanche_angle_deg: a.avalanche_angle_deg,
                 seed: seed_or_project(a.seed, &a.input)?,
             };
-            run_process(&a.input, &a.out, &a.mask, ProcessParams::Snow(p), a.json)
+            run_process(
+                &a.input,
+                &a.out,
+                &a.mask,
+                a.protect,
+                a.protect_margin_m,
+                a.protect_feather_m,
+                ProcessParams::Snow(p),
+                a.json,
+            )
         }
         ProcessCommand::Debris(a) => {
             let p = DebrisParams {
@@ -5532,7 +5774,16 @@ fn cmd_process(args: ProcessArgs) -> Result<Value> {
                 max_entrainment: a.max_entrainment,
                 seed: seed_or_project(a.seed, &a.input)?,
             };
-            run_process(&a.input, &a.out, &a.mask, ProcessParams::Debris(p), a.json)
+            run_process(
+                &a.input,
+                &a.out,
+                &a.mask,
+                a.protect,
+                a.protect_margin_m,
+                a.protect_feather_m,
+                ProcessParams::Debris(p),
+                a.json,
+            )
         }
     }
 }

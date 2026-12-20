@@ -4,6 +4,34 @@ Every number here was measured on the machine named in the table heading with
 the release binary and the scripts in `scripts/`. Nothing is estimated or copied
 from another machine. No speed is claimed for hardware that was not measured.
 
+## v1.1.0 measurements (new VM `0xjdles9ii`)
+
+Measured 2026-12-20 with the **release** `terrane 1.1.0` / `terrane-app 1.1.0`
+binaries on **Freebuff cloud VM `0xjdles9ii`**: Intel Xeon E-2386G @ 3.50 GHz,
+2 online vCPUs, 3.8 GiB RAM, Linux 7.0.0-38-generic x86_64, no display, no
+hardware GPU. Renders and editor snapshots ran on software Vulkan
+`llvmpipe (LLVM 20.1.2, 256 bits)` (Mesa lavapipe). Single runs on a shared
+VM; wall times include process start, load and save.
+
+| Task (Freebuff cloud VM `0xjdles9ii`, 2 vCPU Xeon E-2386G, 3.8 GiB RAM) | Wall time | Binary timer / notes |
+| --- | --- | --- |
+| `maps --maps normal --normal-strength 2` 1024x1024 PNG (alpine after erosion) | 227 ms | 191 ms internal; 1,725,064 byte PNG |
+| `export --format png8 --map normal --normal-strength 2` 1024x1024 | 223 ms | 187 ms internal |
+| `export --format exr16 --map normal` 1024x1024 | 90 ms | 53 ms internal; 6.3 MB EXR |
+| Default `maps` (8 PNG maps) 1024x1024 | 2,059 ms | 2,013 ms internal |
+| `mask generate --kind protect --margin-m 2 --feather-m 12` 1024x1024 road project | 376 ms | 368 ms internal; max 1.0, mean 0.031 |
+| `erode --droplets 40000 --max-steps 30 --brush-radius 2` 1024x1024 road project, no protection | 4,903 ms | 4,813 ms internal |
+| Same with `--protect --protect-margin-m 2 --protect-feather-m 12` | 6,035 ms | 5,604 ms internal; includes building the protect mask |
+| `object add --kind stl` ASCII obelisk (5 deduplicated vertices, 6 triangles), 1024x1024 incl. save | 19 ms | — |
+| `render` 1440x900 colour with protected road, llvmpipe | 813 ms | 757 ms internal |
+| Editor `--snapshot` 1440x900 with 4 objects, Primer dark theme, llvmpipe | 679 ms | 663 ms internal; adapter `llvmpipe (LLVM 20.1.2, 256 bits)` |
+| Editor `--snapshot` 1440x900 with 4 objects, Primer light theme, llvmpipe | 658 ms | 640 ms internal |
+
+The protected erosion row is slower than the unprotected row because both the
+protect corridor mask build and the mask checks in every droplet wave are
+included; the timing is a single run, not a speed claim against hardware GPUs
+or other machines. No hardware GPU timing exists.
+
 ## Test machine
 
 | Item | Value |
@@ -16,7 +44,7 @@ from another machine. No speed is claimed for hardware that was not measured.
 | GPU | none; Mesa lavapipe software Vulkan |
 | Renderer reported by wgpu | `llvmpipe (LLVM 20.1.2, 256 bits)`, backend Vulkan |
 | Toolchain | Rust 1.88.0, release profile (thin LTO, codegen-units 1, panic abort) |
-| Binary | `terrane 0.4.0` and `terrane-app 0.4.0` built on this VM (0.1.0, 0.2.0 and 0.3.0 tables below were measured on the same VM in their own sessions) |
+| Binary | `terrane 0.4.0` and `terrane-app 0.4.0` built on this VM for the 0.1.0-1.0.0 tables below. The **v1.1.0 table** was measured in a fresh session on a different Freebuff cloud VM: host `0xjdles9ii`, Intel Xeon E-2386G @ 3.50GHz (2 online vCPUs, 3.8 GiB RAM), Linux 7.0.0-38-generic x86_64, no display, no hardware GPU, Mesa lavapipe `llvmpipe (LLVM 20.1.2, 256 bits)` software Vulkan, `terrane 1.1.0` built on that VM. |
 
 This is a shared cloud VM. Results are single runs from one session on
 2026-12-18, not averages, and they vary with host load: an earlier full run in

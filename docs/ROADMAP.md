@@ -112,6 +112,25 @@ Shipped 2026-12-19.
 - [x] Tests, benchmarks, showcase renders and docs for the new erosion and plugin paths
 - [x] CI, Showcase and Release green on the v0.8.0 commit with 9 verified assets
 
+## v1.1.0 - Erosion guard, normal maps and STL import (shipped 2026-12-20)
+
+Shipped 2026-12-20. A focused quality release on top of the stable v1.0.0
+project format.
+
+- [x] Erosion protection for roads and rivers: `protect` mask generator, `--protect`, `--protect-margin-m` and `--protect-feather-m` on `erode`, `thermal` and all six `process` operators, MCP `protect` arguments, a Protect mask generator graph node and an editor `Protect roads/rivers` mask action; protected cells (mask 0) never erode or receive deposition, and protection combines with an explicit mask as `base * (1 - protect)`
+- [x] Normal-map generator: `MapKind::Normal`, OpenGL-convention tangent-space normal maps (flat `128,128,255`, strength `0..=16`, default `1.0`), `normal.png` in default `terrane maps` output, `png8`/`raster` exports (including `tiff16`/`geotiff16`), `--normal-strength` and MCP `normal_strength`
+- [x] STL import: binary and ASCII STL with shared-vertex dedupe, embedded `stl` mesh object kind, `terrane object add --kind stl --stl FILE`, MCP `kind: "stl"` with `stl_path`, and editor Import STL; imported meshes render and export in OBJ/STL scenes like OBJ meshes
+- [x] GitHub Primer desktop UI: `@primer/primitives` light and dark colour roles, typography scale, 4px spacing, borders and radii ported into the native Rust theme; every panel and widget restyled to Primer components; working light/dark toggle (top bar, `Ctrl+Shift+T`, `--theme light|dark`); vendored Inter 4.1 with fontdue; 46 real `@primer/octicons` SVG icons instead of typed glyphs
+- [x] Tests for protection (mask geometry, feather, all eight operators, graph context, CLI and MCP), normal maps (flat, slope direction, strength, PNG/raster), STL import (binary, ASCII, errors, project roundtrip, CLI, MCP, editor) and the Primer UI; 380 tests in total (207 core, 61 CLI, 52 MCP, 17 render, 43 app), fmt and clippy clean
+- [x] New showcase renders (normal map, protect mask, protected road erosion, STL object render, Primer light editor), measured v1.1.0 benchmarks, docs, CHANGELOG `[1.1.0]`, version `1.1.0` and refreshed packaging
+- [x] CI, Showcase and Release green on the v1.1.0 commit with 9 verified assets
+
+Known gaps and honest limits of 1.1.0:
+
+- Constructive solid geometry (union/subtract) for mesh objects and native OS file pickers are still not built.
+- Editor window interaction is verified under Xvfb and by offscreen snapshots only, not on a real display or hardware GPU; the macOS and Windows archives are built by CI and not run on this VM.
+- No hardware GPU benchmark has been measured yet; the v1.1.0 timings were recorded on software Vulkan (llvmpipe).
+
 ## v1.0.0 - Parity with the big tools (shipped 2026-12-19)
 
 Shipped 2026-12-19. Final Terrane milestone.
@@ -131,4 +150,4 @@ Known gaps and honest limits of 1.0.0 (not promised for a later milestone):
 - Editor window interaction was tested under Xvfb only, not on a real display or hardware GPU.
 - The Homebrew formula and Scoop manifest were not installed on a real Mac, Linuxbrew or Windows machine; archives are not Apple-notarised or Windows Authenticode-signed (they carry GitHub build provenance and sha256 checksums).
 - No hardware GPU benchmark has been measured yet; users run `scripts/bench-gpu.sh` on their own machines.
-- Constructive solid geometry for mesh objects, erosion masks that protect roads and rivers, a normal-map generator, STL import and native OS file pickers are not in 1.0.0.
+- Constructive solid geometry for mesh objects, erosion masks that protect roads and rivers, a normal-map generator, STL import and native OS file pickers are not in 1.0.0. (Erosion protection, the normal-map generator and STL import shipped in v1.1.0.)

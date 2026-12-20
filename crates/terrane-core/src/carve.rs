@@ -359,14 +359,14 @@ pub(crate) fn sample_height(hf: &Heightfield, x: f32, y: f32) -> f32 {
 }
 
 #[derive(Clone, Copy)]
-struct Sample {
-    x: f32,
-    y: f32,
-    s: f32,
+pub(crate) struct Sample {
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+    pub(crate) s: f32,
 }
 
 /// Resample a normalized polyline at `step` metres, optionally meandering.
-fn resample_path(
+pub(crate) fn resample_path(
     points: &[[f32; 2]],
     world: f32,
     step: f32,
@@ -435,7 +435,7 @@ fn resample_path(
 }
 
 /// Distance from a point to a resampled path: returns (distance, arc length).
-fn nearest_on_path(samples: &[Sample], px: f32, py: f32) -> (f32, f32) {
+pub(crate) fn nearest_on_path(samples: &[Sample], px: f32, py: f32) -> (f32, f32) {
     let mut best_d2 = f32::MAX;
     let mut best_s = 0.0f32;
     for (i, a) in samples.iter().enumerate() {

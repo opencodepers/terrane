@@ -48,7 +48,7 @@ fn gpu_available() -> bool {
 fn version_prints_crate_version() {
     let out = run_ok(&["--version"]);
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("1.0.0"), "version output: {text}");
+    assert!(text.contains("1.1.0"), "version output: {text}");
     assert!(text.contains("terrane"));
 }
 
@@ -374,11 +374,12 @@ fn erode_and_maps_produce_all_outputs() {
         &s(&maps_dir),
         "--json",
     ]);
-    assert_eq!(v["files"].as_array().unwrap().len(), 7);
+    assert_eq!(v["files"].as_array().unwrap().len(), 8);
     for name in [
         "heightmap.png",
         "shaded.png",
         "colour.png",
+        "normal.png",
         "flow.png",
         "erosion.png",
         "deposition.png",
@@ -405,8 +406,9 @@ fn maps_default_skips_missing_and_explicit_errors() {
         &s(&maps_dir),
         "--json",
     ]);
-    assert_eq!(v["files"].as_array().unwrap().len(), 3);
+    assert_eq!(v["files"].as_array().unwrap().len(), 4);
     assert_eq!(v["skipped"].as_array().unwrap().len(), 4);
+    assert!(maps_dir.join("normal.png").exists());
     let out = run(&[
         "maps",
         "--in",
@@ -2352,8 +2354,9 @@ fn albedo_channels_clear_bake_and_export_options() {
         &s(&maps_default),
         "--json",
     ]);
-    assert_eq!(dm["files"].as_array().unwrap().len(), 4);
+    assert_eq!(dm["files"].as_array().unwrap().len(), 5);
     assert!(maps_default.join("albedo.png").exists());
+    assert!(maps_default.join("normal.png").exists());
 
     // Info reports textures and albedo.
     let info = run_json(&["info", "--in", &s(&project), "--json"]);
@@ -4190,4 +4193,413 @@ fn migrate_upgrades_v1_v5_fixtures_to_schema_v2_and_reports_schema() {
         "--json",
     ]);
     assert!(String::from_utf8_lossy(&migrated.stdout).contains("preserved_extra_fields"));
+}
+
+fn cube_stl_bytes(size: f32) -> Vec<u8> {
+    let v = [
+        [0.0f32, 0.0, 0.0],
+        [size, 0.0, 0.0],
+        [size, size, 0.0],
+        [0.0, size, 0.0],
+        [0.0, 0.0, size],
+        [size, 0.0, size],
+        [size, size, size],
+        [0.0, size, size],
+    ];
+    let tris: [[usize; 3]; 12] = [
+        [0, 2, 1],
+        [0, 3, 2],
+        [4, 5, 6],
+        [4, 6, 7],
+        [0, 1, 5],
+        [0, 5, 4],
+        [1, 2, 6],
+        [1, 6, 5],
+        [2, 3, 7],
+        [2, 7, 6],
+        [3, 0, 4],
+        [3, 4, 7],
+    ];
+    let mut bytes = vec![0u8; 80];
+    bytes[..12].copy_from_slice(b"terrane cube");
+    bytes.extend_from_slice(&12u32.to_le_bytes());
+    for t in tris {
+        bytes.extend_from_slice(&[0u8; 12]);
+        for idx in t {
+            for c in v[idx] {
+                bytes.extend_from_slice(&c.to_le_bytes());
+            }
+        }
+        bytes.extend_from_slice(&[0u8; 2]);
+    }
+    bytes
+}
+
+#[test]
+fn protect_mask_and_protected_erosion_on_road() {
+    let dir = tempdir().unwrap();
+    let base = dir.path().join("base.terrane");
+    run_json(&[
+        "gen",
+        "--out",
+        &s(&base),
+        "--generator",
+        "fbm",
+        "--size",
+        "64",
+        "--seed",
+        "7",
+        "--frequency",
+        "2.5",
+        "--json",
+    ]);
+    // --protect without a stored river or road is a clear error.
+    let missing = run(&[
+        "erode",
+        "--in",
+        &s(&base),
+        "--out",
+        &s(&dir.path().join("nope.terrane")),
+        "--droplets",
+        "100",
+        "--protect",
+    ]);
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("river or road"));
+
+    let carved = dir.path().join("carved.terrane");
+    run_json(&[
+        "road",
+        "carve",
+        "--in",
+        &s(&base),
+        "--out",
+        &s(&carved),
+        "--name",
+        "trail",
+        "--points",
+        "0.1,0.5;0.5,0.5;0.9,0.5",
+        "--width",
+        "120",
+        "--mode",
+        "both",
+        "--json",
+    ]);
+    let guarded = dir.path().join("guarded.terrane");
+    let v = run_json(&[
+        "mask",
+        "generate",
+        "--in",
+        &s(&carved),
+        "--out",
+        &s(&guarded),
+        "--name",
+        "guard",
+        "--kind",
+        "protect",
+        "--margin-m",
+        "4",
+        "--feather-m",
+        "10",
+        "--json",
+    ]);
+    assert_eq!(v["kind"], "protect");
+    let project = terrane_core::format::load_project(&guarded).unwrap();
+    let guard = project
+        .masks
+        .iter()
+        .find(|m| m.name == "guard")
+        .unwrap()
+        .clone();
+    assert_eq!(guard.data[32 * 64 + 32], 1.0);
+    assert_eq!(guard.data[0], 0.0);
+    let before = project.heightfield.data.clone();
+
+    let eroded = dir.path().join("eroded.terrane");
+    let v = run_json(&[
+        "erode",
+        "--in",
+        &s(&guarded),
+        "--out",
+        &s(&eroded),
+        "--droplets",
+        "5000",
+        "--max-steps",
+        "30",
+        "--brush-radius",
+        "1.5",
+        "--wave-size",
+        "64",
+        "--seed",
+        "4",
+        "--protect",
+        "--protect-margin-m",
+        "4",
+        "--protect-feather-m",
+        "10",
+        "--json",
+    ]);
+    assert_eq!(v["protect"], true);
+    let after = terrane_core::format::load_project(&eroded)
+        .unwrap()
+        .heightfield
+        .data;
+    let mut protected_changed = 0;
+    let mut other_changed = 0;
+    for (i, &g) in guard.data.iter().enumerate() {
+        if g == 1.0 {
+            if after[i] != before[i] {
+                protected_changed += 1;
+            }
+        } else if after[i] != before[i] {
+            other_changed += 1;
+        }
+    }
+    assert_eq!(protected_changed, 0);
+    assert!(other_changed > 0);
+
+    let thermal = dir.path().join("thermal.terrane");
+    let v = run_json(&[
+        "thermal",
+        "--in",
+        &s(&guarded),
+        "--out",
+        &s(&thermal),
+        "--iterations",
+        "20",
+        "--protect",
+        "--json",
+    ]);
+    assert_eq!(v["protect"], true);
+    let tdata = terrane_core::format::load_project(&thermal)
+        .unwrap()
+        .heightfield
+        .data;
+    for (i, &g) in guard.data.iter().enumerate() {
+        if g == 1.0 {
+            assert_eq!(tdata[i], before[i], "thermal moved protected cell {i}");
+        }
+    }
+
+    let processed = dir.path().join("fluvial.terrane");
+    let v = run_json(&[
+        "process",
+        "fluvial",
+        "--in",
+        &s(&guarded),
+        "--out",
+        &s(&processed),
+        "--iterations",
+        "3",
+        "--protect",
+        "--json",
+    ]);
+    assert_eq!(v["protect"], true);
+    let pdata = terrane_core::format::load_project(&processed)
+        .unwrap()
+        .heightfield
+        .data;
+    let moved = guard
+        .data
+        .iter()
+        .enumerate()
+        .filter(|(i, &g)| g == 1.0 && pdata[*i] != before[*i])
+        .count();
+    assert_eq!(moved, 0, "process fluvial eroded protected cells");
+}
+
+#[test]
+fn normal_map_generates_and_exports_with_strength() {
+    let dir = tempdir().unwrap();
+    let input = dir.path().join("in.terrane");
+    run_json(&[
+        "gen",
+        "--out",
+        &s(&input),
+        "--generator",
+        "fbm",
+        "--size",
+        "48",
+        "--seed",
+        "3",
+        "--json",
+    ]);
+    let maps_dir = dir.path().join("maps");
+    let v = run_json(&[
+        "maps",
+        "--in",
+        &s(&input),
+        "--out-dir",
+        &s(&maps_dir),
+        "--maps",
+        "normal",
+        "--normal-strength",
+        "2.0",
+        "--json",
+    ]);
+    assert_eq!(v["files"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        v["files"][0].as_str().unwrap(),
+        s(&maps_dir.join("normal.png"))
+    );
+    let n_png = maps_dir.join("normal.png");
+    let bytes = fs::read(&n_png).unwrap();
+    assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+    let maps_default = dir.path().join("maps1");
+    run_json(&[
+        "maps",
+        "--in",
+        &s(&input),
+        "--out-dir",
+        &s(&maps_default),
+        "--maps",
+        "normal",
+        "--json",
+    ]);
+    assert_ne!(bytes, fs::read(maps_default.join("normal.png")).unwrap());
+
+    let exp = dir.path().join("n-export.png");
+    let v = run_json(&[
+        "export",
+        "--in",
+        &s(&input),
+        "--out",
+        &s(&exp),
+        "--format",
+        "png8",
+        "--map",
+        "normal",
+        "--normal-strength",
+        "3.0",
+        "--json",
+    ]);
+    assert_eq!(v["map"], "normal");
+    let dec = png::Decoder::new(std::io::Cursor::new(fs::read(&exp).unwrap()));
+    let reader = dec.read_info().unwrap();
+    assert_eq!(reader.info().color_type, png::ColorType::Rgb);
+
+    let exr = dir.path().join("n.exr");
+    let v = run_json(&[
+        "export",
+        "--in",
+        &s(&input),
+        "--out",
+        &s(&exr),
+        "--format",
+        "exr16",
+        "--map",
+        "normal",
+        "--json",
+    ]);
+    assert_eq!(v["map"], "normal");
+    assert_eq!(v["channels"], 3);
+
+    let bad = run(&[
+        "maps",
+        "--in",
+        &s(&input),
+        "--out-dir",
+        &s(&dir.path().join("bad")),
+        "--maps",
+        "normal",
+        "--normal-strength",
+        "99",
+    ]);
+    assert!(!bad.status.success());
+    let err = String::from_utf8_lossy(&bad.stderr);
+    assert!(
+        err.contains("normal_strength") || err.contains("strength"),
+        "{err}"
+    );
+}
+
+#[test]
+fn object_add_imports_binary_and_ascii_stl() {
+    let dir = tempdir().unwrap();
+    let file = dir.path().join("scene.terrane");
+    run_json(&["new", "--out", &s(&file), "--size", "48", "--json"]);
+    let stl = dir.path().join("monument.stl");
+    fs::write(&stl, cube_stl_bytes(4.0)).unwrap();
+    let v = run_json(&[
+        "object",
+        "add",
+        "--in",
+        &s(&file),
+        "--name",
+        "monument",
+        "--kind",
+        "stl",
+        "--stl",
+        &s(&stl),
+        "--position",
+        "0.5,0.5",
+        "--json",
+    ]);
+    assert_eq!(v["object"]["kind"]["type"], "stl");
+    assert_eq!(v["object"]["kind"]["vertices"], 8);
+    assert_eq!(v["object"]["kind"]["triangles"], 12);
+    assert_eq!(v["objects"], 1);
+
+    let ascii = dir.path().join("tent.stl");
+    fs::write(
+        &ascii,
+        "solid tent\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 4 0 0\nvertex 0 4 0\nendloop\nendfacet\nendsolid tent\n",
+    )
+    .unwrap();
+    let v = run_json(&[
+        "object",
+        "add",
+        "--in",
+        &s(&file),
+        "--name",
+        "tent",
+        "--kind",
+        "stl",
+        "--position",
+        "0.3,0.3",
+        "--stl",
+        &s(&ascii),
+        "--json",
+    ]);
+    assert_eq!(v["object"]["kind"]["vertices"], 3);
+    assert_eq!(v["object"]["kind"]["triangles"], 1);
+    assert_eq!(v["objects"], 2);
+
+    let info = run_json(&["info", "--in", &s(&file), "--json"]);
+    assert_eq!(info["objects"].as_array().unwrap().len(), 2);
+    assert_eq!(info["objects"][0]["kind"]["type"], "stl");
+
+    let missing = run(&[
+        "object",
+        "add",
+        "--in",
+        &s(&file),
+        "--name",
+        "broken",
+        "--kind",
+        "stl",
+        "--position",
+        "0.5,0.5",
+    ]);
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("--stl"));
+    let corrupt = dir.path().join("bad.stl");
+    fs::write(&corrupt, b"solid x\nendsolid x\n").unwrap();
+    let bad = run(&[
+        "object",
+        "add",
+        "--in",
+        &s(&file),
+        "--name",
+        "broken",
+        "--kind",
+        "stl",
+        "--position",
+        "0.5,0.5",
+        "--stl",
+        &s(&corrupt),
+    ]);
+    assert!(!bad.status.success());
+    let err = String::from_utf8_lossy(&bad.stderr).to_string();
+    assert!(err.contains("no facets"), "{err}");
 }

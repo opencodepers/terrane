@@ -22,6 +22,8 @@ pub enum MapKind {
     Shaded,
     /// 8-bit colour map.
     Colour,
+    /// 8-bit RGB tangent-space normal map derived from heights.
+    Normal,
     /// 8-bit flow accumulation map.
     Flow,
     /// 8-bit erosion map.
@@ -39,12 +41,13 @@ impl MapKind {
             "height" | "heightmap" | "height16" => Ok(MapKind::Height),
             "shaded" | "shade" | "relief" | "hillshade" => Ok(MapKind::Shaded),
             "colour" | "color" => Ok(MapKind::Colour),
+            "normal" | "normalmap" | "normal_map" => Ok(MapKind::Normal),
             "flow" => Ok(MapKind::Flow),
             "erosion" => Ok(MapKind::Erosion),
             "deposition" => Ok(MapKind::Deposition),
             "wetness" | "wet" => Ok(MapKind::Wetness),
             other => Err(TerraneError::Invalid(format!(
-                "unknown map '{other}' (choose height, shaded, colour, flow, erosion, deposition, wetness)"
+                "unknown map '{other}' (choose height, shaded, colour, normal, flow, erosion, deposition, wetness)"
             ))),
         }
     }
@@ -55,6 +58,7 @@ impl MapKind {
             MapKind::Height => "height",
             MapKind::Shaded => "shaded",
             MapKind::Colour => "colour",
+            MapKind::Normal => "normal",
             MapKind::Flow => "flow",
             MapKind::Erosion => "erosion",
             MapKind::Deposition => "deposition",
@@ -377,6 +381,49 @@ fn surface_normal(
     [-dhdx / len, 1.0 / len, -dhdz / len]
 }
 
+/// Tangent-space normal map from the heightfield gradients, 8-bit RGB.
+///
+/// Encodes an OpenGL-convention normal map: R is +X (east), G is +Y (north,
+/// image up), B is +Z (out of the surface). Flat ground is `(128, 128, 255)`.
+/// `strength` exaggerates the height gradient (0 gives a flat map, 1 is
+/// physical, larger values sharpen the relief).
+pub fn normal_map(hf: &Heightfield, strength: f32) -> Result<Vec<u8>> {
+    hf.validate()?;
+    if !strength.is_finite() || !(0.0..=16.0).contains(&strength) {
+        return Err(TerraneError::Invalid(format!(
+            "normal strength must be between 0 and 16, got {strength}"
+        )));
+    }
+    let w = hf.width;
+    let h = hf.height;
+    let dx_m = hf.meta.world_size_m / (w - 1).max(1) as f32;
+    let dz_m = hf.meta.world_size_m / (h - 1).max(1) as f32;
+    let mut out = vec![0u8; w * h * 3];
+    out.par_chunks_mut(w * 3).enumerate().for_each(|(y, row)| {
+        for x in 0..w {
+            let n = surface_normal(hf, x, y, dx_m, dz_m, strength);
+            // World: X east, Y up, Z south. Tangent: T +X, B north (-Z), N up.
+            let tx = n[0];
+            let ty = -n[2];
+            let tz = n[1];
+            // Normalize (surface_normal already unit length) and encode.
+            let len = (tx * tx + ty * ty + tz * tz).sqrt().max(1e-6);
+            let enc = |v: f32| ((v / len * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
+            let o = x * 3;
+            row[o] = enc(tx);
+            row[o + 1] = enc(ty);
+            row[o + 2] = enc(tz);
+        }
+    });
+    Ok(out)
+}
+
+/// Save a normal map PNG at the requested strength.
+pub fn save_normal_map_png(hf: &Heightfield, path: &Path, strength: f32) -> Result<()> {
+    let data = normal_map(hf, strength)?;
+    write_rgb8(path, hf.width, hf.height, &data)
+}
+
 /// Sun direction unit vector from azimuth (degrees clockwise from north) and
 /// altitude (degrees above the horizon).
 pub fn sun_direction(azimuth_deg: f32, altitude_deg: f32) -> [f32; 3] {
@@ -588,6 +635,7 @@ pub fn render_map(hf: &Heightfield, kind: MapKind, rgb_derivatives: bool) -> Res
             Ok((1, data))
         }
         MapKind::Colour => Ok((3, colour_map(hf)?)),
+        MapKind::Normal => Ok((3, normal_map(hf, 1.0)?)),
         MapKind::Flow | MapKind::Erosion | MapKind::Deposition | MapKind::Wetness => {
             if rgb_derivatives {
                 Ok((3, map_rgb(hf, kind)?))

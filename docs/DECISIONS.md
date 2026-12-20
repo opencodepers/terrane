@@ -704,3 +704,40 @@ under `packaging/` with install commands, but because no Mac/Linuxbrew or
 Windows machine was available in this workspace, neither install is claimed to
 have been tested. The known limits stay visible in README, ROADMAP,
 COMPATIBILITY and CHANGELOG `[1.0.0]`.
+
+## D60. Protection is a corridor mask, not a second erosion solver
+
+Road and river protection reuses the existing mask input on every erosion and
+process operator instead of adding solver-specific skip logic. `protect.rs`
+builds a smooth corridor mask from the stored path geometry using the same
+polyline distance and widths as carving (river half width plus bank falloff,
+road half width plus shoulder, plus `margin_m`, faded over `feather_m`). When
+an explicit mask is also present the effective mask is `base * (1 - protect)`.
+A zero mask value is a hard guarantee: every operator scales erosion,
+deposition, till, snow and debris deposit at the receiving cell, and debris
+passes sediment through protected cells. The graph gets the paths through
+`run_with_context`; the mask generator itself needs no heightfield to describe
+the corridor, so it can sit next to an erosion node without an extra wire.
+
+## D61. Normal maps use OpenGL tangent space and 8-bit PNG precision
+
+`MapKind::Normal` generates tangent-space normals with `T` east, `B` north and
+`N` up, the OpenGL convention used by most DCC and game engines (+Y up, flat
+`128,128,255`). Strength (0..=16, default 1.0) scales the height gradient so
+artists can tune intensity without a second remap pass. Output is 8-bit RGB,
+matching the existing PNG map writers and the raster writers' documented
+"8-bit maps scaled to 0..1" rule for shaded and colour; EXR/TIFF/GeoTIFF
+support was added to the existing allowlists. The default `terrane maps` list
+now has eight maps including `normal.png`.
+
+## D62. STL import is an embedded mesh kind next to OBJ, not a separate asset store
+
+STL files become `MeshObjectKind::Stl { vertices, triangles }` with the same
+shape and limits as OBJ (200,000 vertices, 400,000 triangles). Binary and
+ASCII are auto-detected; identical vertex positions are merged so binary files
+with per-facet vertices still produce a compact indexed mesh. Keeping the kind
+inside the existing `objects` array leaves project schema v2 and envelope 6
+unchanged, so v1.1.0 stays format-compatible with v1.0.0. The Primer UI uses
+real `@primer/octicons` SVG paths and vendored Inter TTFs rather than adding a
+webview or system font dependency; light and dark themes are two token tables
+over one drawing layer, selected by a runtime `ThemeMode`.
