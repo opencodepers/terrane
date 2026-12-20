@@ -22,7 +22,7 @@ jobs:
           BUNDLE_URL: ${{ inputs.url }}
         run: |
           set -euo pipefail
-          curl -fsSL "$BUNDLE_URL" -o /tmp/bundle.tar.gz
+          curl -fsSL -X POST "$BUNDLE_URL" -o /tmp/bundle.tar.gz
           tar -xzf /tmp/bundle.tar.gz -C .
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
