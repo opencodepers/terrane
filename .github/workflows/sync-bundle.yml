@@ -1,0 +1,43 @@
+name: Sync source bundle
+
+on:
+  workflow_dispatch:
+    inputs:
+      urls:
+        description: Newline separated source bundle part pages
+        required: true
+      sha256:
+        description: Expected sha256 of the assembled bundle
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Apply source bundle
+        env:
+          URLS: ${{ inputs.urls }}
+          BUNDLE_SHA256: ${{ inputs.sha256 }}
+        run: |
+          set -euo pipefail
+          : > /tmp/bundle.tar.gz
+          while IFS= read -r page; do
+            [ -z "$page" ] && continue
+            html=$(curl -fsSL --retry 3 "$page")
+            dl=$(printf '%s' "$html" | grep -o 'https://tmpfiles.org/dl/[^"]*' | head -1)
+            test -n "$dl"
+            curl -fsSL --retry 3 "$dl" >> /tmp/bundle.tar.gz
+          done <<< "$URLS"
+          echo "$BUNDLE_SHA256  /tmp/bundle.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/bundle.tar.gz -C .
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Release v1.2.0: mesh CSG, native dialogs and live object editing"
+          git push origin HEAD:main
