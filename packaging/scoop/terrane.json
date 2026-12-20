@@ -1,13 +1,13 @@
 {
-    "version": "1.0.0",
+    "version": "1.1.0",
     "description": "Native terrain studio: heightfields, erosion, masks, splat maps, node graph, editor and renders.",
     "homepage": "https://github.com/opencodepers/terrane",
     "license": "MIT",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/opencodepers/terrane/releases/download/v1.0.0/terrane-v1.0.0-windows-x86_64.zip",
-            "hash": "693807380bc33121dd46f3f6d6b5f181e8caf84ed945a32638dcc6d06fe2566d",
-            "extract_dir": "terrane-v1.0.0-windows-x86_64"
+            "url": "https://github.com/opencodepers/terrane/releases/download/v1.1.0/terrane-v1.1.0-windows-x86_64.zip",
+            "hash": "fc6d286d9bd89c1ca040af42f2cd0a0b1435d546a3ff298e87d52aba551691ea",
+            "extract_dir": "terrane-v1.1.0-windows-x86_64"
         }
     },
     "bin": [
