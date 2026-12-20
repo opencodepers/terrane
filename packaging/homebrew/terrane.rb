@@ -12,14 +12,14 @@ class Terrane < Formula
   on_macos do
     on_arm do
       url "https://github.com/opencodepers/terrane/releases/download/v#{version}/terrane-v#{version}-macos-arm64.tar.gz"
-      sha256 "c35c36aa91aaf76599f14278d8df1910a3ea4819e2c04ab11dfb140ccd7d61a2"
+      sha256 "ed9150530035acc6bc81b0298a20078535778b1d47ef528801a0a2142d9650e3"
     end
   end
 
   on_linux do
     on_intel do
       url "https://github.com/opencodepers/terrane/releases/download/v#{version}/terrane-v#{version}-linux-x86_64.tar.gz"
-      sha256 "6670ee190bd8b144b5a553a0c343c916c52190be349fa8b623c7cb95f7b044a1"
+      sha256 "a791460218e6f4a946901ec9d0ca38a89c766a16fa04683aa66271b5e2692b9d"
     end
   end
 
