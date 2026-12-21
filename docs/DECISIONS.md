@@ -792,3 +792,42 @@ list. Object vertex and line buffers are cached by comparing the object list
 and selection name, so static frames rebuild nothing. This keeps the existing
 terrain pipeline intact and gives viewport object renders consistent with the
 offline depth-tested renderer at the selected-object level.
+
+
+## D67. Material layers live in an additive header field and reuse splat planes
+
+Material layers add colour, roughness, texture references, tiling, mute and
+automatic weight rules, but the per-cell weights already have a home in the
+`splat:<name>` payload channels. Storing the layer definitions in the additive
+top-level `materials` header field keeps envelope 6, project schema v2 and the
+payload layout unchanged; older builds preserve the field, and projects
+without it get default layers synthesised from their splat materials on load.
+Weight planes are never duplicated. Automatic weights are a pure function of
+the heightfield and the layer rules, so they are deterministic for any thread
+count; muted layers are excluded from both automatic weights and baking.
+
+## D68. Sediment is derived, pads and protection are additive
+
+The sediment map is not stored as a channel: it is a deterministic function of
+the already stored erosion, deposition and flow maps and is re-derived on load.
+This keeps files compatible and avoids stale data. Flat pads are stored in an
+additive top-level `pads` field with `center`, `radius_m`, `falloff_m` and an
+optional absolute `height_m`; flattening writes heights once and removal does
+not restore them, matching how river and road specs behave on removal.
+Protection combines every contributor with a max before margin/feather, and
+carving protection deliberately excludes the feature being carved so a river
+or road can still cut its own channel; `--no-protect` keeps the old raw-carve
+behaviour available.
+
+## D69. glTF import bakes node transforms; export embeds a self-contained scene
+
+Imported glTF/GLB geometry is flattened into the same `{vertices, triangles}`
+`gltf` object kind as OBJ/STL, with node transforms baked into positions.
+Materials, cameras, animations and skins in imported files are ignored because
+Terrane mesh objects are static terrain props with one object material.
+Export writes a static glTF 2.0 scene (`.gltf` with a base64 data-URI buffer,
+`.glb` with a binary chunk) containing the terrain mesh and a PBR material
+whose textures are the baked albedo, combined normal and packed roughness, plus
+named splat weight PNGs and packed splat PNGs, and one node/mesh per placed
+object. `extras.terrane` records the terrain mesh/material and texture
+references so tools can find the splat maps again.

@@ -16,15 +16,18 @@ use terrane_core::interchange::{self, GeoRef, RasterFormat};
 use terrane_core::maps::{self, MapKind};
 use terrane_core::tile;
 use terrane_core::{
-    apply_brush, apply_mask_op_sized, apply_plugin, bake_color, blend_generated_with_mask,
-    carve_rivers, carve_roads, csg_mesh_objects, csg_terrain_heightfield, erode_hydraulic_masked,
-    erode_thermal_masked, format, generate, list_plugins, load_mask_png, load_obj_file, mesh,
-    paint_mask, presets, strata_hardness, validate_plugin, AlbedoConfig, AlbedoKind, AlbedoLayer,
-    BlendMode, BrushStroke, BrushTool, CoastalParams, CsgOp, CutFillMode, DebrisParams,
-    ErosionParams, FluvialParams, GlacialParams, Heightfield, LayerMask, MaskCombine,
-    MaskGenerator, MaskLayer, MaskOp, MeshObject, MeshObjectKind, Meta, NodeGraph, NormalConfig,
-    Pipeline, PluginParams, ProcessParams, RiverSpec, RoadSpec, RoughnessConfig, SnowParams,
-    SplatMap, Texture, TextureKind, TextureRef, ThermalParams, WindParams,
+    apply_auto_weights, apply_brush, apply_mask_op_sized, apply_plugin, bake_color,
+    blend_generated_with_mask, carve_rivers_protected, carve_roads_protected, csg_mesh_objects,
+    csg_terrain_heightfield, erode_hydraulic_masked, erode_thermal_masked, export_glb_scene,
+    export_gltf_scene, export_material_maps, flatten_pads, format, generate, list_plugins,
+    load_gltf_file, load_mask_png, load_obj_file, mesh, paint_mask, parse_river_path, presets,
+    project_carve_protect_mask, project_protect_mask, strata_hardness, validate_plugin,
+    AlbedoConfig, AlbedoKind, AlbedoLayer, BlendMode, BrushStroke, BrushTool, CoastalParams, CsgOp,
+    CutFillMode, DebrisParams, ErosionParams, FluvialParams, GlacialParams, Heightfield, LayerMask,
+    MaskCombine, MaskGenerator, MaskLayer, MaskOp, MaterialLayer, MeshObject, MeshObjectKind, Meta,
+    NodeGraph, NormalConfig, PadSpec, Pipeline, PluginParams, ProcessParams, RiverSpec, RoadSpec,
+    RoughnessConfig, SnowParams, SplatMap, Texture, TextureKind, TextureRef, ThermalParams,
+    WindParams,
 };
 
 #[derive(Parser, Debug)]
@@ -69,6 +72,10 @@ enum Command {
     Mask(MaskArgs),
     /// Assign material weights and export splat maps
     Splat(SplatArgs),
+    /// Manage material layers: colour, roughness, textures, automatic weights and exports
+    Material(MaterialArgs),
+    /// Flatten and protect flat pads
+    Pad(PadArgs),
     /// Import and list PNG textures in a project
     Texture(TextureArgs),
     /// Edit the albedo colour layer stack and material channels
@@ -396,6 +403,9 @@ struct MapsArgs {
     /// Normal map strength (0 flat, 1 physical, up to 16)
     #[arg(long, default_value_t = 1.0)]
     normal_strength: f32,
+    /// Output format: png8 (default) or png16 for scalar maps
+    #[arg(long, default_value = "png8")]
+    format: String,
     /// Print JSON
     #[arg(long)]
     json: bool,
@@ -409,10 +419,10 @@ struct ExportArgs {
     /// Output file
     #[arg(long)]
     out: PathBuf,
-    /// Format: png16, png8, raw16, raw32, obj, stl, exr16, exr32, tiff16, tiff32, geotiff16, geotiff32
+    /// Format: png16, png8, raw16, raw32, obj, stl, gltf, glb, exr16, exr32, tiff16, tiff32, geotiff16, geotiff32
     #[arg(long)]
     format: String,
-    /// Map for png8 and raster formats: height, shaded, colour, normal, albedo, flow, erosion, deposition, wetness
+    /// Map for png8, png16 and raster formats: height, shaded, colour, normal, albedo, flow, erosion, deposition, wetness, sediment
     #[arg(long)]
     map: Option<String>,
     /// GeoTIFF easting of the top-left pixel corner (metres, default 0)
@@ -1830,14 +1840,32 @@ struct RiverCarveArgs {
     #[arg(long)]
     name: String,
     /// Path polyline: "x,y;x,y" pairs, whitespace separated pairs, or JSON [[x,y],...]
-    #[arg(long)]
-    points: String,
+    #[arg(long, conflicts_with = "path_file")]
+    points: Option<String>,
+    /// Import a path file: JSON [[x,y],...], GeoJSON LineString or CSV x,y lines
+    #[arg(long, conflicts_with = "points")]
+    path_file: Option<PathBuf>,
     /// Full channel width in metres
     #[arg(long)]
     width: f32,
     /// Carve depth in metres
     #[arg(long)]
     depth: f32,
+    /// Per-point width profile in metres: comma-separated values, one per path point
+    #[arg(long)]
+    width_profile: Option<String>,
+    /// Per-point depth profile in metres: comma-separated values, one per path point
+    #[arg(long)]
+    depth_profile: Option<String>,
+    /// Protection corridor margin in metres added to pads, roads, rivers and the painted protect mask
+    #[arg(long, default_value_t = 0.0)]
+    protect_margin_m: f32,
+    /// Protection fade distance in metres
+    #[arg(long, default_value_t = 12.0)]
+    protect_feather_m: f32,
+    /// Disable protection from pads, painted protect mask and existing roads while carving
+    #[arg(long)]
+    no_protect: bool,
     /// Downstream bed grade in metres per metre
     #[arg(long, default_value_t = 0.01)]
     bed_slope: f32,
@@ -1918,6 +1946,15 @@ struct RoadCarveArgs {
     /// Add or replace this road mask layer (omit for no mask)
     #[arg(long)]
     mask: Option<String>,
+    /// Protection corridor margin in metres added to pads, rivers and the painted protect mask
+    #[arg(long, default_value_t = 0.0)]
+    protect_margin_m: f32,
+    /// Protection fade distance in metres
+    #[arg(long, default_value_t = 12.0)]
+    protect_feather_m: f32,
+    /// Disable protection from pads, painted protect mask and existing rivers while carving
+    #[arg(long)]
+    no_protect: bool,
     /// Print JSON
     #[arg(long)]
     json: bool,
@@ -1982,7 +2019,7 @@ struct ObjectAddArgs {
     /// Unique object name
     #[arg(long)]
     name: String,
-    /// Kind: box, cylinder, cone, obj or stl
+    /// Kind: box, cylinder, cone, obj, stl or gltf
     #[arg(long)]
     kind: String,
     /// Position on the tile as "x,y" in normalized 0..=1 coordinates
@@ -2009,6 +2046,9 @@ struct ObjectAddArgs {
     /// Binary or ASCII STL file to import (for kind stl)
     #[arg(long)]
     stl: Option<PathBuf>,
+    /// glTF 2.0 (.gltf) or GLB (.glb) file to import (for kind gltf or glb)
+    #[arg(long)]
+    gltf: Option<PathBuf>,
     /// Yaw rotation around Y in degrees
     #[arg(long, default_value_t = 0.0)]
     rotation: f32,
@@ -2129,6 +2169,259 @@ struct ObjectCsgArgs {
     /// Name for a mesh-to-mesh result (default: A_op_B)
     #[arg(long)]
     name: Option<String>,
+    /// Print JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct MaterialArgs {
+    #[command(subcommand)]
+    command: MaterialCommand,
+}
+
+#[derive(Subcommand, Debug)]
+enum MaterialCommand {
+    /// List material layers with colour, roughness, textures, mute flag and rules
+    List(MaterialListArgs),
+    /// Add a material layer and its weight plane
+    Add(MaterialLayerNameArgs),
+    /// Remove a material layer and its weight plane
+    Remove(MaterialLayerNameArgs),
+    /// Move a material layer up, down or to an index
+    Move(MaterialMoveArgs),
+    /// Mute or unmute a material layer
+    Mute(MaterialMuteArgs),
+    /// Attach or clear a stored colour, roughness or normal texture on a layer
+    Texture(MaterialTextureArgs),
+    /// Generate weights automatically from slope, height and curvature rules
+    Auto(MaterialAutoArgs),
+    /// Paint a soft dab into a material weight plane
+    Paint(MaterialPaintArgs),
+    /// Export weight maps, packed RGBA splat maps, albedo, roughness and combined normal
+    Export(MaterialExportArgs),
+}
+
+#[derive(Args, Debug)]
+struct MaterialListArgs {
+    /// Input .terrane project
+    #[arg(long = "in")]
+    input: PathBuf,
+    /// Print JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct MaterialLayerNameArgs {
+    /// Input .terrane project
+    #[arg(long = "in")]
+    input: PathBuf,
+    /// Output .terrane project (default: overwrite input)
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Material layer name
+    #[arg(long)]
+    name: String,
+    /// Print JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct MaterialAutoArgs {
+    /// Input .terrane project
+    #[arg(long = "in")]
+    input: PathBuf,
+    /// Output .terrane project (default: overwrite input)
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Print JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct MaterialMoveArgs {
+    /// Input .terrane project
+    #[arg(long = "in")]
+    input: PathBuf,
+    /// Output .terrane project (default: overwrite input)
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Material layer name
+    #[arg(long)]
+    name: String,
+    /// Target index (0 is the first layer)
+    #[arg(long, conflicts_with_all = ["up", "down"])]
+    to: Option<usize>,
+    /// Move one position towards the front
+    #[arg(long, conflicts_with_all = ["to", "down"])]
+    up: bool,
+    /// Move one position towards the back
+    #[arg(long, conflicts_with_all = ["to", "up"])]
+    down: bool,
+    /// Print JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct MaterialMuteArgs {
+    /// Input .terrane project
+    #[arg(long = "in")]
+    input: PathBuf,
+    /// Output .terrane project (default: overwrite input)
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Material layer name
+    #[arg(long)]
+    name: String,
+    /// Mute the layer (default when neither flag is given)
+    #[arg(long, conflicts_with = "unmute")]
+    muted: bool,
+    /// Unmute the layer
+    #[arg(long, conflicts_with = "muted")]
+    unmute: bool,
+    /// Print JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct MaterialTextureArgs {
+    /// Input .terrane project
+    #[arg(long = "in")]
+    input: PathBuf,
+    /// Output .terrane project (default: overwrite input)
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Material layer name
+    #[arg(long)]
+    name: String,
+    /// Texture channel: albedo, roughness or normal
+    #[arg(long)]
+    kind: String,
+    /// Stored texture name, or "-" to clear the channel
+    #[arg(long, allow_hyphen_values = true)]
+    texture: String,
+    /// Print JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct MaterialPaintArgs {
+    /// Input .terrane project
+    #[arg(long = "in")]
+    input: PathBuf,
+    /// Output .terrane project (default: overwrite input)
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Material layer name
+    #[arg(long)]
+    name: String,
+    /// Center X in normalized coordinates
+    #[arg(long, default_value_t = 0.5)]
+    x: f32,
+    /// Center Y in normalized coordinates
+    #[arg(long, default_value_t = 0.5)]
+    y: f32,
+    /// Radius as a fraction of the tile
+    #[arg(long, default_value_t = 0.15)]
+    radius: f32,
+    /// Strength (0 to 1)
+    #[arg(long, default_value_t = 0.5)]
+    strength: f32,
+    /// Print JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct MaterialExportArgs {
+    /// Input .terrane project
+    #[arg(long = "in")]
+    input: PathBuf,
+    /// Output directory
+    #[arg(long)]
+    out_dir: PathBuf,
+    /// File name prefix
+    #[arg(long, default_value = "material")]
+    prefix: String,
+    /// Print JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct PadArgs {
+    #[command(subcommand)]
+    command: PadCommand,
+}
+
+#[derive(Subcommand, Debug)]
+enum PadCommand {
+    /// Flatten a circular pad into the terrain and protect it from erosion and carving
+    Add(PadAddArgs),
+    /// List stored flat pads
+    List(PadListArgs),
+    /// Remove a stored pad (terrain stays flattened)
+    Remove(PadRemoveArgs),
+}
+
+#[derive(Args, Debug)]
+struct PadAddArgs {
+    /// Input .terrane project
+    #[arg(long = "in")]
+    input: PathBuf,
+    /// Output .terrane project (default: overwrite input)
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Pad name (an existing pad with this name is replaced)
+    #[arg(long)]
+    name: String,
+    /// Centre X in normalized coordinates
+    #[arg(long)]
+    x: f32,
+    /// Centre Y in normalized coordinates
+    #[arg(long)]
+    y: f32,
+    /// Flat radius in metres
+    #[arg(long)]
+    radius_m: f32,
+    /// Blend falloff outside the flat radius in metres
+    #[arg(long, default_value_t = 10.0)]
+    falloff_m: f32,
+    /// Absolute target height in metres (default: terrain height at the centre)
+    #[arg(long)]
+    height_m: Option<f32>,
+    /// Print JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct PadListArgs {
+    /// Input .terrane project
+    #[arg(long = "in")]
+    input: PathBuf,
+    /// Print JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct PadRemoveArgs {
+    /// Input .terrane project
+    #[arg(long = "in")]
+    input: PathBuf,
+    /// Output .terrane project (default: overwrite input)
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Pad name
+    #[arg(long)]
+    name: String,
     /// Print JSON
     #[arg(long)]
     json: bool,
@@ -2689,6 +2982,7 @@ fn cmd_info(args: InfoArgs) -> Result<Value> {
             "deposition": !hf.maps.deposition.is_empty(),
             "flow": !hf.maps.flow.is_empty(),
             "wetness": !hf.maps.wetness.is_empty(),
+            "sediment": !hf.maps.sediment.is_empty(),
         },
         "masks": project.masks.iter().map(|m| {
             let min = m.data.iter().copied().fold(f32::INFINITY, f32::min);
@@ -2699,6 +2993,8 @@ fn cmd_info(args: InfoArgs) -> Result<Value> {
             json!({"name": m.name, "min": min, "max": max, "mean": mean})
         }).collect::<Vec<_>>(),
         "splat": project.splat.as_ref().map(|s| json!({"materials": s.materials})),
+        "materials": material_layers_json(&project),
+        "pads": project.pads.iter().map(pad_summary).collect::<Vec<_>>(),
         "textures": texture_summary(&project),
         "albedo": {
             "layers": albedo_layers_json(&project.albedo),
@@ -2738,11 +3034,12 @@ fn cmd_info(args: InfoArgs) -> Result<Value> {
             stats.min, stats.max, stats.mean
         );
         println!(
-            "Maps:       erosion {}, deposition {}, flow {}, wetness {}",
+            "Maps:       erosion {}, deposition {}, flow {}, wetness {}, sediment {}",
             yes_no(!hf.maps.erosion.is_empty()),
             yes_no(!hf.maps.deposition.is_empty()),
             yes_no(!hf.maps.flow.is_empty()),
-            yes_no(!hf.maps.wetness.is_empty())
+            yes_no(!hf.maps.wetness.is_empty()),
+            yes_no(!hf.maps.sediment.is_empty())
         );
         match &project.graph {
             Some(g) => println!(
@@ -2773,6 +3070,34 @@ fn cmd_info(args: InfoArgs) -> Result<Value> {
                 s.materials.join(", ")
             ),
             None => println!("Splat:      none"),
+        }
+        if project.materials.is_empty() {
+            println!("Materials:  none");
+        } else {
+            println!(
+                "Materials:  {} layers ({})",
+                project.materials.len(),
+                project
+                    .materials
+                    .iter()
+                    .map(|m| m.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
+        if project.pads.is_empty() {
+            println!("Pads:       none");
+        } else {
+            println!(
+                "Pads:       {} ({})",
+                project.pads.len(),
+                project
+                    .pads
+                    .iter()
+                    .map(|p| p.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
         }
         if project.textures.is_empty() {
             println!("Textures:   none");
@@ -3123,18 +3448,43 @@ fn cmd_mask_generate(args: MaskGenerateArgs) -> Result<Value> {
             "unknown mask generator '{other}' (choose slope, height, curvature, flow, wetness, noise, painted, protect)"
         ),
     };
-    let layer = generator
-        .generate_with_context(
-            &args.name,
-            Some(&project.heightfield),
-            project.heightfield.width,
-            project.heightfield.height,
-            &project.heightfield.meta,
-            &project.masks,
+    let layer = if kind == "protect" {
+        // Protection covers rivers, roads, flat pads and the painted 'protect'
+        // mask, matching erosion's --protect behavior.
+        let margin = args
+            .margin_m
+            .unwrap_or(terrane_core::protect::DEFAULT_PROTECT_MARGIN_M);
+        let feather = args
+            .feather_m
+            .unwrap_or(terrane_core::protect::DEFAULT_PROTECT_FEATHER_M);
+        let data = project_protect_mask(
+            &project.heightfield,
             &project.rivers,
             &project.roads,
+            &project.pads,
+            &project.masks,
+            margin,
+            feather,
         )
         .map_err(|e| anyhow!("{e}"))?;
+        MaskLayer {
+            name: args.name.clone(),
+            data,
+        }
+    } else {
+        generator
+            .generate_with_context(
+                &args.name,
+                Some(&project.heightfield),
+                project.heightfield.width,
+                project.heightfield.height,
+                &project.heightfield.meta,
+                &project.masks,
+                &project.rivers,
+                &project.roads,
+            )
+            .map_err(|e| anyhow!("{e}"))?
+    };
     let mut out_project = project;
     upsert_mask(&mut out_project.masks, layer.clone());
     let out = args.out.clone().unwrap_or_else(|| args.input.clone());
@@ -3423,6 +3773,24 @@ fn splat_stats(s: &SplatMap, width: usize, height: usize) -> Value {
     json!({"materials": materials, "bad_cells": bad_cells})
 }
 
+fn sync_material_layers(project: &mut format::Project) {
+    let Some(splat) = &project.splat else {
+        return;
+    };
+    let old = std::mem::take(&mut project.materials);
+    project.materials = splat
+        .materials
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            old.iter()
+                .find(|l| &l.name == name)
+                .cloned()
+                .unwrap_or_else(|| MaterialLayer::new(name.clone(), i))
+        })
+        .collect();
+}
+
 fn cmd_splat_assign(args: SplatAssignArgs) -> Result<Value> {
     let started = Instant::now();
     let mut project = format::load_project(&args.input)
@@ -3443,6 +3811,7 @@ fn cmd_splat_assign(args: SplatAssignArgs) -> Result<Value> {
         .unwrap()
         .assign_from_mask(&args.material, mask.as_deref(), args.weight, args.replace)
         .map_err(|e| anyhow!("{e}"))?;
+    sync_material_layers(&mut project);
     let out = args.out.clone().unwrap_or_else(|| args.input.clone());
     format::save_project(&out, &project).context("cannot save .terrane file")?;
     let elapsed = started.elapsed().as_secs_f64() * 1000.0;
@@ -3492,6 +3861,7 @@ fn cmd_splat_paint(args: SplatPaintArgs) -> Result<Value> {
             args.strength,
         )
         .map_err(|e| anyhow!("{e}"))?;
+    sync_material_layers(&mut project);
     let out = args.out.clone().unwrap_or_else(|| args.input.clone());
     format::save_project(&out, &project).context("cannot save .terrane file")?;
     let elapsed = started.elapsed().as_secs_f64() * 1000.0;
@@ -4211,6 +4581,7 @@ fn cmd_maps(args: MapsArgs) -> Result<Value> {
                 ("erosion".into(), Some(MapKind::Erosion)),
                 ("deposition".into(), Some(MapKind::Deposition)),
                 ("wetness".into(), Some(MapKind::Wetness)),
+                ("sediment".into(), Some(MapKind::Sediment)),
             ];
             if !project.albedo.is_empty() || project.splat.is_some() {
                 v.push(("albedo".into(), None));
@@ -4256,7 +4627,11 @@ fn cmd_maps(args: MapsArgs) -> Result<Value> {
         };
         let needs_maps = matches!(
             kind,
-            MapKind::Flow | MapKind::Erosion | MapKind::Deposition | MapKind::Wetness
+            MapKind::Flow
+                | MapKind::Erosion
+                | MapKind::Deposition
+                | MapKind::Wetness
+                | MapKind::Sediment
         );
         if needs_maps && hf.maps.is_empty() {
             if explicit {
@@ -4277,13 +4652,21 @@ fn cmd_maps(args: MapsArgs) -> Result<Value> {
             MapKind::Erosion => "erosion.png",
             MapKind::Deposition => "deposition.png",
             MapKind::Wetness => "wetness.png",
+            MapKind::Sediment => "sediment.png",
         };
         let path = args.out_dir.join(name);
-        if kind == MapKind::Normal {
-            maps::save_normal_map_png(&hf, &path, args.normal_strength)
-                .map_err(|e| anyhow!("{e}"))?;
+        let map_format = args.format.to_ascii_lowercase();
+        if map_format == "png16" {
+            maps::save_map_png16(&hf, kind, &path).map_err(|e| anyhow!("{e}"))?;
+        } else if map_format == "png8" {
+            if kind == MapKind::Normal {
+                maps::save_normal_map_png(&hf, &path, args.normal_strength)
+                    .map_err(|e| anyhow!("{e}"))?;
+            } else {
+                maps::save_map_png(&hf, kind, &path, !args.grey).map_err(|e| anyhow!("{e}"))?;
+            }
         } else {
-            maps::save_map_png(&hf, kind, &path, !args.grey).map_err(|e| anyhow!("{e}"))?;
+            bail!("unknown maps format '{map_format}' (choose png8 or png16)");
         }
         files.push(json!(path.display().to_string()));
         let _ = kind_name;
@@ -4292,6 +4675,7 @@ fn cmd_maps(args: MapsArgs) -> Result<Value> {
     let value = json!({
         "input": args.input.display().to_string(),
         "out_dir": args.out_dir.display().to_string(),
+        "format": args.format.to_ascii_lowercase(),
         "files": files,
         "skipped": skipped,
         "elapsed_ms": elapsed,
@@ -4421,6 +4805,8 @@ fn river_summary(r: &RiverSpec) -> Value {
         "meander_seed": r.meander_seed,
         "bank_falloff": r.bank_falloff,
         "flow_detail": r.flow_detail,
+        "width_profile": r.width_profile,
+        "depth_profile": r.depth_profile,
         "enabled": r.enabled,
     })
 }
@@ -4474,6 +4860,12 @@ fn object_summary(o: &MeshObject) -> Value {
             triangles,
         } => json!({
             "type": "stl", "vertices": vertices.len(), "triangles": triangles.len()
+        }),
+        MeshObjectKind::Gltf {
+            vertices,
+            triangles,
+        } => json!({
+            "type": "gltf", "vertices": vertices.len(), "triangles": triangles.len()
         }),
     };
     json!({
@@ -4582,9 +4974,28 @@ fn cmd_river(args: RiverArgs) -> Result<Value> {
         RiverCommand::Carve(a) => {
             let mut project = format::load_project(&a.input)
                 .with_context(|| format!("cannot load {}", a.input.display()))?;
+            let points = match (&a.points, &a.path_file) {
+                (Some(_), Some(_)) => bail!("use either --points or --path-file, not both"),
+                (None, None) => bail!("give a river path with --points or --path-file"),
+                (Some(text), None) => parse_points(text)?,
+                (None, Some(path)) => {
+                    let text = std::fs::read_to_string(path).with_context(|| {
+                        format!("cannot read river path file {}", path.display())
+                    })?;
+                    parse_river_path(&text).map_err(|e| anyhow!("{e}"))?
+                }
+            };
+            let width_profile = match &a.width_profile {
+                Some(text) => parse_f32_list(text, "--width-profile")?,
+                None => Vec::new(),
+            };
+            let depth_profile = match &a.depth_profile {
+                Some(text) => parse_f32_list(text, "--depth-profile")?,
+                None => Vec::new(),
+            };
             let spec = RiverSpec {
                 name: a.name.clone(),
-                points: parse_points(&a.points)?,
+                points,
                 width: a.width,
                 depth: a.depth,
                 bed_slope: a.bed_slope,
@@ -4593,13 +5004,33 @@ fn cmd_river(args: RiverArgs) -> Result<Value> {
                 meander_seed: a.meander_seed,
                 bank_falloff: a.bank_falloff,
                 flow_detail: a.flow_detail,
+                width_profile,
+                depth_profile,
                 enabled: true,
             };
             spec.validate().map_err(|e| anyhow!("{e}"))?;
-            let res = carve_rivers(
+            let protect_mask = if a.no_protect {
+                None
+            } else {
+                Some(
+                    project_carve_protect_mask(
+                        &project.heightfield,
+                        &project.rivers,
+                        &project.roads,
+                        &project.pads,
+                        &project.masks,
+                        true,
+                        a.protect_margin_m,
+                        a.protect_feather_m,
+                    )
+                    .map_err(|e| anyhow!("{e}"))?,
+                )
+            };
+            let res = carve_rivers_protected(
                 &mut project.heightfield,
                 std::slice::from_ref(&spec),
                 a.mask.as_deref(),
+                protect_mask.as_deref(),
             )
             .map_err(|e| anyhow!("{e}"))?;
             let mask_name = res.mask.as_ref().map(|m| m.name.clone());
@@ -4633,6 +5064,11 @@ fn cmd_river(args: RiverArgs) -> Result<Value> {
                     "carved_cells": report.carved_cells,
                     "max_cut_m": report.max_cut_m,
                     "mask": mask_name,
+                    "protect": !a.no_protect,
+                    "protect_margin_m": a.protect_margin_m,
+                    "protect_feather_m": a.protect_feather_m,
+                    "width_profile": spec.width_profile.len(),
+                    "depth_profile": spec.depth_profile.len(),
                     "rivers": project.rivers.len(),
                 }),
             )?;
@@ -4731,10 +5167,28 @@ fn cmd_road(args: RoadArgs) -> Result<Value> {
                 enabled: true,
             };
             spec.validate().map_err(|e| anyhow!("{e}"))?;
-            let res = carve_roads(
+            let protect_mask = if a.no_protect {
+                None
+            } else {
+                Some(
+                    project_carve_protect_mask(
+                        &project.heightfield,
+                        &project.rivers,
+                        &project.roads,
+                        &project.pads,
+                        &project.masks,
+                        false,
+                        a.protect_margin_m,
+                        a.protect_feather_m,
+                    )
+                    .map_err(|e| anyhow!("{e}"))?,
+                )
+            };
+            let res = carve_roads_protected(
                 &mut project.heightfield,
                 std::slice::from_ref(&spec),
                 a.mask.as_deref(),
+                protect_mask.as_deref(),
             )
             .map_err(|e| anyhow!("{e}"))?;
             let mask_name = res.mask.as_ref().map(|m| m.name.clone());
@@ -4770,6 +5224,9 @@ fn cmd_road(args: RoadArgs) -> Result<Value> {
                     "fill_cells": report.fill_cells,
                     "mode": spec.mode.as_str(),
                     "mask": mask_name,
+                    "protect": !a.no_protect,
+                    "protect_margin_m": a.protect_margin_m,
+                    "protect_feather_m": a.protect_feather_m,
                     "roads": project.roads.len(),
                 }),
             )?;
@@ -4895,8 +5352,16 @@ fn cmd_object(args: ObjectArgs) -> Result<Value> {
                     terrane_core::objects::load_stl_file(path)
                         .with_context(|| format!("cannot import STL {}", path.display()))?
                 }
+                "gltf" | "glb" => {
+                    let path = a
+                        .gltf
+                        .as_ref()
+                        .ok_or_else(|| anyhow!("kind gltf needs --gltf FILE"))?;
+                    load_gltf_file(path)
+                        .with_context(|| format!("cannot import glTF/GLB {}", path.display()))?
+                }
                 other => {
-                    bail!("unknown object kind '{other}' (choose box, cylinder, cone, obj, stl)")
+                    bail!("unknown object kind '{other}' (choose box, cylinder, cone, obj, stl, gltf)")
                 }
             };
             let mut obj = MeshObject::new(a.name.clone(), kind, position);
@@ -5223,6 +5688,572 @@ fn cmd_object(args: ObjectArgs) -> Result<Value> {
     }
 }
 
+fn parse_f32_list(text: &str, flag: &str) -> Result<Vec<f32>> {
+    let mut out = Vec::new();
+    for part in text.split(',').map(|v| v.trim()).filter(|v| !v.is_empty()) {
+        let v: f32 = part
+            .parse()
+            .with_context(|| format!("bad number '{part}' in {flag}"))?;
+        out.push(v);
+    }
+    if out.is_empty() {
+        bail!("{flag} is empty");
+    }
+    Ok(out)
+}
+
+fn material_summary(layer: &MaterialLayer) -> Value {
+    json!({
+        "name": layer.name,
+        "colour": layer.colour,
+        "roughness": layer.roughness,
+        "colour_texture": layer.colour_texture,
+        "roughness_texture": layer.roughness_texture,
+        "normal_texture": layer.normal_texture,
+        "muted": layer.muted,
+        "slope_min_deg": layer.slope_min_deg,
+        "slope_max_deg": layer.slope_max_deg,
+        "height_min": layer.height_min,
+        "height_max": layer.height_max,
+        "curvature_min": layer.curvature_min,
+        "curvature_max": layer.curvature_max,
+        "tiling": layer.tiling,
+    })
+}
+
+fn material_layers_json(project: &format::Project) -> Value {
+    let layers: Vec<Value> = project.materials.iter().map(material_summary).collect();
+    let weights = project.splat.as_ref().map(|s| {
+        s.materials
+            .iter()
+            .zip(s.weights.iter())
+            .map(|(name, plane)| {
+                let mean = if plane.is_empty() {
+                    0.0
+                } else {
+                    plane.iter().map(|&v| v as f64).sum::<f64>() as f32 / plane.len() as f32
+                };
+                let max = plane.iter().copied().fold(0.0f32, f32::max);
+                json!({"name": name, "mean": mean, "max": max})
+            })
+            .collect::<Vec<_>>()
+    });
+    json!({
+        "count": layers.len(),
+        "layers": layers,
+        "weights": weights,
+    })
+}
+
+fn pad_summary(p: &PadSpec) -> Value {
+    json!({
+        "name": p.name,
+        "center": p.center,
+        "radius_m": p.radius_m,
+        "falloff_m": p.falloff_m,
+        "height_m": p.height_m,
+    })
+}
+
+fn cmd_material(command: MaterialCommand) -> Result<Value> {
+    match command {
+        MaterialCommand::List(a) => {
+            let project = format::load_project(&a.input)
+                .with_context(|| format!("cannot load {}", a.input.display()))?;
+            let layers: Vec<Value> = project.materials.iter().map(material_summary).collect();
+            let value = json!({
+                "command": "material list",
+                "input": a.input.display().to_string(),
+                "count": layers.len(),
+                "layers": layers,
+                "weights": project.splat.as_ref().map(|sp| sp.materials.clone()),
+            });
+            if print_enabled() {
+                if a.json {
+                    println!("{}", serde_json::to_string_pretty(&value)?);
+                } else if project.materials.is_empty() {
+                    println!("No material layers");
+                } else {
+                    for (i, m) in project.materials.iter().enumerate() {
+                        println!(
+                            "{}: {} colour ({},{},{}) roughness {:.2} textures {}/{}/{} muted {} slope {:.0}-{:.0} deg height {:.2}-{:.2} curvature {:.2}..{:.2} tiling {:.1}",
+                            i,
+                            m.name,
+                            m.colour[0],
+                            m.colour[1],
+                            m.colour[2],
+                            m.roughness,
+                            m.colour_texture.as_deref().unwrap_or("-"),
+                            m.roughness_texture.as_deref().unwrap_or("-"),
+                            m.normal_texture.as_deref().unwrap_or("-"),
+                            yes_no(m.muted),
+                            m.slope_min_deg,
+                            m.slope_max_deg,
+                            m.height_min,
+                            m.height_max,
+                            m.curvature_min,
+                            m.curvature_max,
+                            m.tiling
+                        );
+                    }
+                }
+            }
+            Ok(value)
+        }
+        MaterialCommand::Add(a) => {
+            let mut project = format::load_project(&a.input)
+                .with_context(|| format!("cannot load {}", a.input.display()))?;
+            let index = project.add_material(&a.name).map_err(|e| anyhow!("{e}"))?;
+            let out = a.out.clone().unwrap_or_else(|| a.input.clone());
+            let value = save_project_report(
+                &project,
+                &out,
+                json!({
+                    "command": "material add",
+                    "name": a.name,
+                    "index": index,
+                    "materials": project.materials.len(),
+                    "layers": project.materials.iter().map(material_summary).collect::<Vec<_>>(),
+                }),
+            )?;
+            if print_enabled() {
+                if a.json {
+                    println!("{}", serde_json::to_string_pretty(&value)?);
+                } else {
+                    println!(
+                        "Added material '{}' at index {} in {} ({} materials)",
+                        a.name,
+                        index,
+                        out.display(),
+                        project.materials.len()
+                    );
+                }
+            }
+            Ok(value)
+        }
+        MaterialCommand::Remove(a) => {
+            let mut project = format::load_project(&a.input)
+                .with_context(|| format!("cannot load {}", a.input.display()))?;
+            project
+                .remove_material(&a.name)
+                .map_err(|e| anyhow!("{e}"))?;
+            let out = a.out.clone().unwrap_or_else(|| a.input.clone());
+            let value = save_project_report(
+                &project,
+                &out,
+                json!({
+                    "command": "material remove",
+                    "name": a.name,
+                    "removed": true,
+                    "materials": project.materials.len(),
+                    "layers": project.materials.iter().map(material_summary).collect::<Vec<_>>(),
+                }),
+            )?;
+            if print_enabled() {
+                if a.json {
+                    println!("{}", serde_json::to_string_pretty(&value)?);
+                } else {
+                    println!(
+                        "Removed material '{}' in {} ({} materials left)",
+                        a.name,
+                        out.display(),
+                        project.materials.len()
+                    );
+                }
+            }
+            Ok(value)
+        }
+        MaterialCommand::Move(a) => {
+            let mut project = format::load_project(&a.input)
+                .with_context(|| format!("cannot load {}", a.input.display()))?;
+            let current = project
+                .splat
+                .as_ref()
+                .ok_or_else(|| anyhow!("project has no materials"))?
+                .material_index(&a.name)
+                .map_err(|e| anyhow!("{e}"))?;
+            let target = if let Some(to) = a.to {
+                to
+            } else if a.up {
+                current.saturating_sub(1)
+            } else if a.down {
+                (current + 1).min(project.materials.len().saturating_sub(1))
+            } else {
+                bail!("give a target with --to INDEX, --up or --down");
+            };
+            let index = project
+                .move_material(&a.name, target)
+                .map_err(|e| anyhow!("{e}"))?;
+            let out = a.out.clone().unwrap_or_else(|| a.input.clone());
+            let value = save_project_report(
+                &project,
+                &out,
+                json!({
+                    "command": "material move",
+                    "name": a.name,
+                    "from": current,
+                    "to": index,
+                    "layers": project.materials.iter().map(material_summary).collect::<Vec<_>>(),
+                }),
+            )?;
+            if print_enabled() {
+                if a.json {
+                    println!("{}", serde_json::to_string_pretty(&value)?);
+                } else {
+                    println!(
+                        "Moved material '{}' from index {} to {} in {}",
+                        a.name,
+                        current,
+                        index,
+                        out.display()
+                    );
+                }
+            }
+            Ok(value)
+        }
+        MaterialCommand::Mute(a) => {
+            let mut project = format::load_project(&a.input)
+                .with_context(|| format!("cannot load {}", a.input.display()))?;
+            if a.muted && a.unmute {
+                bail!("use either --muted or --unmute, not both");
+            }
+            let muted = !a.unmute;
+            project
+                .set_material_muted(&a.name, muted)
+                .map_err(|e| anyhow!("{e}"))?;
+            let out = a.out.clone().unwrap_or_else(|| a.input.clone());
+            let layer = project
+                .materials
+                .iter()
+                .find(|m| m.name == a.name)
+                .map(material_summary);
+            let value = save_project_report(
+                &project,
+                &out,
+                json!({
+                    "command": "material mute",
+                    "name": a.name,
+                    "muted": muted,
+                    "layer": layer,
+                }),
+            )?;
+            if print_enabled() {
+                if a.json {
+                    println!("{}", serde_json::to_string_pretty(&value)?);
+                } else {
+                    println!(
+                        "{} material '{}' in {}",
+                        if muted { "Muted" } else { "Unmuted" },
+                        a.name,
+                        out.display()
+                    );
+                }
+            }
+            Ok(value)
+        }
+        MaterialCommand::Texture(a) => {
+            let mut project = format::load_project(&a.input)
+                .with_context(|| format!("cannot load {}", a.input.display()))?;
+            let kind = match a.kind.to_ascii_lowercase().as_str() {
+                "albedo" | "colour" | "color" => TextureKind::Albedo,
+                "roughness" => TextureKind::Roughness,
+                "normal" => TextureKind::Normal,
+                other => bail!("unknown texture kind '{other}' (choose albedo, roughness, normal)"),
+            };
+            let clear = a.texture == "-";
+            let tex = if clear {
+                None
+            } else {
+                Some(a.texture.as_str())
+            };
+            project
+                .set_material_texture(&a.name, kind, tex)
+                .map_err(|e| anyhow!("{e}"))?;
+            let out = a.out.clone().unwrap_or_else(|| a.input.clone());
+            let layer = project
+                .materials
+                .iter()
+                .find(|m| m.name == a.name)
+                .map(material_summary);
+            let value = save_project_report(
+                &project,
+                &out,
+                json!({
+                    "command": "material texture",
+                    "name": a.name,
+                    "kind": kind.as_str(),
+                    "texture": if clear { Value::Null } else { json!(a.texture) },
+                    "layer": layer,
+                }),
+            )?;
+            if print_enabled() {
+                if a.json {
+                    println!("{}", serde_json::to_string_pretty(&value)?);
+                } else {
+                    println!(
+                        "Set {} texture of material '{}' to {} in {}",
+                        kind.as_str(),
+                        a.name,
+                        if clear { "none" } else { a.texture.as_str() },
+                        out.display()
+                    );
+                }
+            }
+            Ok(value)
+        }
+        MaterialCommand::Auto(a) => {
+            let mut project = format::load_project(&a.input)
+                .with_context(|| format!("cannot load {}", a.input.display()))?;
+            let started = Instant::now();
+            apply_auto_weights(&mut project).map_err(|e| anyhow!("{e}"))?;
+            let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+            let out = a.out.clone().unwrap_or_else(|| a.input.clone());
+            let value = save_project_report(
+                &project,
+                &out,
+                json!({
+                    "command": "material auto",
+                    "materials": project.materials.len(),
+                    "layers": project.materials.iter().map(material_summary).collect::<Vec<_>>(),
+                    "weights": project.splat.as_ref().map(|sp| {
+                        sp.materials.iter().zip(sp.weights.iter()).map(|(name, plane)| {
+                            let mean = if plane.is_empty() { 0.0 } else {
+                                plane.iter().map(|&v| v as f64).sum::<f64>() as f32 / plane.len() as f32
+                            };
+                            json!({"name": name, "mean": mean})
+                        }).collect::<Vec<_>>()
+                    }),
+                    "elapsed_ms": elapsed,
+                }),
+            )?;
+            if print_enabled() {
+                if a.json {
+                    println!("{}", serde_json::to_string_pretty(&value)?);
+                } else {
+                    println!(
+                        "Generated automatic weights for {} materials in {} in {:.1} ms",
+                        project.materials.len(),
+                        out.display(),
+                        elapsed
+                    );
+                }
+            }
+            Ok(value)
+        }
+        MaterialCommand::Paint(a) => {
+            let mut project = format::load_project(&a.input)
+                .with_context(|| format!("cannot load {}", a.input.display()))?;
+            let report = project
+                .paint_material(&a.name, a.x, a.y, a.radius, a.strength)
+                .map_err(|e| anyhow!("{e}"))?;
+            let out = a.out.clone().unwrap_or_else(|| a.input.clone());
+            let value = save_project_report(
+                &project,
+                &out,
+                json!({
+                    "command": "material paint",
+                    "name": a.name,
+                    "paint": report,
+                }),
+            )?;
+            if print_enabled() {
+                if a.json {
+                    println!("{}", serde_json::to_string_pretty(&value)?);
+                } else {
+                    println!(
+                        "Painted material '{}' at ({:.3}, {:.3}) in {} ({} cells changed, max {:.3})",
+                        a.name,
+                        a.x,
+                        a.y,
+                        out.display(),
+                        report.changed_cells,
+                        report.max_delta
+                    );
+                }
+            }
+            Ok(value)
+        }
+        MaterialCommand::Export(a) => {
+            let project = format::load_project(&a.input)
+                .with_context(|| format!("cannot load {}", a.input.display()))?;
+            let splat = project
+                .splat
+                .as_ref()
+                .ok_or_else(|| anyhow!("project has no material layers or splat map"))?;
+            if project.materials.is_empty() {
+                bail!("project has no material layers");
+            }
+            let started = Instant::now();
+            let paths = export_material_maps(
+                &project.heightfield,
+                &project.materials,
+                splat,
+                &project.textures,
+                &a.out_dir,
+                &a.prefix,
+            )
+            .map_err(|e| anyhow!("{e}"))?;
+            let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+            let files: Vec<Value> = paths
+                .iter()
+                .map(|p| json!(p.display().to_string()))
+                .collect();
+            let packed: Vec<Value> = paths
+                .iter()
+                .filter(|p| {
+                    p.file_name()
+                        .and_then(|n| n.to_str())
+                        .map(|n| n.contains("-packed-"))
+                        .unwrap_or(false)
+                })
+                .map(|p| json!(p.display().to_string()))
+                .collect();
+            let value = json!({
+                "command": "material export",
+                "input": a.input.display().to_string(),
+                "out_dir": a.out_dir.display().to_string(),
+                "prefix": a.prefix,
+                "layers": splat.materials.len(),
+                "files": files,
+                "packed": packed,
+                "elapsed_ms": elapsed,
+            });
+            if print_enabled() {
+                if a.json {
+                    println!("{}", serde_json::to_string_pretty(&value)?);
+                } else {
+                    println!(
+                        "Exported {} material maps ({} weight planes, {} packed splat maps, albedo, roughness, combined normal) to {} in {:.0} ms",
+                        paths.len(),
+                        splat.materials.len(),
+                        packed.len(),
+                        a.out_dir.display(),
+                        elapsed
+                    );
+                }
+            }
+            Ok(value)
+        }
+    }
+}
+
+fn cmd_pad(command: PadCommand) -> Result<Value> {
+    match command {
+        PadCommand::Add(a) => {
+            let mut project = format::load_project(&a.input)
+                .with_context(|| format!("cannot load {}", a.input.display()))?;
+            let pad = PadSpec::new(a.name.clone(), [a.x, a.y], a.radius_m, a.falloff_m)
+                .with_height(a.height_m);
+            pad.validate().map_err(|e| anyhow!("{e}"))?;
+            let replaced = match project.pads.iter().position(|p| p.name == pad.name) {
+                Some(i) => {
+                    project.pads[i] = pad.clone();
+                    true
+                }
+                None => {
+                    project.pads.push(pad.clone());
+                    false
+                }
+            };
+            let changed_cells = flatten_pads(&mut project.heightfield, &project.pads)
+                .map_err(|e| anyhow!("{e}"))?;
+            let out = a.out.clone().unwrap_or_else(|| a.input.clone());
+            let value = save_project_report(
+                &project,
+                &out,
+                json!({
+                    "command": "pad add",
+                    "name": pad.name,
+                    "replaced": replaced,
+                    "pad": pad_summary(&pad),
+                    "changed_cells": changed_cells,
+                    "pads": project.pads.len(),
+                }),
+            )?;
+            if print_enabled() {
+                if a.json {
+                    println!("{}", serde_json::to_string_pretty(&value)?);
+                } else {
+                    println!(
+                        "Flattened pad '{}' at ({:.3}, {:.3}) in {} ({} cells changed, {} pads)",
+                        pad.name,
+                        a.x,
+                        a.y,
+                        out.display(),
+                        changed_cells,
+                        project.pads.len()
+                    );
+                }
+            }
+            Ok(value)
+        }
+        PadCommand::List(a) => {
+            let project = format::load_project(&a.input)
+                .with_context(|| format!("cannot load {}", a.input.display()))?;
+            let pads: Vec<Value> = project.pads.iter().map(pad_summary).collect();
+            let value = json!({
+                "command": "pad list",
+                "input": a.input.display().to_string(),
+                "count": pads.len(),
+                "pads": pads,
+            });
+            if print_enabled() {
+                if a.json {
+                    println!("{}", serde_json::to_string_pretty(&value)?);
+                } else if project.pads.is_empty() {
+                    println!("No pads");
+                } else {
+                    for p in &project.pads {
+                        println!(
+                            "{}: centre ({:.3}, {:.3}), radius {:.1} m, falloff {:.1} m, height {}",
+                            p.name,
+                            p.center[0],
+                            p.center[1],
+                            p.radius_m,
+                            p.falloff_m,
+                            p.height_m
+                                .map(|h| format!("{h:.1} m"))
+                                .unwrap_or_else(|| "terrain".to_string())
+                        );
+                    }
+                }
+            }
+            Ok(value)
+        }
+        PadCommand::Remove(a) => {
+            let mut project = format::load_project(&a.input)
+                .with_context(|| format!("cannot load {}", a.input.display()))?;
+            let Some(pos) = project.pads.iter().position(|p| p.name == a.name) else {
+                bail!("pad '{}' not found", a.name);
+            };
+            project.pads.remove(pos);
+            let out = a.out.clone().unwrap_or_else(|| a.input.clone());
+            let value = save_project_report(
+                &project,
+                &out,
+                json!({
+                    "command": "pad remove",
+                    "name": a.name,
+                    "removed": true,
+                    "pads": project.pads.len(),
+                }),
+            )?;
+            if print_enabled() {
+                if a.json {
+                    println!("{}", serde_json::to_string_pretty(&value)?);
+                } else {
+                    println!(
+                        "Removed pad '{}' ({} pads left; terrain unchanged)",
+                        a.name,
+                        project.pads.len()
+                    );
+                }
+            }
+            Ok(value)
+        }
+    }
+}
+
 fn cmd_export(args: ExportArgs) -> Result<Value> {
     let project = format::load_project(&args.input)
         .with_context(|| format!("cannot load {}", args.input.display()))?;
@@ -5232,8 +6263,14 @@ fn cmd_export(args: ExportArgs) -> Result<Value> {
     let mut stride_used: Option<usize> = None;
     let mut map_used: Option<String> = None;
     let mut raster_info: Option<terrane_core::RasterInfo> = None;
+    let mut scene_report: Option<terrane_core::GltfExportReport> = None;
     match fmt.as_str() {
-        "png16" => maps::save_heightmap_png(&hf, &args.out).map_err(|e| anyhow!("{e}"))?,
+        "png16" => {
+            let map_name = args.map.as_deref().unwrap_or("height");
+            let kind = MapKind::parse(map_name).map_err(|e| anyhow!("{e}"))?;
+            map_used = Some(kind.name().to_string());
+            maps::save_map_png16(&hf, kind, &args.out).map_err(|e| anyhow!("{e}"))?;
+        }
         "png8" => {
             let map_name = args.map.as_deref().unwrap_or("shaded");
             if matches!(
@@ -5289,6 +6326,22 @@ fn cmd_export(args: ExportArgs) -> Result<Value> {
                 mesh::export_stl(&hf, &args.out, stride).map_err(|e| anyhow!("{e}"))?;
             }
         }
+        "gltf" | "glb" => {
+            let stride = args
+                .stride
+                .unwrap_or_else(|| mesh::mesh_stride(hf.width, hf.height, args.max_vertices));
+            if stride == 0 {
+                bail!("--stride must be at least 1");
+            }
+            stride_used = Some(stride);
+            let report = if fmt == "glb" {
+                export_glb_scene(&project, &args.out, stride)
+            } else {
+                export_gltf_scene(&project, &args.out, stride)
+            }
+            .map_err(|e| anyhow!("{e}"))?;
+            scene_report = Some(report);
+        }
         "exr16" | "exr32" | "tiff16" | "tiff32" | "geotiff16" | "geotiff32" => {
             let rf = RasterFormat::parse(&fmt).map_err(|e| anyhow!("{e}"))?;
             let map_name = args.map.as_deref().unwrap_or("height");
@@ -5315,7 +6368,7 @@ fn cmd_export(args: ExportArgs) -> Result<Value> {
         }
         other => {
             bail!(
-                "unknown export format '{other}' (choose png16, png8, raw16, raw32, obj, stl, exr16, exr32, tiff16, tiff32, geotiff16, geotiff32)"
+                "unknown export format '{other}' (choose png16, png8, raw16, raw32, obj, stl, gltf, glb, exr16, exr32, tiff16, tiff32, geotiff16, geotiff32)"
             )
         }
     }
@@ -5327,7 +6380,8 @@ fn cmd_export(args: ExportArgs) -> Result<Value> {
         "format": fmt,
         "map": map_used,
         "stride": stride_used,
-        "objects": if matches!(fmt.as_str(), "obj" | "stl") && !args.no_objects { project.objects.len() } else { 0 },
+        "objects": if matches!(fmt.as_str(), "obj" | "stl" | "gltf" | "glb") && !args.no_objects { project.objects.len() } else { 0 },
+        "scene": scene_report,
         "channels": raster_info.as_ref().map(|i| i.channels),
         "sample": raster_info.as_ref().map(|i| i.sample),
         "georeferenced": raster_info.as_ref().map(|i| i.georeferenced),
@@ -5775,6 +6829,8 @@ fn cmd_batch(args: BatchArgs) -> Result<Value> {
             if cmd == "graph"
                 || cmd == "mask"
                 || cmd == "splat"
+                || cmd == "material"
+                || cmd == "pad"
                 || cmd == "texture"
                 || cmd == "albedo"
                 || cmd == "river"
@@ -5846,15 +6902,21 @@ fn protected_mask(
     if !protect {
         return Ok(base);
     }
-    let has_paths =
-        project.rivers.iter().any(|r| r.enabled) || project.roads.iter().any(|r| r.enabled);
+    let has_paths = project.rivers.iter().any(|r| r.enabled)
+        || project.roads.iter().any(|r| r.enabled)
+        || !project.pads.is_empty()
+        || project.masks.iter().any(|m| m.name == "protect");
     if !has_paths {
-        bail!("--protect needs at least one stored river or road (carve one first)");
+        bail!(
+            "--protect needs at least one stored river or road, flat pad or a painted mask named 'protect' (carve or paint one first)"
+        );
     }
-    let protection = terrane_core::protect::protect_mask(
+    let protection = project_protect_mask(
         &project.heightfield,
         &project.rivers,
         &project.roads,
+        &project.pads,
+        &project.masks,
         margin_m,
         feather_m,
     )
@@ -6509,6 +7571,22 @@ fn run(cli: Cli) -> Result<Option<Value>> {
             SplatCommand::Paint(p) => cmd_splat_paint(p)?,
             SplatCommand::Export(e) => cmd_splat_export(e)?,
             SplatCommand::List(l) => cmd_splat_list(l)?,
+        })),
+        Command::Material(a) => Ok(Some(match a.command {
+            MaterialCommand::List(l) => cmd_material(MaterialCommand::List(l))?,
+            MaterialCommand::Add(x) => cmd_material(MaterialCommand::Add(x))?,
+            MaterialCommand::Remove(x) => cmd_material(MaterialCommand::Remove(x))?,
+            MaterialCommand::Move(x) => cmd_material(MaterialCommand::Move(x))?,
+            MaterialCommand::Mute(x) => cmd_material(MaterialCommand::Mute(x))?,
+            MaterialCommand::Texture(x) => cmd_material(MaterialCommand::Texture(x))?,
+            MaterialCommand::Auto(x) => cmd_material(MaterialCommand::Auto(x))?,
+            MaterialCommand::Paint(x) => cmd_material(MaterialCommand::Paint(x))?,
+            MaterialCommand::Export(x) => cmd_material(MaterialCommand::Export(x))?,
+        })),
+        Command::Pad(a) => Ok(Some(match a.command {
+            PadCommand::Add(x) => cmd_pad(PadCommand::Add(x))?,
+            PadCommand::List(x) => cmd_pad(PadCommand::List(x))?,
+            PadCommand::Remove(x) => cmd_pad(PadCommand::Remove(x))?,
         })),
         Command::Texture(a) => Ok(Some(match a.command {
             TextureCommand::Import(i) => cmd_texture_import(i)?,

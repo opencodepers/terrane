@@ -61,8 +61,9 @@ fn help_lists_all_commands() {
     let text = String::from_utf8_lossy(&out.stdout);
     for cmd in [
         "new", "gen", "erode", "thermal", "info", "migrate", "maps", "export", "render",
-        "set-meta", "graph", "brush", "mask", "splat", "texture", "albedo", "bake", "batch", "mcp",
-        "presets", "prompt", "river", "road", "object", "tile", "process", "plugin",
+        "set-meta", "graph", "brush", "mask", "splat", "material", "pad", "texture", "albedo",
+        "bake", "batch", "mcp", "presets", "prompt", "river", "road", "object", "tile", "process",
+        "plugin",
     ] {
         assert!(text.contains(cmd), "help is missing command {cmd}");
     }
@@ -377,7 +378,7 @@ fn erode_and_maps_produce_all_outputs() {
         &s(&maps_dir),
         "--json",
     ]);
-    assert_eq!(v["files"].as_array().unwrap().len(), 8);
+    assert_eq!(v["files"].as_array().unwrap().len(), 9);
     for name in [
         "heightmap.png",
         "shaded.png",
@@ -387,6 +388,7 @@ fn erode_and_maps_produce_all_outputs() {
         "erosion.png",
         "deposition.png",
         "wetness.png",
+        "sediment.png",
     ] {
         let p = maps_dir.join(name);
         assert!(p.exists(), "missing {}", p.display());
@@ -410,7 +412,7 @@ fn maps_default_skips_missing_and_explicit_errors() {
         "--json",
     ]);
     assert_eq!(v["files"].as_array().unwrap().len(), 4);
-    assert_eq!(v["skipped"].as_array().unwrap().len(), 4);
+    assert_eq!(v["skipped"].as_array().unwrap().len(), 5);
     assert!(maps_dir.join("normal.png").exists());
     let out = run(&[
         "maps",
@@ -4835,4 +4837,839 @@ fn object_duplicate_transform_flags_and_csg_mesh_and_terrain() {
     ]);
     assert!(!taken.status.success());
     assert!(String::from_utf8_lossy(&taken.stderr).contains("already exists"));
+}
+#[test]
+fn material_layers_lifecycle_auto_paint_texture_and_export() {
+    let dir = tempdir().unwrap();
+    let project = dir.path().join("mats.terrane");
+    run_ok(&[
+        "gen",
+        "--out",
+        &s(&project),
+        "--generator",
+        "fbm",
+        "--size",
+        "32",
+        "--seed",
+        "11",
+    ]);
+    for name in ["grass", "rock", "sand", "snow", "dirt"] {
+        let v = run_json(&[
+            "material",
+            "add",
+            "--in",
+            &s(&project),
+            "--name",
+            name,
+            "--json",
+        ]);
+        assert_eq!(v["command"], "material add");
+    }
+    let list = run_json(&["material", "list", "--in", &s(&project), "--json"]);
+    assert_eq!(list["count"], 5);
+    assert_eq!(list["layers"][0]["name"], "grass");
+    assert_eq!(list["layers"][4]["name"], "dirt");
+    assert_eq!(list["weights"].as_array().unwrap().len(), 5);
+
+    let auto = run_json(&["material", "auto", "--in", &s(&project), "--json"]);
+    assert_eq!(auto["materials"], 5);
+    let means: Vec<f64> = auto["weights"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| w["mean"].as_f64().unwrap())
+        .collect();
+    assert!(means.iter().all(|m| *m >= 0.0));
+    assert!(means.iter().sum::<f64>() > 0.99 && means.iter().sum::<f64>() < 5.01);
+    assert!(auto["weights"][0]["mean"].as_f64().unwrap() > 0.0);
+
+    let painted = run_json(&[
+        "material",
+        "paint",
+        "--in",
+        &s(&project),
+        "--name",
+        "dirt",
+        "--x",
+        "0.5",
+        "--y",
+        "0.5",
+        "--radius",
+        "0.3",
+        "--strength",
+        "1.0",
+        "--json",
+    ]);
+    assert!(painted["paint"]["changed_cells"].as_u64().unwrap() > 0);
+
+    let (albedo_png, rough_png, _) = write_test_pngs(dir.path());
+    run_ok(&[
+        "texture",
+        "import",
+        "--in",
+        &s(&project),
+        "--png",
+        &s(&albedo_png),
+        "--name",
+        "rock-colour",
+        "--kind",
+        "albedo",
+    ]);
+    run_ok(&[
+        "texture",
+        "import",
+        "--in",
+        &s(&project),
+        "--png",
+        &s(&rough_png),
+        "--name",
+        "rock-rough",
+        "--kind",
+        "roughness",
+    ]);
+    let tex = run_json(&[
+        "material",
+        "texture",
+        "--in",
+        &s(&project),
+        "--name",
+        "rock",
+        "--kind",
+        "albedo",
+        "--texture",
+        "rock-colour",
+        "--json",
+    ]);
+    assert_eq!(tex["layer"]["colour_texture"], "rock-colour");
+    run_json(&[
+        "material",
+        "texture",
+        "--in",
+        &s(&project),
+        "--name",
+        "rock",
+        "--kind",
+        "roughness",
+        "--texture",
+        "rock-rough",
+        "--json",
+    ]);
+
+    let muted = run_json(&[
+        "material",
+        "mute",
+        "--in",
+        &s(&project),
+        "--name",
+        "dirt",
+        "--json",
+    ]);
+    assert_eq!(muted["muted"], true);
+    let auto = run_json(&["material", "auto", "--in", &s(&project), "--json"]);
+    assert_eq!(auto["weights"][4]["mean"].as_f64().unwrap(), 0.0);
+    run_json(&[
+        "material",
+        "mute",
+        "--in",
+        &s(&project),
+        "--name",
+        "dirt",
+        "--unmute",
+        "--json",
+    ]);
+    let moved = run_json(&[
+        "material",
+        "move",
+        "--in",
+        &s(&project),
+        "--name",
+        "dirt",
+        "--to",
+        "1",
+        "--json",
+    ]);
+    assert_eq!(moved["to"], 1);
+    assert_eq!(moved["layers"][1]["name"], "dirt");
+    let up = run_json(&[
+        "material",
+        "move",
+        "--in",
+        &s(&project),
+        "--name",
+        "dirt",
+        "--up",
+        "--json",
+    ]);
+    assert_eq!(up["to"], 0);
+    let down = run_json(&[
+        "material",
+        "move",
+        "--in",
+        &s(&project),
+        "--name",
+        "dirt",
+        "--down",
+        "--json",
+    ]);
+    assert_eq!(down["to"], 1);
+
+    let out_dir = dir.path().join("mat-export");
+    let exported = run_json(&[
+        "material",
+        "export",
+        "--in",
+        &s(&project),
+        "--out-dir",
+        &s(&out_dir),
+        "--prefix",
+        "mat",
+        "--json",
+    ]);
+    // 5 weight maps + preview + 2 packed RGBA maps + albedo + roughness + normal.
+    assert_eq!(exported["files"].as_array().unwrap().len(), 11);
+    assert_eq!(exported["packed"].as_array().unwrap().len(), 2);
+    for name in [
+        "mat-grass.png",
+        "mat-rock.png",
+        "mat-sand.png",
+        "mat-snow.png",
+        "mat-dirt.png",
+        "mat-preview.png",
+        "mat-packed-0.png",
+        "mat-packed-1.png",
+        "mat-albedo.png",
+        "mat-roughness.png",
+        "mat-normal.png",
+    ] {
+        let p = out_dir.join(name);
+        assert!(png_sig(&p), "missing or bad PNG {}", p.display());
+    }
+    let packed = fs::read(out_dir.join("mat-packed-0.png")).unwrap();
+    let dec = png::Decoder::new(std::io::Cursor::new(packed));
+    let reader = dec.read_info().unwrap();
+    assert_eq!(reader.info().color_type, png::ColorType::Rgba);
+    assert_eq!(reader.info().bit_depth, png::BitDepth::Eight);
+    let albedo = fs::read(out_dir.join("mat-albedo.png")).unwrap();
+    let dec = png::Decoder::new(std::io::Cursor::new(albedo));
+    let reader = dec.read_info().unwrap();
+    assert_eq!(reader.info().color_type, png::ColorType::Rgb);
+    let normal = fs::read(out_dir.join("mat-normal.png")).unwrap();
+    let dec = png::Decoder::new(std::io::Cursor::new(normal));
+    let reader = dec.read_info().unwrap();
+    assert_eq!(reader.info().color_type, png::ColorType::Rgb);
+
+    let removed = run_json(&[
+        "material",
+        "remove",
+        "--in",
+        &s(&project),
+        "--name",
+        "sand",
+        "--json",
+    ]);
+    assert_eq!(removed["materials"], 4);
+    let info = run_json(&["info", "--in", &s(&project), "--json"]);
+    assert_eq!(info["materials"]["count"], 4);
+    assert_eq!(info["splat"]["materials"].as_array().unwrap().len(), 4);
+
+    let bad = run(&["material", "remove", "--in", &s(&project), "--name", "nope"]);
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("does not exist"));
+}
+
+#[test]
+fn pad_flatten_list_remove_and_protection_from_carving() {
+    let dir = tempdir().unwrap();
+    let project = dir.path().join("pads.terrane");
+    run_ok(&[
+        "gen",
+        "--out",
+        &s(&project),
+        "--generator",
+        "fbm",
+        "--size",
+        "32",
+        "--seed",
+        "4",
+    ]);
+    let added = run_json(&[
+        "pad",
+        "add",
+        "--in",
+        &s(&project),
+        "--name",
+        "yard",
+        "--x",
+        "0.5",
+        "--y",
+        "0.5",
+        "--radius-m",
+        "420",
+        "--falloff-m",
+        "60",
+        "--height-m",
+        "10",
+        "--json",
+    ]);
+    assert_eq!(added["name"], "yard");
+    assert_eq!(added["pads"], 1);
+    assert!(added["changed_cells"].as_u64().unwrap() > 0);
+    let list = run_json(&["pad", "list", "--in", &s(&project), "--json"]);
+    assert_eq!(list["count"], 1);
+    assert_eq!(list["pads"][0]["height_m"], 10.0);
+    let info = run_json(&["info", "--in", &s(&project), "--json"]);
+    assert_eq!(info["pads"][0]["name"], "yard");
+
+    let loaded = terrane_core::format::load_project(&project).unwrap();
+    let w = loaded.heightfield.width;
+    let center_h = loaded.heightfield.height_m(16, 16);
+    assert!((center_h - 10.0).abs() < 1.0, "centre height {center_h}");
+
+    let protected_project = dir.path().join("protected.terrane");
+    fs::copy(&project, &protected_project).unwrap();
+    run_json(&[
+        "river",
+        "carve",
+        "--in",
+        &s(&protected_project),
+        "--name",
+        "cut",
+        "--points",
+        "0.1,0.5;0.9,0.5",
+        "--width",
+        "400",
+        "--depth",
+        "3000",
+        "--bank-falloff",
+        "20",
+        "--json",
+    ]);
+    let after_protected = terrane_core::format::load_project(&protected_project).unwrap();
+    let protected_center = after_protected.heightfield.height_m(16, 16);
+    assert!(
+        (protected_center - 10.0).abs() < 1.0,
+        "protected centre changed to {protected_center}"
+    );
+
+    let unprotected_project = dir.path().join("unprotected.terrane");
+    fs::copy(&project, &unprotected_project).unwrap();
+    let raw = run_json(&[
+        "river",
+        "carve",
+        "--in",
+        &s(&unprotected_project),
+        "--name",
+        "cut",
+        "--points",
+        "0.1,0.5;0.9,0.5",
+        "--width",
+        "400",
+        "--depth",
+        "3000",
+        "--bank-falloff",
+        "20",
+        "--no-protect",
+        "--json",
+    ]);
+    assert_eq!(raw["protect"], false);
+    let after_raw = terrane_core::format::load_project(&unprotected_project).unwrap();
+    let raw_center = after_raw.heightfield.height_m(16, 16);
+    assert!(
+        raw_center < 9.0,
+        "unprotected centre should be cut, is {raw_center}"
+    );
+
+    let eroded_project = dir.path().join("protected-eroded.terrane");
+    let eroded = run_json(&[
+        "erode",
+        "--in",
+        &s(&protected_project),
+        "--out",
+        &s(&eroded_project),
+        "--protect",
+        "--droplets",
+        "2000",
+        "--json",
+    ]);
+    assert_eq!(eroded["protect"], true);
+    let after_erode = terrane_core::format::load_project(&eroded_project).unwrap();
+    assert!((after_erode.heightfield.height_m(16, 16) - protected_center).abs() < 0.01);
+
+    let painted_project = dir.path().join("painted.terrane");
+    fs::copy(&protected_project, &painted_project).unwrap();
+    run_ok(&[
+        "mask",
+        "paint",
+        "--in",
+        &s(&painted_project),
+        "--name",
+        "protect",
+        "--x",
+        "0.5",
+        "--y",
+        "0.25",
+        "--radius",
+        "0.25",
+        "--strength",
+        "1.0",
+    ]);
+    let before = terrane_core::format::load_project(&painted_project).unwrap();
+    let cell = 8 * w + 16;
+    let h_before = before.heightfield.data[cell];
+    run_json(&[
+        "river",
+        "carve",
+        "--in",
+        &s(&painted_project),
+        "--name",
+        "vertical",
+        "--points",
+        "0.5,0.05;0.5,0.45",
+        "--width",
+        "160",
+        "--depth",
+        "35",
+        "--bank-falloff",
+        "20",
+        "--json",
+    ]);
+    let after = terrane_core::format::load_project(&painted_project).unwrap();
+    assert!((after.heightfield.data[cell] - h_before).abs() < 1e-4);
+
+    let removed = run_json(&[
+        "pad",
+        "remove",
+        "--in",
+        &s(&project),
+        "--name",
+        "yard",
+        "--json",
+    ]);
+    assert_eq!(removed["pads"], 0);
+    let after_remove = terrane_core::format::load_project(&project).unwrap();
+    assert_eq!(after_remove.pads.len(), 0);
+    assert!((after_remove.heightfield.height_m(16, 16) - 10.0).abs() < 2.0);
+}
+
+#[test]
+fn river_path_file_profiles_and_validation() {
+    let dir = tempdir().unwrap();
+    let project = dir.path().join("river.terrane");
+    run_ok(&[
+        "gen",
+        "--out",
+        &s(&project),
+        "--generator",
+        "fbm",
+        "--size",
+        "32",
+        "--seed",
+        "8",
+    ]);
+    let csv = dir.path().join("path.csv");
+    fs::write(&csv, "# x,y\n0.1,0.2\n0.4,0.45\n0.8,0.8\n").unwrap();
+    let carved = run_json(&[
+        "river",
+        "carve",
+        "--in",
+        &s(&project),
+        "--name",
+        "imported",
+        "--path-file",
+        &s(&csv),
+        "--width",
+        "100",
+        "--depth",
+        "25",
+        "--width-profile",
+        "60,100,140",
+        "--depth-profile",
+        "10,25,40",
+        "--json",
+    ]);
+    assert!(carved["carved_cells"].as_u64().unwrap() > 0);
+    assert_eq!(carved["width_profile"], 3);
+    assert_eq!(carved["depth_profile"], 3);
+    let list = run_json(&["river", "list", "--in", &s(&project), "--json"]);
+    assert_eq!(
+        list["rivers"][0]["width_profile"],
+        serde_json::json!([60.0, 100.0, 140.0])
+    );
+    assert_eq!(
+        list["rivers"][0]["depth_profile"],
+        serde_json::json!([10.0, 25.0, 40.0])
+    );
+
+    let geojson = dir.path().join("path.geojson");
+    fs::write(
+        &geojson,
+        r#"{"type":"Feature","geometry":{"type":"LineString","coordinates":[[0.2,0.2],[0.6,0.7]]}}"#,
+    )
+    .unwrap();
+    let v = run_json(&[
+        "river",
+        "carve",
+        "--in",
+        &s(&project),
+        "--name",
+        "geo",
+        "--path-file",
+        &s(&geojson),
+        "--width",
+        "70",
+        "--depth",
+        "15",
+        "--json",
+    ]);
+    assert!(v["carved_cells"].as_u64().unwrap() > 0);
+
+    let bad = run(&[
+        "river",
+        "carve",
+        "--in",
+        &s(&project),
+        "--name",
+        "bad",
+        "--path-file",
+        &s(&csv),
+        "--width",
+        "100",
+        "--depth",
+        "25",
+        "--width-profile",
+        "60,100",
+    ]);
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("width_profile"));
+    let both = run(&[
+        "river",
+        "carve",
+        "--in",
+        &s(&project),
+        "--name",
+        "both",
+        "--points",
+        "0.1,0.1;0.9,0.9",
+        "--path-file",
+        &s(&csv),
+        "--width",
+        "100",
+        "--depth",
+        "25",
+    ]);
+    assert!(!both.status.success());
+}
+
+#[test]
+fn png16_flow_and_sediment_maps_and_maps_format_flag() {
+    let dir = tempdir().unwrap();
+    let project = dir.path().join("hydro.terrane");
+    run_ok(&[
+        "gen",
+        "--out",
+        &s(&project),
+        "--generator",
+        "fbm",
+        "--size",
+        "32",
+        "--seed",
+        "5",
+    ]);
+    let eroded_project = dir.path().join("hydro-eroded.terrane");
+    run_ok(&[
+        "erode",
+        "--in",
+        &s(&project),
+        "--out",
+        &s(&eroded_project),
+        "--droplets",
+        "3000",
+    ]);
+    let project = eroded_project;
+    let info = run_json(&["info", "--in", &s(&project), "--json"]);
+    assert_eq!(info["maps"]["sediment"], true);
+    assert_eq!(info["maps"]["flow"], true);
+
+    for map in ["flow", "sediment"] {
+        let out = dir.path().join(format!("{map}-16.png"));
+        let v = run_json(&[
+            "export",
+            "--in",
+            &s(&project),
+            "--out",
+            &s(&out),
+            "--format",
+            "png16",
+            "--map",
+            map,
+            "--json",
+        ]);
+        assert_eq!(v["map"], map);
+        let bytes = fs::read(&out).unwrap();
+        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+        let dec = png::Decoder::new(std::io::Cursor::new(bytes));
+        let reader = dec.read_info().unwrap();
+        assert_eq!(reader.info().color_type, png::ColorType::Grayscale);
+        assert_eq!(reader.info().bit_depth, png::BitDepth::Sixteen);
+    }
+    let out8 = dir.path().join("sediment.png");
+    run_json(&[
+        "export",
+        "--in",
+        &s(&project),
+        "--out",
+        &s(&out8),
+        "--format",
+        "png8",
+        "--map",
+        "sediment",
+        "--grey",
+        "--json",
+    ]);
+    let bytes = fs::read(&out8).unwrap();
+    let dec = png::Decoder::new(std::io::Cursor::new(bytes));
+    let reader = dec.read_info().unwrap();
+    assert_eq!(reader.info().color_type, png::ColorType::Grayscale);
+    assert_eq!(reader.info().bit_depth, png::BitDepth::Eight);
+
+    let maps_dir = dir.path().join("maps16");
+    let v = run_json(&[
+        "maps",
+        "--in",
+        &s(&project),
+        "--out-dir",
+        &s(&maps_dir),
+        "--maps",
+        "flow,sediment",
+        "--format",
+        "png16",
+        "--json",
+    ]);
+    assert_eq!(v["files"].as_array().unwrap().len(), 2);
+    for name in ["flow.png", "sediment.png"] {
+        let bytes = fs::read(maps_dir.join(name)).unwrap();
+        let dec = png::Decoder::new(std::io::Cursor::new(bytes));
+        let reader = dec.read_info().unwrap();
+        assert_eq!(reader.info().bit_depth, png::BitDepth::Sixteen, "{name}");
+    }
+    let bad = run(&[
+        "export",
+        "--in",
+        &s(&project),
+        "--out",
+        &s(&dir.path().join("bad.png")),
+        "--format",
+        "png16",
+        "--map",
+        "colour",
+    ]);
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("16-bit"));
+}
+
+#[test]
+fn gltf_and_glb_scene_export_and_object_import() {
+    let dir = tempdir().unwrap();
+    let project = dir.path().join("scene.terrane");
+    run_ok(&[
+        "gen",
+        "--out",
+        &s(&project),
+        "--generator",
+        "fbm",
+        "--size",
+        "32",
+        "--seed",
+        "6",
+    ]);
+    for name in ["grass", "rock", "sand", "snow"] {
+        run_json(&[
+            "material",
+            "add",
+            "--in",
+            &s(&project),
+            "--name",
+            name,
+            "--json",
+        ]);
+    }
+    run_json(&["material", "auto", "--in", &s(&project), "--json"]);
+    run_json(&[
+        "object",
+        "add",
+        "--in",
+        &s(&project),
+        "--name",
+        "box1",
+        "--kind",
+        "box",
+        "--position",
+        "0.5,0.5",
+        "--width",
+        "10",
+        "--depth",
+        "10",
+        "--height",
+        "8",
+        "--json",
+    ]);
+    let glb = dir.path().join("scene.glb");
+    let v = run_json(&[
+        "export",
+        "--in",
+        &s(&project),
+        "--out",
+        &s(&glb),
+        "--format",
+        "glb",
+        "--stride",
+        "4",
+        "--json",
+    ]);
+    assert_eq!(v["format"], "glb");
+    assert_eq!(v["scene"]["format"], "glb");
+    assert_eq!(v["scene"]["objects"], 1);
+    assert_eq!(v["scene"]["splat_layers"], 4);
+    assert_eq!(v["scene"]["images"], 3 + 4 + 1);
+    assert!(v["scene"]["terrain_vertices"].as_u64().unwrap() > 0);
+    let bytes = fs::read(&glb).unwrap();
+    assert_eq!(&bytes[..4], b"glTF");
+    assert_eq!(bytes.len() as u64, v["bytes"].as_u64().unwrap());
+
+    let gltf = dir.path().join("scene.gltf");
+    let v2 = run_json(&[
+        "export",
+        "--in",
+        &s(&project),
+        "--out",
+        &s(&gltf),
+        "--format",
+        "gltf",
+        "--stride",
+        "4",
+        "--json",
+    ]);
+    assert_eq!(v2["scene"]["format"], "gltf");
+    let json: Value = serde_json::from_slice(&fs::read(&gltf).unwrap()).unwrap();
+    assert_eq!(json["asset"]["version"], "2.0");
+    let images = json["images"].as_array().unwrap();
+    assert!(images.iter().any(|i| i["name"] == "terrain-albedo"));
+    assert!(images.iter().any(|i| i["name"] == "terrain-normal"));
+    assert!(images.iter().any(|i| i["name"] == "splat-grass"));
+    assert!(images.iter().any(|i| i["name"]
+        .as_str()
+        .unwrap_or("")
+        .starts_with("splat-packed-")));
+    let mats = json["materials"].as_array().unwrap();
+    assert_eq!(mats[0]["name"], "terrain");
+    assert!(mats[0]["pbrMetallicRoughness"]["baseColorTexture"]["index"].is_u64());
+    assert!(mats[0]["normalTexture"]["index"].is_u64());
+    assert_eq!(json["meshes"].as_array().unwrap().len(), 2);
+    assert_eq!(json["nodes"].as_array().unwrap().len(), 2);
+    assert!(json["buffers"][0]["uri"]
+        .as_str()
+        .unwrap()
+        .starts_with("data:application/octet-stream;base64,"));
+
+    let import_gltf = dir.path().join("box-only.gltf");
+    let import_glb = dir.path().join("box-only.glb");
+    let mut one = json.clone();
+    let box_mesh = json["meshes"][1].clone();
+    one["meshes"] = serde_json::json!([box_mesh]);
+    one["nodes"] = serde_json::json!([{"name": "box1", "mesh": 0}]);
+    one["scenes"][0]["nodes"] = serde_json::json!([0]);
+    let one_text = serde_json::to_string(&one).unwrap();
+    fs::write(&import_gltf, &one_text).unwrap();
+    let imported = run_json(&[
+        "object",
+        "add",
+        "--in",
+        &s(&project),
+        "--name",
+        "imported-gltf",
+        "--kind",
+        "gltf",
+        "--gltf",
+        &s(&import_gltf),
+        "--position",
+        "0.3,0.3",
+        "--json",
+    ]);
+    assert_eq!(imported["object"]["kind"]["type"], "gltf");
+    assert_eq!(imported["object"]["kind"]["triangles"], 12);
+    assert_eq!(imported["object"]["kind"]["vertices"], 24);
+
+    let mut minimal = one.clone();
+    let bin_uri = minimal["buffers"][0]["uri"].as_str().unwrap().to_string();
+    let b64 = bin_uri.split(',').nth(1).unwrap();
+    let mut bin = Vec::new();
+    let table: Vec<u8> =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".to_vec();
+    let mut acc = 0u32;
+    let mut bits = 0u32;
+    for c in b64.bytes() {
+        if c == b'=' {
+            break;
+        }
+        let v = table.iter().position(|&t| t == c).unwrap() as u32;
+        acc = (acc << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            bin.push(((acc >> bits) & 0xff) as u8);
+        }
+    }
+    minimal["buffers"][0].as_object_mut().unwrap().remove("uri");
+    minimal["buffers"][0]["byteLength"] = serde_json::json!(bin.len());
+    let mut jb = serde_json::to_vec(&minimal).unwrap();
+    while jb.len() % 4 != 0 {
+        jb.push(b' ');
+    }
+    while bin.len() % 4 != 0 {
+        bin.push(0);
+    }
+    let total = 12 + 8 + jb.len() + 8 + bin.len();
+    let mut glb_bytes = Vec::new();
+    glb_bytes.extend_from_slice(b"glTF");
+    glb_bytes.extend_from_slice(&2u32.to_le_bytes());
+    glb_bytes.extend_from_slice(&(total as u32).to_le_bytes());
+    glb_bytes.extend_from_slice(&(jb.len() as u32).to_le_bytes());
+    glb_bytes.extend_from_slice(&0x4E4F534Au32.to_le_bytes());
+    glb_bytes.extend_from_slice(&jb);
+    glb_bytes.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+    glb_bytes.extend_from_slice(&0x004E4942u32.to_le_bytes());
+    glb_bytes.extend_from_slice(&bin);
+    fs::write(&import_glb, &glb_bytes).unwrap();
+    let imported_glb = run_json(&[
+        "object",
+        "add",
+        "--in",
+        &s(&project),
+        "--name",
+        "imported-glb",
+        "--kind",
+        "glb",
+        "--gltf",
+        &s(&import_glb),
+        "--position",
+        "0.7,0.7",
+        "--json",
+    ]);
+    assert_eq!(imported_glb["object"]["kind"]["type"], "gltf");
+    assert_eq!(imported_glb["object"]["kind"]["triangles"], 12);
+
+    let bad = run(&[
+        "object",
+        "add",
+        "--in",
+        &s(&project),
+        "--name",
+        "bad",
+        "--kind",
+        "gltf",
+        "--position",
+        "0.5,0.5",
+    ]);
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("--gltf"));
 }

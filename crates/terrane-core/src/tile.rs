@@ -211,6 +211,7 @@ pub fn split_heightfield_tiles(
                     deposition: slice(&hf.maps.deposition),
                     flow: slice(&hf.maps.flow),
                     wetness: slice(&hf.maps.wetness),
+                    sediment: slice(&hf.maps.sediment),
                 }
             } else {
                 Maps::default()
@@ -266,6 +267,7 @@ pub fn combine_heightfield_tiles(
             deposition: vec![0.0; total_w * total_h],
             flow: vec![0.0; total_w * total_h],
             wetness: vec![0.0; total_w * total_h],
+            sediment: vec![0.0; total_w * total_h],
         }
     } else {
         Maps::default()
@@ -283,6 +285,7 @@ pub fn combine_heightfield_tiles(
                         .copy_from_slice(&t.maps.deposition[src..src + tw]);
                     maps.flow[dst..dst + tw].copy_from_slice(&t.maps.flow[src..src + tw]);
                     maps.wetness[dst..dst + tw].copy_from_slice(&t.maps.wetness[src..src + tw]);
+                    maps.sediment[dst..dst + tw].copy_from_slice(&t.maps.sediment[src..src + tw]);
                 }
             }
         }

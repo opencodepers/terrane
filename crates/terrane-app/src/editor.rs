@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 use terrane_core::brush::{apply_brush, BrushReport, BrushStroke, BrushTool};
 use terrane_core::carve::{
-    carve_rivers, carve_roads, validate_rivers, validate_roads, CutFillMode, RiverReport,
-    RiverSpec, RoadReport, RoadSpec,
+    carve_rivers, carve_rivers_protected, carve_roads, carve_roads_protected, parse_river_path,
+    validate_rivers, validate_roads, CutFillMode, RiverReport, RiverSpec, RoadReport, RoadSpec,
 };
 use terrane_core::color::{
     bake_color, AlbedoConfig, AlbedoKind, AlbedoLayer, BakedColor, BlendMode, Texture, TextureKind,
@@ -19,15 +19,20 @@ use terrane_core::generator::{
     Operand, RidgedParams, TerracesParams,
 };
 use terrane_core::graph::{Connection, Endpoint, Node, NodeGraph, NodeKind, PortType};
+use terrane_core::maps::{self, MapKind};
 use terrane_core::mask::{
     apply_mask_op_sized, paint_mask, MaskCombine, MaskGenerator, MaskLayer, MaskOp,
     MaskPaintReport, SplatMap,
 };
+use terrane_core::materials::{default_material_layers, export_material_maps, MaterialLayer};
 use terrane_core::objects::{
-    load_obj_file, load_stl_file, object_footprint_mask, validate_objects, MeshObject,
-    MeshObjectKind,
+    load_gltf_file, load_obj_file, load_stl_file, object_footprint_mask, validate_objects,
+    MeshObject, MeshObjectKind,
 };
 use terrane_core::prompt::{plan_for, PromptPlan, DEFAULT_PROMPT_SEED};
+use terrane_core::protect::{
+    flatten_pads, project_carve_protect_mask, project_protect_mask, PadSpec,
+};
 use terrane_core::{ErosionParams, Heightfield, Meta, ThermalParams};
 use terrane_render::MaterialMaps;
 
@@ -54,11 +59,13 @@ pub enum Tool {
     Road,
     /// Place the selected mesh object on the terrain.
     Object,
+    /// Paint the painted protection mask (`protect`).
+    Protect,
 }
 
 impl Tool {
     /// All tools in toolbar order.
-    pub const ALL: [Tool; 10] = [
+    pub const ALL: [Tool; 11] = [
         Tool::Orbit,
         Tool::Raise,
         Tool::Lower,
@@ -69,6 +76,7 @@ impl Tool {
         Tool::River,
         Tool::Road,
         Tool::Object,
+        Tool::Protect,
     ];
 
     /// Display label.
@@ -84,6 +92,7 @@ impl Tool {
             Tool::River => "River",
             Tool::Road => "Road",
             Tool::Object => "Object",
+            Tool::Protect => "Protect",
         }
     }
 
@@ -100,6 +109,7 @@ impl Tool {
             Tool::River => "8",
             Tool::Road => "9",
             Tool::Object => "0",
+            Tool::Protect => "P",
         }
     }
 
@@ -111,7 +121,8 @@ impl Tool {
             | Tool::PaintSplat
             | Tool::River
             | Tool::Road
-            | Tool::Object => None,
+            | Tool::Object
+            | Tool::Protect => None,
             Tool::Raise => Some(BrushTool::Raise),
             Tool::Lower => Some(BrushTool::Lower),
             Tool::Smooth => Some(BrushTool::Smooth),
@@ -132,6 +143,7 @@ impl Tool {
             "river" => Some(Tool::River),
             "road" => Some(Tool::Road),
             "object" | "objects" | "place" => Some(Tool::Object),
+            "protect" => Some(Tool::Protect),
             _ => None,
         }
     }
@@ -195,6 +207,102 @@ impl ViewMode {
             ViewMode::Road => ViewMode::Objects,
             ViewMode::Objects => ViewMode::Terrain,
         }
+    }
+}
+
+/// Map shown in the map viewer panel and exported as PNG / 16-bit PNG.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MapView {
+    /// Erosion map (requires erosion maps).
+    Erosion,
+    /// Deposition map (requires erosion maps).
+    Deposition,
+    /// Sediment map (requires erosion maps).
+    Sediment,
+    /// Flow accumulation map (requires erosion maps).
+    Flow,
+    /// Wetness map (requires erosion maps).
+    Wetness,
+    /// Tangent-space normal map.
+    Normal,
+    /// Normalized height map.
+    Height,
+    /// Shaded relief map.
+    Shaded,
+}
+
+impl MapView {
+    /// All map viewer options in panel order.
+    pub const ALL: [MapView; 8] = [
+        MapView::Flow,
+        MapView::Sediment,
+        MapView::Erosion,
+        MapView::Deposition,
+        MapView::Wetness,
+        MapView::Normal,
+        MapView::Height,
+        MapView::Shaded,
+    ];
+
+    /// Display label.
+    pub fn label(self) -> &'static str {
+        match self {
+            MapView::Erosion => "Erosion",
+            MapView::Deposition => "Deposition",
+            MapView::Sediment => "Sediment",
+            MapView::Flow => "Flow",
+            MapView::Wetness => "Wetness",
+            MapView::Normal => "Normal",
+            MapView::Height => "Height",
+            MapView::Shaded => "Shaded",
+        }
+    }
+
+    /// Parse a map view name.
+    pub fn parse(name: &str) -> Option<MapView> {
+        match name.to_ascii_lowercase().as_str() {
+            "erosion" => Some(MapView::Erosion),
+            "deposition" => Some(MapView::Deposition),
+            "sediment" | "silt" => Some(MapView::Sediment),
+            "flow" => Some(MapView::Flow),
+            "wetness" | "wet" => Some(MapView::Wetness),
+            "normal" => Some(MapView::Normal),
+            "height" | "heightmap" => Some(MapView::Height),
+            "shaded" | "relief" | "hillshade" => Some(MapView::Shaded),
+            _ => None,
+        }
+    }
+
+    /// Next map in the panel order.
+    pub fn next(self) -> MapView {
+        let idx = Self::ALL.iter().position(|m| *m == self).unwrap_or(0);
+        Self::ALL[(idx + 1) % Self::ALL.len()]
+    }
+
+    /// Core map kind for rendering and export.
+    pub fn map_kind(self) -> MapKind {
+        match self {
+            MapView::Erosion => MapKind::Erosion,
+            MapView::Deposition => MapKind::Deposition,
+            MapView::Sediment => MapKind::Sediment,
+            MapView::Flow => MapKind::Flow,
+            MapView::Wetness => MapKind::Wetness,
+            MapView::Normal => MapKind::Normal,
+            MapView::Height => MapKind::Height,
+            MapView::Shaded => MapKind::Shaded,
+        }
+    }
+
+    /// True when the map comes from erosion/deposition/flow/wetness/sediment.
+    pub fn needs_erosion(self) -> bool {
+        matches!(
+            self,
+            MapView::Erosion
+                | MapView::Deposition
+                | MapView::Sediment
+                | MapView::Flow
+                | MapView::Wetness
+        )
     }
 }
 
@@ -264,6 +372,8 @@ struct Snapshot {
     rivers: Vec<RiverSpec>,
     roads: Vec<RoadSpec>,
     objects: Vec<MeshObject>,
+    materials: Vec<MaterialLayer>,
+    pads: Vec<PadSpec>,
 }
 
 /// The editor document and interaction state.
@@ -307,6 +417,16 @@ pub struct Editor {
     pub roads: Vec<RoadSpec>,
     /// Mesh objects stored in the project.
     pub objects: Vec<MeshObject>,
+    /// Material layers (shading metadata and automatic weight rules).
+    pub materials: Vec<MaterialLayer>,
+    /// Flat pads flattened into the terrain and protected from erosion and carving.
+    pub pads: Vec<PadSpec>,
+    /// True when the Material layers panel replaces the left column.
+    pub show_materials_panel: bool,
+    /// True when the map viewer panel is open.
+    pub show_map_panel: bool,
+    /// Map shown in the map viewer.
+    pub map_view: MapView,
     /// True when the Objects panel is open in the left panel.
     pub show_objects_panel: bool,
     /// True when the Prompt panel is open.
@@ -526,6 +646,11 @@ impl Editor {
             rivers: Vec::new(),
             roads: Vec::new(),
             objects: Vec::new(),
+            materials: Vec::new(),
+            pads: Vec::new(),
+            show_materials_panel: false,
+            show_map_panel: false,
+            map_view: MapView::Flow,
             show_objects_panel: false,
             show_prompt_panel: false,
             theme: ThemeMode::Dark,
@@ -566,6 +691,9 @@ impl Editor {
         };
         let _ = editor.evaluate();
         editor.init_demo_mask_splat();
+        if let Some(splat) = &editor.splat {
+            editor.materials = default_material_layers(&splat.materials);
+        }
         editor.dirty = false;
         editor.status = "Ready".to_string();
         editor
@@ -599,6 +727,7 @@ impl Editor {
                 "rock".to_string(),
                 "sand".to_string(),
                 "snow".to_string(),
+                "dirt".to_string(),
             ],
             cells,
         );
@@ -636,6 +765,11 @@ impl Editor {
             rivers: project.rivers,
             roads: project.roads,
             objects: project.objects,
+            materials: project.materials,
+            pads: project.pads,
+            show_materials_panel: false,
+            show_map_panel: false,
+            map_view: MapView::Flow,
             show_objects_panel: false,
             show_prompt_panel: false,
             theme: ThemeMode::Dark,
@@ -676,6 +810,11 @@ impl Editor {
         };
         if editor.graph.output_node().is_none() {
             editor.graph = starter_graph(editor.heightfield.meta.seed);
+        }
+        if editor.materials.is_empty() {
+            if let Some(splat) = &editor.splat {
+                editor.materials = default_material_layers(&splat.materials);
+            }
         }
         editor.sync_selection();
         editor
@@ -752,6 +891,8 @@ impl Editor {
             rivers: self.rivers.clone(),
             roads: self.roads.clone(),
             objects: self.objects.clone(),
+            materials: self.materials.clone(),
+            pads: self.pads.clone(),
             extra_header: Default::default(),
         };
         format::save_project(path, &project).map_err(|e| e.to_string())?;
@@ -863,6 +1004,8 @@ impl Editor {
             rivers: self.rivers.clone(),
             roads: self.roads.clone(),
             objects: self.objects.clone(),
+            materials: self.materials.clone(),
+            pads: self.pads.clone(),
         }
     }
 
@@ -876,6 +1019,8 @@ impl Editor {
         self.rivers = snap.rivers;
         self.roads = snap.roads;
         self.objects = snap.objects;
+        self.materials = snap.materials;
+        self.pads = snap.pads;
         self.sync_selection();
         if let Some(name) = &self.selected_object {
             if !self.objects.iter().any(|o| &o.name == name) {
@@ -920,6 +1065,8 @@ impl Editor {
                 || before.rivers != self.rivers
                 || before.roads != self.roads
                 || before.objects != self.objects
+                || before.materials != self.materials
+                || before.pads != self.pads
             {
                 let masks_changed = before.masks != self.masks;
                 self.undo_stack.push(before);
@@ -1998,11 +2145,29 @@ impl Editor {
             meander_seed: 1,
             bank_falloff: self.river_bank_falloff,
             flow_detail: self.river_flow_detail,
+            width_profile: Vec::new(),
+            depth_profile: Vec::new(),
             enabled: true,
         };
         validate_rivers(&[spec.clone()]).map_err(|e| e.to_string())?;
+        let protect = project_carve_protect_mask(
+            &self.heightfield,
+            &self.rivers,
+            &self.roads,
+            &self.pads,
+            &self.masks,
+            true,
+            0.0,
+            0.0,
+        )
+        .map_err(|e| e.to_string())?;
         self.record();
-        let result = carve_rivers(&mut self.heightfield, &[spec.clone()], Some(&name));
+        let result = carve_rivers_protected(
+            &mut self.heightfield,
+            &[spec.clone()],
+            Some(&name),
+            Some(&protect),
+        );
         let res = match result {
             Ok(r) => r,
             Err(e) => {
@@ -2090,8 +2255,24 @@ impl Editor {
             enabled: true,
         };
         validate_roads(&[spec.clone()]).map_err(|e| e.to_string())?;
+        let protect = project_carve_protect_mask(
+            &self.heightfield,
+            &self.rivers,
+            &self.roads,
+            &self.pads,
+            &self.masks,
+            false,
+            0.0,
+            0.0,
+        )
+        .map_err(|e| e.to_string())?;
         self.record();
-        let result = carve_roads(&mut self.heightfield, &[spec.clone()], Some(&name));
+        let result = carve_roads_protected(
+            &mut self.heightfield,
+            &[spec.clone()],
+            Some(&name),
+            Some(&protect),
+        );
         let res = match result {
             Ok(r) => r,
             Err(e) => {
@@ -2244,18 +2425,462 @@ impl Editor {
     /// corridors. Returns an error when the project has no enabled river or
     /// road.
     pub fn generate_protect_mask(&mut self, name: Option<&str>) -> Result<String, String> {
-        let has_paths =
-            self.rivers.iter().any(|r| r.enabled) || self.roads.iter().any(|r| r.enabled);
-        if !has_paths {
-            return Err("carve a river or road first to build a protect mask".to_string());
+        let painted = self
+            .masks
+            .iter()
+            .any(|m| m.name == "protect" && m.data.iter().any(|v| *v > 0.0));
+        let has_sources = self.rivers.iter().any(|r| r.enabled)
+            || self.roads.iter().any(|r| r.enabled)
+            || !self.pads.is_empty()
+            || painted;
+        if !has_sources {
+            return Err(
+                "carve a river or road, add a pad or paint the Protect mask first to build a protect mask"
+                    .to_string(),
+            );
         }
-        self.generate_mask(
-            MaskGenerator::Protect {
-                margin_m: 0.0,
-                feather_m: 12.0,
-            },
-            name,
+        let label = name
+            .map(str::to_string)
+            .unwrap_or_else(|| unique_mask_name(&self.masks, "protect-roads"));
+        if label.is_empty() || label.contains(':') {
+            return Err(format!(
+                "mask name '{label}' must be non-empty and must not contain ':'"
+            ));
+        }
+        let data = project_protect_mask(
+            &self.heightfield,
+            &self.rivers,
+            &self.roads,
+            &self.pads,
+            &self.masks,
+            0.0,
+            12.0,
         )
+        .map_err(|e| e.to_string())?;
+        if data.len() != self.heightfield.cells() {
+            return Err("protect mask has an unexpected size".to_string());
+        }
+        self.record();
+        let layer = MaskLayer {
+            name: label.clone(),
+            data,
+        };
+        if let Some(existing) = self.masks.iter_mut().find(|m| m.name == label) {
+            *existing = layer;
+        } else {
+            self.masks.push(layer);
+        }
+        self.active_mask = label.clone();
+        self.heightfield_rev += 1;
+        self.dirty = true;
+        self.status =
+            format!("Protect mask '{label}' built from roads, rivers, pads and painted mask");
+        Ok(label)
+    }
+
+    /// Paint the painted protection mask (`protect`) at normalized coordinates.
+    /// Creates the mask layer on the first dab.
+    pub fn paint_protect_at(&mut self, x: f32, y: f32) -> Option<MaskPaintReport> {
+        let w = self.heightfield.width;
+        let h = self.heightfield.height;
+        let radius = self.brush_radius;
+        let strength = self.brush_strength;
+        if !self.masks.iter().any(|m| m.name == "protect") {
+            self.masks.push(MaskLayer {
+                name: "protect".to_string(),
+                data: vec![0.0; self.heightfield.cells()],
+            });
+        }
+        let mask = self.masks.iter_mut().find(|m| m.name == "protect")?;
+        match paint_mask(mask, w, h, x, y, radius, strength, Some(1.0)) {
+            Ok(report) => {
+                self.heightfield_rev += 1;
+                self.dirty = true;
+                self.status = format!(
+                    "Protect: {} cells painted, max {:.3}",
+                    report.changed_cells, report.max_delta
+                );
+                Some(report)
+            }
+            Err(e) => {
+                self.status = format!("Protect paint error: {e}");
+                None
+            }
+        }
+    }
+
+    /// Import a river path from a JSON, GeoJSON or CSV file into the draft
+    /// river polyline. Press Enter or Finish to carve it.
+    pub fn import_river_path_file(&mut self, path: &Path) -> Result<usize, String> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| format!("cannot read river path {}: {e}", path.display()))?;
+        let points = parse_river_path(&text).map_err(|e| e.to_string())?;
+        if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+            let clean: String = stem
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                .collect();
+            if !clean.is_empty() {
+                self.river_name = clean;
+            }
+        }
+        self.set_river_path(points)
+    }
+
+    /// Set the draft river path from parsed points.
+    pub fn set_river_path(&mut self, points: Vec<[f32; 2]>) -> Result<usize, String> {
+        if points.len() < 2 {
+            return Err("river path needs at least 2 points".to_string());
+        }
+        validate_rivers(&[RiverSpec::new(
+            self.river_name.clone(),
+            points.clone(),
+            self.river_width,
+            self.river_depth,
+        )])
+        .map_err(|e| e.to_string())?;
+        let n = points.len();
+        self.river_points = points;
+        self.tool = Tool::River;
+        self.heightfield_rev += 1;
+        self.status = format!("River path imported: {n} points, Enter to carve");
+        Ok(n)
+    }
+
+    /// Add a flat pad at normalized coordinates, flatten it into the terrain
+    /// and store it for protection. One undo step.
+    pub fn add_pad_at(
+        &mut self,
+        x: f32,
+        y: f32,
+        radius_m: f32,
+        falloff_m: f32,
+    ) -> Result<String, String> {
+        let base = format!("pad{}", self.pads.len() + 1);
+        let name = unique_pad_name(&self.pads, &base);
+        let pad = PadSpec::new(
+            name.clone(),
+            [x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)],
+            radius_m,
+            falloff_m,
+        );
+        pad.validate().map_err(|e| e.to_string())?;
+        self.record();
+        let changed = match flatten_pads(&mut self.heightfield, std::slice::from_ref(&pad)) {
+            Ok(n) => n,
+            Err(e) => {
+                self.undo_stack.pop();
+                return Err(e.to_string());
+            }
+        };
+        self.pads.push(pad);
+        self.heightfield_rev += 1;
+        self.dirty = true;
+        self.status = format!(
+            "Pad {name}: {changed} cells flattened ({radius_m} m radius), protected from erosion and carving"
+        );
+        Ok(name)
+    }
+
+    /// Remove a stored pad. The terrain stays as it is; the pad is no longer
+    /// protected.
+    pub fn remove_pad(&mut self, name: &str) -> Result<(), String> {
+        let idx = self
+            .pads
+            .iter()
+            .position(|p| p.name == name)
+            .ok_or_else(|| format!("no pad '{name}'"))?;
+        self.record();
+        self.pads.remove(idx);
+        self.dirty = true;
+        self.status = format!("Pad '{name}' removed");
+        Ok(())
+    }
+
+    /// Select a material layer by name.
+    pub fn select_material(&mut self, name: &str) -> bool {
+        let ok = self
+            .splat
+            .as_ref()
+            .map(|s| s.materials.iter().any(|m| m == name))
+            .unwrap_or(false);
+        if ok {
+            self.active_material = name.to_string();
+            self.show_materials_panel = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Build a project value from the current editor state.
+    pub fn to_project(&self) -> Project {
+        Project {
+            heightfield: self.heightfield.clone(),
+            graph: Some(self.graph.clone()),
+            masks: self.masks.clone(),
+            splat: self.splat.clone(),
+            textures: self.textures.clone(),
+            albedo: self.albedo.clone(),
+            rivers: self.rivers.clone(),
+            roads: self.roads.clone(),
+            objects: self.objects.clone(),
+            materials: self.materials.clone(),
+            pads: self.pads.clone(),
+            extra_header: Default::default(),
+        }
+    }
+
+    /// Apply an undoable material edit through the core project helpers.
+    fn edit_materials(
+        &mut self,
+        f: impl FnOnce(&mut Project) -> Result<(), terrane_core::TerraneError>,
+    ) -> Result<(), String> {
+        let mut project = self.to_project();
+        let before_materials = project.materials.clone();
+        let before_splat = project.splat.clone();
+        if let Err(e) = f(&mut project) {
+            return Err(e.to_string());
+        }
+        if project.materials == before_materials && project.splat == before_splat {
+            return Ok(());
+        }
+        self.record();
+        self.materials = project.materials;
+        self.splat = project.splat;
+        self.heightfield_rev += 1;
+        self.dirty = true;
+        self.sync_selection();
+        Ok(())
+    }
+
+    /// Add a material layer (and weight plane). Returns the new layer name.
+    pub fn add_material_layer(&mut self) -> Result<String, String> {
+        let mut name = format!("layer{}", self.materials.len() + 1);
+        let mut n = self.materials.len() + 1;
+        let existing: Vec<String> = self
+            .splat
+            .as_ref()
+            .map(|s| s.materials.clone())
+            .unwrap_or_default();
+        while existing.contains(&name) || self.materials.iter().any(|l| l.name == name) {
+            n += 1;
+            name = format!("layer{n}");
+        }
+        let target = name.clone();
+        self.edit_materials(|p| {
+            p.add_material(&target)?;
+            Ok(())
+        })?;
+        self.active_material = target.clone();
+        self.status = format!("Material layer '{target}' added");
+        Ok(target)
+    }
+
+    /// Remove a material layer and its weight plane. At least one stays.
+    pub fn remove_material_layer(&mut self, name: &str) -> Result<(), String> {
+        let target = name.to_string();
+        self.edit_materials(|p| p.remove_material(&target))?;
+        if self.active_material == target {
+            if let Some(splat) = &self.splat {
+                self.active_material = splat.materials.first().cloned().unwrap_or_default();
+            }
+        }
+        self.status = format!("Material layer '{target}' removed");
+        Ok(())
+    }
+
+    /// Move a material layer up (`delta < 0`) or down (`delta > 0`).
+    pub fn move_material_layer(&mut self, name: &str, delta: i32) -> Result<(), String> {
+        let len = self.materials.len();
+        if len <= 1 {
+            return Ok(());
+        }
+        let idx = self
+            .materials
+            .iter()
+            .position(|l| l.name == name)
+            .ok_or_else(|| format!("no material '{name}'"))?;
+        let to = (idx as i32 + delta).clamp(0, len as i32 - 1) as usize;
+        if to == idx {
+            return Ok(());
+        }
+        let target = name.to_string();
+        self.edit_materials(|p| {
+            p.move_material(&target, to)?;
+            Ok(())
+        })?;
+        self.status = format!("Material layer '{target}' moved to position {}", to + 1);
+        Ok(())
+    }
+
+    /// Toggle the mute flag of a material layer.
+    pub fn toggle_material_muted(&mut self, name: &str) -> Result<bool, String> {
+        let target = name.to_string();
+        let muted = !self
+            .materials
+            .iter()
+            .find(|l| l.name == name)
+            .map(|l| l.muted)
+            .ok_or_else(|| format!("no material '{name}'"))?;
+        self.edit_materials(|p| p.set_material_muted(&target, muted))?;
+        self.status = format!(
+            "Material layer '{target}' {}",
+            if muted { "muted" } else { "unmuted" }
+        );
+        Ok(muted)
+    }
+
+    /// Attach or clear a stored texture on a material layer.
+    pub fn set_material_texture_name(
+        &mut self,
+        name: &str,
+        kind: TextureKind,
+        texture: Option<&str>,
+    ) -> Result<(), String> {
+        let target = name.to_string();
+        let tex = texture.map(str::to_string);
+        self.edit_materials(|p| p.set_material_texture(&target, kind, tex.as_deref()))?;
+        self.status = match texture {
+            Some(t) => format!("Material '{target}' {} texture: {t}", kind.as_str()),
+            None => format!("Material '{target}' {} texture cleared", kind.as_str()),
+        };
+        Ok(())
+    }
+
+    /// Cycle the selected layer's texture of one kind through stored textures
+    /// of that kind (None -> first -> ... -> None).
+    pub fn cycle_material_texture(
+        &mut self,
+        name: &str,
+        kind: TextureKind,
+    ) -> Result<Option<String>, String> {
+        let current = self
+            .materials
+            .iter()
+            .find(|l| l.name == name)
+            .ok_or_else(|| format!("no material '{name}'"))?;
+        let cur = match kind {
+            TextureKind::Albedo => current.colour_texture.clone(),
+            TextureKind::Roughness => current.roughness_texture.clone(),
+            TextureKind::Normal => current.normal_texture.clone(),
+        };
+        let available: Vec<String> = self
+            .textures
+            .iter()
+            .filter(|t| t.kind == kind)
+            .map(|t| t.name.clone())
+            .collect();
+        let next = if available.is_empty() {
+            None
+        } else {
+            match cur
+                .as_ref()
+                .and_then(|c| available.iter().position(|a| a == c))
+            {
+                Some(i) => available.get(i + 1).cloned(),
+                None => available.first().cloned(),
+            }
+        };
+        self.set_material_texture_name(name, kind, next.as_deref())?;
+        Ok(next)
+    }
+
+    /// Recompute material weights automatically from slope, height and
+    /// curvature rules. One undo step.
+    pub fn auto_weight_materials(&mut self) -> Result<(), String> {
+        self.edit_materials(terrane_core::apply_auto_weights)?;
+        self.status = "Material weights generated from slope, height and curvature".to_string();
+        Ok(())
+    }
+
+    /// Export weight maps, packed splat maps, albedo, roughness and the
+    /// combined normal map for the material layers into `dir`.
+    pub fn export_material_maps_to(
+        &self,
+        dir: &Path,
+        prefix: &str,
+    ) -> Result<Vec<PathBuf>, String> {
+        let splat = self
+            .splat
+            .as_ref()
+            .ok_or_else(|| "project has no splat map or materials".to_string())?;
+        if self.materials.is_empty() {
+            return Err("project has no material layers".to_string());
+        }
+        export_material_maps(
+            &self.heightfield,
+            &self.materials,
+            splat,
+            &self.textures,
+            dir,
+            prefix,
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    /// Export the selected material or map as an 8-bit or 16-bit PNG.
+    pub fn export_map_png(&self, path: &Path, bits16: bool) -> Result<(), String> {
+        let kind = self.map_view.map_kind();
+        if bits16 {
+            maps::save_map_png16(&self.heightfield, kind, path).map_err(|e| e.to_string())
+        } else {
+            maps::save_map_png(&self.heightfield, kind, path, false).map_err(|e| e.to_string())
+        }
+    }
+
+    /// Render the selected map viewer image as 8-bit RGB or grayscale bytes
+    /// plus channel count (1 or 3).
+    pub fn map_view_image(&self) -> Result<(u8, Vec<u8>), String> {
+        maps::render_map(&self.heightfield, self.map_view.map_kind(), false)
+            .map_err(|e| e.to_string())
+    }
+
+    /// Select a map in the viewer and open the panel.
+    pub fn set_map_view(&mut self, view: MapView) {
+        self.map_view = view;
+        self.show_map_panel = true;
+        self.status = format!("Map viewer: {}", view.label());
+    }
+
+    /// Import a glTF 2.0 or GLB file as a placed mesh object.
+    pub fn import_gltf(&mut self, path: &Path) -> Result<String, String> {
+        let kind = load_gltf_file(path);
+        self.import_mesh_kind(path, kind, "gltf")
+    }
+
+    /// Export the whole scene (terrain, material, splat maps, objects) as glTF
+    /// or GLB. Returns a short status summary.
+    pub fn export_gltf_file(&self, path: &Path, glb: bool) -> Result<String, String> {
+        let project = self.to_project();
+        let stride = terrane_core::mesh::mesh_stride(
+            self.heightfield.width,
+            self.heightfield.height,
+            750_000,
+        );
+        let report = if glb {
+            terrane_core::export_glb_scene(&project, path, stride)
+        } else {
+            terrane_core::export_gltf_scene(&project, path, stride)
+        }
+        .map_err(|e| e.to_string())?;
+        Ok(format!(
+            "Exported {} ({} terrain vertices, {} objects, {} images) to {}",
+            report.format.to_uppercase(),
+            report.terrain_vertices,
+            report.objects,
+            report.images,
+            path.display()
+        ))
+    }
+
+    /// Default folder for material map export: next to the project file, or
+    /// the current directory for unsaved projects.
+    pub fn default_material_export_dir(&self) -> PathBuf {
+        match &self.file_path {
+            Some(p) => p.parent().unwrap_or(Path::new(".")).to_path_buf(),
+            None => PathBuf::from("."),
+        }
     }
 
     /// Select an object by name.
@@ -2964,6 +3589,34 @@ pub fn port_colour(ty: PortType) -> [u8; 3] {
     }
 }
 
+fn unique_mask_name(masks: &[MaskLayer], base: &str) -> String {
+    if !masks.iter().any(|m| m.name == base) {
+        return base.to_string();
+    }
+    let mut n = 2;
+    loop {
+        let name = format!("{base}-{n}");
+        if !masks.iter().any(|m| m.name == name) {
+            return name;
+        }
+        n += 1;
+    }
+}
+
+fn unique_pad_name(pads: &[PadSpec], base: &str) -> String {
+    if !pads.iter().any(|p| p.name == base) {
+        return base.to_string();
+    }
+    let mut n = 2;
+    loop {
+        let name = format!("{base}-{n}");
+        if !pads.iter().any(|p| p.name == name) {
+            return name;
+        }
+        n += 1;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3009,6 +3662,8 @@ mod tests {
                 rivers: Vec::new(),
                 roads: Vec::new(),
                 objects: Vec::new(),
+                materials: Vec::new(),
+                pads: Vec::new(),
                 extra_header: Default::default(),
             },
             None,
@@ -3249,6 +3904,8 @@ mod tests {
                 rivers: Vec::new(),
                 roads: Vec::new(),
                 objects: Vec::new(),
+                materials: Vec::new(),
+                pads: Vec::new(),
                 extra_header: Default::default(),
             },
             None,
@@ -3371,7 +4028,10 @@ mod tests {
         let mut ed = Editor::new_default();
         assert!(ed.masks.len() >= 3);
         let splat = ed.splat.as_ref().unwrap();
-        assert_eq!(splat.materials, vec!["grass", "rock", "sand", "snow"]);
+        assert_eq!(
+            splat.materials,
+            vec!["grass", "rock", "sand", "snow", "dirt"]
+        );
         assert_eq!(ed.active_mask, "highlands");
         assert_eq!(ed.active_material, "grass");
         assert!(ed
@@ -3429,7 +4089,7 @@ mod tests {
         assert_eq!(Tool::parse("river"), Some(Tool::River));
         assert_eq!(Tool::parse("road"), Some(Tool::Road));
         assert_eq!(Tool::parse("object"), Some(Tool::Object));
-        assert_eq!(Tool::ALL.len(), 10);
+        assert_eq!(Tool::ALL.len(), 11);
     }
 
     #[test]
@@ -3579,6 +4239,8 @@ mod tests {
                 rivers: Vec::new(),
                 roads: Vec::new(),
                 objects: Vec::new(),
+                materials: Vec::new(),
+                pads: Vec::new(),
                 extra_header: Default::default(),
             },
             None,
@@ -3736,6 +4398,8 @@ mod tests {
                 rivers: Vec::new(),
                 roads: Vec::new(),
                 objects: Vec::new(),
+                materials: Vec::new(),
+                pads: Vec::new(),
                 extra_header: Default::default(),
             },
             None,
@@ -3948,6 +4612,8 @@ mod tests {
                 rivers: Vec::new(),
                 roads: Vec::new(),
                 objects: Vec::new(),
+                materials: Vec::new(),
+                pads: Vec::new(),
                 extra_header: Default::default(),
             },
             None,
@@ -4705,11 +5371,285 @@ mod tests {
                     rivers: Vec::new(),
                     roads: Vec::new(),
                     objects: Vec::new(),
+                    materials: Vec::new(),
+                    pads: Vec::new(),
                     textures: Vec::new(),
                     extra_header: Default::default(),
                 },
                 None,
             )
+        }
+    }
+    #[test]
+    fn material_layer_panel_actions_are_undoable_and_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ed = Editor::new_default();
+        assert_eq!(ed.materials.len(), 5);
+        let before_mats = ed.materials.clone();
+        let before_splat = ed.splat.clone();
+        let a = ed.add_material_layer().unwrap();
+        let b = ed.add_material_layer().unwrap();
+        assert_eq!(ed.materials.len(), 7);
+        assert_ne!(a, b);
+        assert!(ed.materials.iter().any(|m| m.name == a));
+        assert!(ed.select_material(&b));
+        assert_eq!(ed.active_material, b);
+        ed.auto_weight_materials().unwrap();
+        let auto_splat = ed.splat.clone().unwrap();
+        assert_eq!(auto_splat.materials.len(), 7);
+        // Auto weights normalize every cell and give the new layers weight.
+        for i in 0..ed.heightfield.cells() {
+            let sum: f32 = auto_splat.weights.iter().map(|p| p[i]).sum();
+            assert!((sum - 1.0).abs() < 1e-4, "cell {i} sum {sum}");
+        }
+        let before_paint = ed.splat.clone().unwrap();
+        ed.tool = Tool::PaintSplat;
+        let report = ed.splat_paint_click(0.5, 0.5).expect("paint dab");
+        assert!(report.changed_cells > 0);
+        assert_ne!(ed.splat.as_ref().unwrap(), &before_paint);
+        // Mute, move, delete.
+        assert!(ed.toggle_material_muted(&a).unwrap());
+        assert!(ed.materials.iter().find(|m| m.name == a).unwrap().muted);
+        let idx_before = ed.materials.iter().position(|m| m.name == a).unwrap();
+        ed.move_material_layer(&a, -1).unwrap();
+        assert_eq!(
+            ed.materials.iter().position(|m| m.name == a).unwrap(),
+            idx_before - 1
+        );
+        assert_eq!(ed.splat.as_ref().unwrap().materials[idx_before - 1], a);
+        ed.remove_material_layer(&b).unwrap();
+        assert_eq!(ed.materials.len(), 6);
+        assert!(!ed.materials.iter().any(|m| m.name == b));
+        // Undo/redo walks all of it back and forward.
+        assert!(ed.undo());
+        assert_eq!(ed.materials.len(), 7);
+        assert!(ed.redo());
+        assert_eq!(ed.materials.len(), 6);
+        assert!(ed.undo_depth() >= 6);
+        // Material maps export: weight PNGs, packed splat, albedo, roughness, normal.
+        let out = dir.path().join("maps");
+        let paths = ed.export_material_maps_to(&out, "test").unwrap();
+        let names: Vec<String> = paths
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().to_string())
+            .collect();
+        assert!(names.iter().any(|n| n == "test-packed-0.png"), "{names:?}");
+        assert!(names.iter().any(|n| n == "test-packed-1.png"), "{names:?}");
+        assert!(names.iter().any(|n| n == "test-albedo.png"), "{names:?}");
+        assert!(names.iter().any(|n| n == "test-roughness.png"), "{names:?}");
+        assert!(names.iter().any(|n| n == "test-normal.png"), "{names:?}");
+        assert!(names.iter().any(|n| n == "test-grass.png"), "{names:?}");
+        // Save and reopen: materials and pads round trip through the project.
+        ed.add_pad_at(0.4, 0.6, 80.0, 20.0).unwrap();
+        let path = dir.path().join("mats.terrane");
+        ed.save(&path).unwrap();
+        let reopened = Editor::from_project(
+            terrane_core::format::load_project(&path).unwrap(),
+            Some(path.clone()),
+        );
+        assert_eq!(reopened.materials, ed.materials);
+        assert_eq!(reopened.pads, ed.pads);
+        assert_eq!(reopened.splat, ed.splat);
+        let _ = (before_mats, before_splat);
+    }
+
+    #[test]
+    fn pad_flattens_protects_and_carving_skips_it() {
+        let mut ed = Editor::new_default();
+        let cells = ed.heightfield.cells();
+        let flat = ed.add_pad_at(0.5, 0.5, 160.0, 60.0).unwrap();
+        assert_eq!(ed.pads.len(), 1);
+        assert_eq!(ed.pads[0].name, flat);
+        // Centre of the pad is flat across a horizontal span.
+        let w = ed.heightfield.width;
+        let cy = ed.heightfield.height / 2;
+        let h_mid = ed.heightfield.get(w / 2, cy);
+        let h_a = ed.heightfield.get(w / 2 - 3, cy);
+        let h_b = ed.heightfield.get(w / 2 + 3, cy);
+        assert!((h_mid - h_a).abs() < 1e-6);
+        assert!((h_mid - h_b).abs() < 1e-6);
+        // A protect mask built from the pad is non-zero at the centre.
+        let mask_name = ed.generate_protect_mask(None).unwrap();
+        let mask = ed.masks.iter().find(|m| m.name == mask_name).unwrap();
+        assert_eq!(mask.data.len(), cells);
+        assert!(mask.data[cy * w + w / 2] > 0.9);
+        // Paint the Protect mask at another point and check it is picked up.
+        ed.brush_radius = 0.08;
+        ed.brush_strength = 1.0;
+        ed.paint_protect_at(0.2, 0.2).unwrap();
+        let protect = project_protect_mask(
+            &ed.heightfield,
+            &ed.rivers,
+            &ed.roads,
+            &ed.pads,
+            &ed.masks,
+            0.0,
+            0.0,
+        )
+        .unwrap();
+        let px = (0.2 * (w - 1) as f32).round() as usize;
+        let py = (0.2 * (ed.heightfield.height - 1) as f32).round() as usize;
+        assert!(protect[py * w + px] > 0.5);
+        // Carve a river straight through the pad centre; protected cells stay.
+        let before_centre = ed.heightfield.get(w / 2, cy);
+        ed.river_points = vec![[0.1, 0.5], [0.9, 0.5]];
+        ed.river_width = 80.0;
+        ed.river_depth = 25.0;
+        ed.river_meander = 0.0;
+        let report = ed.finish_river().unwrap();
+        assert!(report.carved_cells > 0);
+        let after_centre = ed.heightfield.get(w / 2, cy);
+        assert!(
+            (after_centre - before_centre).abs() < 1e-6,
+            "protected pad centre changed: {before_centre} -> {after_centre}"
+        );
+        // Undo restores the carve and the pad.
+        assert!(ed.undo());
+        assert_eq!(ed.heightfield.get(w / 2, cy), before_centre);
+        assert!(ed.undo()); // protect mask paint/generate
+        assert!(ed.undo());
+        assert!(ed.pads.is_empty());
+    }
+
+    #[test]
+    fn map_view_state_parses_and_exports_png_and_png16() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, view) in [
+            ("erosion", MapView::Erosion),
+            ("deposition", MapView::Deposition),
+            ("sediment", MapView::Sediment),
+            ("flow", MapView::Flow),
+            ("wetness", MapView::Wetness),
+            ("normal", MapView::Normal),
+            ("height", MapView::Height),
+            ("shaded", MapView::Shaded),
+        ] {
+            assert_eq!(MapView::parse(name), Some(view));
+            assert!(!view.label().is_empty());
+        }
+        assert_eq!(MapView::parse("bogus"), None);
+        assert_eq!(MapView::Flow.next(), MapView::Sediment);
+        assert!(MapView::Flow.needs_erosion());
+        assert!(!MapView::Height.needs_erosion());
+        let mut ed = Editor::new_default();
+        // Clear the demo erosion maps to exercise the missing-map path.
+        ed.heightfield.maps = terrane_core::Maps::default();
+        assert!(ed.heightfield.maps.erosion.is_empty());
+        ed.set_map_view(MapView::Sediment);
+        assert!(ed.show_map_panel);
+        assert_eq!(ed.map_view, MapView::Sediment);
+        assert!(ed.map_view_image().is_err());
+        assert!(ed
+            .export_map_png(&dir.path().join("missing.png"), false)
+            .is_err());
+        // Fill erosion maps and check image + 8-bit/16-bit PNG export.
+        let cells = ed.heightfield.cells();
+        let mut maps = terrane_core::Maps::zeros(cells);
+        for (i, v) in maps.flow.iter_mut().enumerate() {
+            *v = (i as f32 * 0.001).sin().abs();
+        }
+        for (i, v) in maps.deposition.iter_mut().enumerate() {
+            *v = (i as f32 * 0.002).cos().abs() * 0.01;
+        }
+        for (i, v) in maps.erosion.iter_mut().enumerate() {
+            *v = (i as f32 * 0.003).sin().abs() * 0.02;
+        }
+        maps.sediment =
+            terrane_core::sediment_map(&maps.erosion, &maps.deposition, &maps.flow, cells);
+        ed.heightfield.maps = maps;
+        let (ch, img) = ed.map_view_image().unwrap();
+        assert_eq!(ch, 1);
+        assert_eq!(img.len(), cells);
+        let p8 = dir.path().join("sediment.png");
+        let p16 = dir.path().join("sediment16.png");
+        ed.export_map_png(&p8, false).unwrap();
+        ed.export_map_png(&p16, true).unwrap();
+        let b8 = std::fs::read(&p8).unwrap();
+        let b16 = std::fs::read(&p16).unwrap();
+        assert_eq!(&b8[..8], b"\x89PNG\r\n\x1a\n");
+        assert_eq!(b8[24], 8);
+        assert_eq!(b16[24], 16, "16-bit PNG bit depth");
+        // Normal/height maps export without erosion maps too.
+        ed.set_map_view(MapView::Normal);
+        let n = dir.path().join("normal.png");
+        ed.export_map_png(&n, false).unwrap();
+        assert!(std::fs::metadata(&n).unwrap().len() > 100);
+        let h16 = dir.path().join("height16.png");
+        ed.set_map_view(MapView::Height);
+        ed.export_map_png(&h16, true).unwrap();
+        assert_eq!(std::fs::read(&h16).unwrap()[24], 16);
+    }
+
+    #[test]
+    fn river_path_import_and_gltf_export_import_from_editor() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ed = Editor::new_default();
+        let csv = dir.path().join("valley.csv");
+        std::fs::write(&csv, "# x,y\n0.1,0.2\n0.4,0.5\n0.9,0.8\n").unwrap();
+        let n = ed.import_river_path_file(&csv).unwrap();
+        assert_eq!(n, 3);
+        assert_eq!(ed.river_points.len(), 3);
+        assert_eq!(ed.tool, Tool::River);
+        assert_eq!(ed.river_name, "valley");
+        let before = ed.heightfield.clone();
+        let report = ed.finish_river().unwrap();
+        assert!(report.carved_cells > 0);
+        assert_ne!(ed.heightfield.data, before.data);
+        assert!(ed.undo());
+        // glTF scene export (.glb) includes terrain, material and splat maps.
+        ed.heightfield.maps = terrane_core::Maps::zeros(ed.heightfield.cells());
+        let glb = dir.path().join("scene.glb");
+        let msg = ed.export_gltf_file(&glb, true).unwrap();
+        assert!(msg.contains("Exported GLB"), "{msg}");
+        let bytes = std::fs::read(&glb).unwrap();
+        assert_eq!(&bytes[..4], b"glTF");
+        // .gltf variant is written too.
+        let gltf = dir.path().join("scene.gltf");
+        let msg = ed.export_gltf_file(&gltf, false).unwrap();
+        assert!(msg.contains("Exported GLTF"), "{msg}");
+        assert!(std::fs::metadata(&gltf).unwrap().len() > 100);
+        // A small external-buffer glTF imports as a placed glTF object.
+        let mut bin = Vec::new();
+        for v in [0.0f32, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 3.0, 0.0] {
+            bin.extend_from_slice(&v.to_le_bytes());
+        }
+        for i in [0u16, 1, 2] {
+            bin.extend_from_slice(&i.to_le_bytes());
+        }
+        std::fs::write(dir.path().join("tri.bin"), &bin).unwrap();
+        let tri_gltf = dir.path().join("tri.gltf");
+        std::fs::write(
+            &tri_gltf,
+            r#"{
+              "asset": {"version": "2.0"},
+              "scene": 0,
+              "scenes": [{"nodes": [0]}],
+              "nodes": [{"mesh": 0, "translation": [1.0, 2.0, 3.0]}],
+              "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1, "mode": 4}]}],
+              "buffers": [{"uri": "tri.bin", "byteLength": 42}],
+              "bufferViews": [
+                {"buffer": 0, "byteOffset": 0, "byteLength": 36},
+                {"buffer": 0, "byteOffset": 36, "byteLength": 6}
+              ],
+              "accessors": [
+                {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"},
+                {"bufferView": 1, "componentType": 5123, "count": 3, "type": "SCALAR"}
+              ]
+            }"#,
+        )
+        .unwrap();
+        let name = ed.import_gltf(&tri_gltf).unwrap();
+        let obj = ed.objects.iter().find(|o| o.name == name).unwrap();
+        match &obj.kind {
+            MeshObjectKind::Gltf {
+                vertices,
+                triangles,
+            } => {
+                assert_eq!(triangles.len(), 1);
+                assert_eq!(vertices[0], [1.0, 2.0, 3.0]);
+                assert_eq!(vertices[2], [1.0, 5.0, 3.0]);
+            }
+            _ => panic!("expected gltf object"),
         }
     }
 }

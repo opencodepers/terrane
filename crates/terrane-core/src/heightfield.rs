@@ -77,6 +77,10 @@ pub struct Maps {
     pub flow: Vec<f32>,
     /// Normalized wetness per cell (flow and deposition moisture, blurred).
     pub wetness: Vec<f32>,
+    /// Sediment per cell: deposited material plus fine suspended load that
+    /// settled with it. Derived deterministically from the other maps and
+    /// re-derived on load when absent, so the project format is unchanged.
+    pub sediment: Vec<f32>,
 }
 
 impl Maps {
@@ -86,6 +90,7 @@ impl Maps {
             && self.deposition.is_empty()
             && self.flow.is_empty()
             && self.wetness.is_empty()
+            && self.sediment.is_empty()
     }
 
     /// Allocate zero-filled maps for a grid with `cells` cells.
@@ -95,18 +100,46 @@ impl Maps {
             deposition: vec![0.0; cells],
             flow: vec![0.0; cells],
             wetness: vec![0.0; cells],
+            sediment: vec![0.0; cells],
         }
     }
 
-    /// Return a copy with maps filled with zeros when absent.
+    /// Return a copy with maps filled with zeros when absent. The sediment map
+    /// is re-derived from the stored erosion, deposition and flow maps when it
+    /// is not present.
     pub fn filled(&self, cells: usize) -> Self {
+        let erosion = filled_or_zero(&self.erosion, cells);
+        let deposition = filled_or_zero(&self.deposition, cells);
+        let flow = filled_or_zero(&self.flow, cells);
+        let wetness = filled_or_zero(&self.wetness, cells);
+        let sediment = if self.sediment.len() == cells {
+            self.sediment.clone()
+        } else {
+            sediment_map(&erosion, &deposition, &flow, cells)
+        };
         Maps {
-            erosion: filled_or_zero(&self.erosion, cells),
-            deposition: filled_or_zero(&self.deposition, cells),
-            flow: filled_or_zero(&self.flow, cells),
-            wetness: filled_or_zero(&self.wetness, cells),
+            erosion,
+            deposition,
+            flow,
+            wetness,
+            sediment,
         }
     }
+}
+
+/// Derive the sediment map from erosion, deposition and flow. Deposited
+/// material is sediment, plus a fine suspended fraction (25% of eroded
+/// material) that settles with it.
+pub fn sediment_map(erosion: &[f32], deposition: &[f32], flow: &[f32], cells: usize) -> Vec<f32> {
+    let mut out = Vec::with_capacity(cells);
+    for i in 0..cells {
+        let e = erosion.get(i).copied().unwrap_or(0.0).max(0.0);
+        let d = deposition.get(i).copied().unwrap_or(0.0).max(0.0);
+        let f = flow.get(i).copied().unwrap_or(0.0).max(0.0);
+        let fine = 0.25 * e * (f / (f + 1.0));
+        out.push(d + fine);
+    }
+    out
 }
 
 fn filled_or_zero(v: &[f32], cells: usize) -> Vec<f32> {

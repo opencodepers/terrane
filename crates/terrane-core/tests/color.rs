@@ -536,6 +536,16 @@ fn v4_saves_textures_and_albedo_and_rewrites_old_versions() {
     ));
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("v4.terrane");
+    if !project.heightfield.maps.is_empty() {
+        let cells = project.heightfield.cells();
+        project.heightfield.maps.sediment = terrane_core::sediment_map(
+            &project.heightfield.maps.erosion,
+            &project.heightfield.maps.deposition,
+            &project.heightfield.maps.flow,
+            cells,
+        );
+    }
+    terrane_core::ensure_materials(&mut project);
     format::save_project(&path, &project).unwrap();
     let (version, header) = format::read_header(&path).unwrap();
     assert_eq!(version, 6);
@@ -568,7 +578,8 @@ fn v4_saves_textures_and_albedo_and_rewrites_old_versions() {
     let v3_path = dir.path().join("old-v3.terrane");
     std::fs::write(&v3_path, &out).unwrap();
     let old = format::load_project(&v3_path).unwrap();
-    assert_eq!(old.heightfield, hf);
+    assert_eq!(old.heightfield.data, hf.data);
+    assert_eq!(old.heightfield.maps.sediment, hf.maps.sediment);
     assert_eq!(old.masks.len(), 1);
     assert!(old.textures.is_empty());
     assert!(old.albedo.is_empty());

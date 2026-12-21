@@ -96,6 +96,8 @@ fn project_save_and_load_roundtrip_with_graph_and_maps() {
     h.maps.deposition = vec![0.2; cells];
     h.maps.flow = vec![0.3; cells];
     h.maps.wetness = vec![0.4; cells];
+    h.maps.sediment =
+        terrane_core::sediment_map(&h.maps.erosion, &h.maps.deposition, &h.maps.flow, cells);
     let graph = simple_graph();
     let project = Project {
         heightfield: h.clone(),
@@ -107,6 +109,8 @@ fn project_save_and_load_roundtrip_with_graph_and_maps() {
         rivers: Vec::new(),
         roads: Vec::new(),
         objects: Vec::new(),
+        materials: Vec::new(),
+        pads: Vec::new(),
         extra_header: Default::default(),
     };
     let dir = tempfile::tempdir().unwrap();
@@ -143,6 +147,8 @@ fn saving_an_invalid_graph_is_rejected() {
         rivers: Vec::new(),
         roads: Vec::new(),
         objects: Vec::new(),
+        materials: Vec::new(),
+        pads: Vec::new(),
         extra_header: Default::default(),
     };
     let err = save_project(&path, &project).unwrap_err().to_string();

@@ -483,6 +483,8 @@ fn make_river() -> RiverSpec {
         meander_seed: 1,
         bank_falloff: 70.0,
         flow_detail: 0.55,
+        width_profile: Vec::new(),
+        depth_profile: Vec::new(),
         enabled: true,
     }
 }
@@ -1405,6 +1407,7 @@ impl MeshObjectKind {
             MeshObjectKind::Cone { .. } => "cone",
             MeshObjectKind::Obj { .. } => "obj",
             MeshObjectKind::Stl { .. } => "stl",
+            MeshObjectKind::Gltf { .. } => "gltf",
         }
     }
 }

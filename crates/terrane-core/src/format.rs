@@ -33,9 +33,13 @@
 use crate::carve::{validate_rivers, validate_roads, RiverSpec, RoadSpec};
 use crate::color::{AlbedoConfig, Texture, TextureKind};
 use crate::graph::NodeGraph;
-use crate::heightfield::{Heightfield, Maps, Meta};
+use crate::heightfield::{sediment_map, Heightfield, Maps, Meta};
 use crate::mask::{MaskLayer, SplatMap};
+use crate::materials::{
+    default_material_layers, ensure_materials, validate_materials, MaterialLayer,
+};
 use crate::objects::{validate_objects, MeshObject};
+use crate::protect::{validate_pads, PadSpec};
 use crate::{Result, TerraneError};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -100,6 +104,12 @@ struct FileHeader {
     roads: Vec<RoadSpec>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     objects: Vec<MeshObject>,
+    /// Material layer metadata matching the splat materials (1.3.0, additive).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    materials: Vec<MaterialLayer>,
+    /// Flat pads protected from erosion and carving (1.3.0, additive).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pads: Vec<PadSpec>,
     /// Unknown additive top-level header fields from newer v2 writers; kept on
     /// rewrite so a round trip through an older reader does not drop them.
     #[serde(flatten)]
@@ -128,6 +138,12 @@ pub struct Project {
     pub roads: Vec<RoadSpec>,
     /// Placed mesh objects stored in the project.
     pub objects: Vec<MeshObject>,
+    /// Material layers (shading metadata, textures, automatic rules) matching
+    /// the splat materials. Populated with defaults on load when absent.
+    pub materials: Vec<MaterialLayer>,
+    /// Flat pads flattened into the terrain and protected from erosion and
+    /// carving.
+    pub pads: Vec<PadSpec>,
     /// Unknown additive header fields preserved across load and save.
     pub extra_header: serde_json::Map<String, serde_json::Value>,
 }
@@ -145,6 +161,8 @@ impl Project {
             rivers: Vec::new(),
             roads: Vec::new(),
             objects: Vec::new(),
+            materials: Vec::new(),
+            pads: Vec::new(),
             extra_header: serde_json::Map::new(),
         }
     }
@@ -227,6 +245,18 @@ fn write_project(path: &Path, project: &Project) -> Result<()> {
     project
         .albedo
         .validate(&project.textures, &project.masks, project.splat.as_ref())?;
+    validate_pads(&project.pads)?;
+    // Older projects without material layers get default layers for their splat
+    // materials; new projects keep their layers in sync with the splat map.
+    let materials = if project.materials.is_empty() {
+        match &project.splat {
+            Some(splat) => default_material_layers(&splat.materials),
+            None => Vec::new(),
+        }
+    } else {
+        project.materials.clone()
+    };
+    validate_materials(&materials, &project.textures, project.splat.as_ref())?;
     let include_maps = hf.maps.erosion.len() == cells
         && hf.maps.deposition.len() == cells
         && hf.maps.flow.len() == cells
@@ -265,6 +295,8 @@ fn write_project(path: &Path, project: &Project) -> Result<()> {
         rivers: project.rivers.clone(),
         roads: project.roads.clone(),
         objects: project.objects.clone(),
+        materials,
+        pads: project.pads.clone(),
         extra: project.extra_header.clone(),
     };
     let header_bytes = serde_json::to_vec(&header)
@@ -571,6 +603,8 @@ pub fn parse_project(bytes: &[u8]) -> Result<Project> {
         .map_err(|e| TerraneError::Format(format!("invalid roads in header: {e}")))?;
     validate_objects(&header.objects)
         .map_err(|e| TerraneError::Format(format!("invalid objects in header: {e}")))?;
+    validate_pads(&header.pads)
+        .map_err(|e| TerraneError::Format(format!("invalid pads in header: {e}")))?;
     let texture_bytes: usize = header
         .textures
         .iter()
@@ -695,6 +729,9 @@ pub fn parse_project(bytes: &[u8]) -> Result<Project> {
             pixels,
         });
     }
+    if !maps.is_empty() && maps.sediment.is_empty() {
+        maps.sediment = sediment_map(&maps.erosion, &maps.deposition, &maps.flow, cells);
+    }
     let hf = Heightfield {
         width: header.width,
         height: header.height,
@@ -707,7 +744,9 @@ pub fn parse_project(bytes: &[u8]) -> Result<Project> {
         .albedo
         .validate(&textures, &masks, splat.as_ref())
         .map_err(|e| TerraneError::Format(format!("invalid albedo config in header: {e}")))?;
-    Ok(Project {
+    validate_materials(&header.materials, &textures, splat.as_ref())
+        .map_err(|e| TerraneError::Format(format!("invalid material layers in header: {e}")))?;
+    let mut project = Project {
         heightfield: hf,
         graph: header.graph,
         masks,
@@ -717,8 +756,12 @@ pub fn parse_project(bytes: &[u8]) -> Result<Project> {
         rivers: header.rivers,
         roads: header.roads,
         objects: header.objects,
+        materials: header.materials,
+        pads: header.pads,
         extra_header: header.extra,
-    })
+    };
+    ensure_materials(&mut project);
+    Ok(project)
 }
 
 /// Read the header only, without decoding the payload.

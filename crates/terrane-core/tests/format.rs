@@ -21,7 +21,10 @@ fn sample(w: usize, h: usize, maps: bool) -> Heightfield {
             deposition: (0..n).map(|i| i as f32 * 2e-5).collect(),
             flow: (0..n).map(|i| (i % 17) as f32).collect(),
             wetness: (0..n).map(|i| (i % 11) as f32 / 11.0).collect(),
+            sediment: Vec::new(),
         };
+        hf.maps.sediment =
+            terrane_core::sediment_map(&hf.maps.erosion, &hf.maps.deposition, &hf.maps.flow, n);
     }
     hf
 }

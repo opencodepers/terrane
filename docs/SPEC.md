@@ -405,6 +405,37 @@ grid resolution. Each cell is independent, computed in parallel with rayon,
 so bakes are identical for any thread count. PNG export writes 8-bit RGB for
 albedo and normal and 8-bit grayscale for roughness.
 
+## 2.4a Material layers (1.3.0)
+
+A `MaterialLayer` is `{name, colour: [r,g,b] (u8), roughness (0..=1, default
+0.8), colour_texture?, roughness_texture?, normal_texture?, muted (default
+false), slope_min_deg (0), slope_max_deg (60/90), height_min (0), height_max
+(1), curvature_min (-1), curvature_max (1), tiling (1)}`. Layers match splat
+materials one-to-one: each layer's weight plane is the existing payload channel
+`splat:<name>`, and the layer metadata is stored in the additive top-level
+`materials` header field. On load, missing layers are synthesised from the
+splat materials (`default_material_layers`), with sensible slope/height rules
+for `grass`, `rock`, `sand`, `snow`/`ice`, `dirt`/`soil`, and `forest`/`moss`.
+Texture references must name stored textures of the matching kind (`albedo`,
+`roughness`, `normal`).
+
+`auto_weights(hf, layers)` computes slope in degrees from central differences
+(world size and height scale applied), curvature in `-1..=1`
+(`(h - neighbour average) * 24`, clamped) and height (`h` normalized `0..=1`).
+Each rule is a smooth band (`smoothstep` at the edges: 6 degrees slope,
+0.06 height, 0.12 curvature); a layer's weight is the product of the three
+bands, muted layers get zero. Every cell is normalised to sum 1; when the sum
+is zero the first unmuted layer takes 1. `apply_auto_weights(project)` stores
+the result as the splat map (creating it when missing).
+
+`export_material_maps` writes `<prefix>-<layer>.png` 8-bit grayscale weight
+maps, `<prefix>-preview.png`, `<prefix>-packed-<n>.png` packed RGBA maps (four
+layer planes in R,G,B,A), `<prefix>-albedo.png` (weighted flat colours and
+colour textures, multiplied by splat weights), `<prefix>-roughness.png`
+(weighted flat roughness and roughness textures) and `<prefix>-normal.png`
+(terrain normal perturbed by each layer's stored normal texture and weighted
+per cell).
+
 ## 2.5 River and road carving
 
 Carving is in `terrane-core::carve`, deterministic and sequential per cell.
@@ -438,6 +469,30 @@ specs stay stored and produce a zero report. All distances are metres.
   `project.roads` (replacing an entry with the same name), carve the supplied
   spec once into the current heightfield, and store the mask layer when a mask
   name is given.
+- River paths can be imported from a file (`parse_river_path`): a JSON
+  `[[x,y],...]` array, a GeoJSON `LineString` or CSV `x,y` lines. `RiverSpec`
+  gains additive serde-default `width_profile` and `depth_profile` vectors
+  (metres per path point); when non-empty, carving interpolates the profile
+  value along the resampled path instead of the constant `width`/`depth`.
+  Profiles must contain finite positive values; a length that differs from the
+  path point count is resampled over the path. `max_width()` uses the profile
+  maximum for protection corridors.
+- **Flat pads (1.3.0)**: `PadSpec { name, center: [x,y], radius_m, falloff_m
+  (default 10), height_m? }` in the additive top-level `pads` header field.
+  `flatten_pads` sets every cell within `radius_m` of the centre to the target
+  height (the terrain height at the centre when `height_m` is `None`) and
+  blends smoothly back to the original terrain over `falloff_m` metres outside.
+- **Protection masks (1.3.0)**: `project_protect_mask(hf, rivers, roads, pads,
+  masks, margin_m, feather_m)` builds the erosion protection mask from river
+  and road corridors (using each river's `max_width()`), flat pads and the
+  stored mask named `"protect"`; `project_carve_protect_mask(..., carving_rivers)`
+  protects pads, the painted `"protect"` mask and the opposite feature type
+  (roads when carving rivers, rivers when carving roads), never the feature
+  being carved. `protect_mask_full` takes the max of each contributor and
+  applies `margin_m`/`feather_m`; `combine_with_mask(base, protect)` yields
+  `base * (1 - protect)`. River and road carving call the protected variants by
+  default; `--no-protect` / `no_protect` disables that, and `--protect` on
+  erosion/process commands enables the full erosion protection mask.
 
 ## 2.6 Mesh objects and scene export
 
@@ -453,7 +508,12 @@ indices, non-finite coordinates and oversized meshes. STL import (1.1.0,
 `vertex`/`endloop`/`endfacet`) and merges identical vertex positions so shared
 corners are stored once. Both reject truncated files, missing facets,
 non-finite coordinates, wrong vertex counts and meshes above 200,000 vertices
-or 400,000 triangles with clear `invalid input:` messages.
+or 400,000 triangles with clear `invalid input:` messages. glTF 2.0 import
+(1.3.0, `load_gltf_file`, `parse_gltf`/`parse_glb`) reads `.gltf` JSON and
+`.glb` binary containers, buffers from base64 data URIs, external files, GLB
+BIN chunks or embedded GLB data, accessors with `byteOffset`/`byteStride`
+(stride 0 means tightly packed) and node hierarchy transforms (baked into
+vertex positions); the result is `MeshObjectKind::Gltf { vertices, triangles }`.
 
 World placement: scale locally by `scale * (scale_x, scale_y, scale_z)`, rotate
 around Y by yaw `rotation_deg`, then around X by pitch `rotation_x_deg`, then
@@ -470,6 +530,19 @@ writes the terrain triangles then all object triangles in one binary STL.
 returns a per-cell footprint overlay (`1` inside each object's bounding radius,
 fading to 0 at the radius) used by the editor Objects view. CLI `export`
 includes stored objects by default (`--no-objects` omits them).
+
+`export_gltf_scene` / `export_glb_scene` (1.3.0, `terrane-core::gltf`) write a
+self-contained static glTF 2.0 scene: the terrain mesh (POSITION, NORMAL,
+TEXCOORD_0, indices) with a PBR terrain material (baked albedo, roughness in
+G/B with metallic 0, combined tangent-space normal), every per-layer splat
+weight PNG and packed splat PNG as named images, and every placed object as
+its own node and mesh with an object material. `.gltf` embeds the buffer as a
+base64 data URI; `.glb` uses a binary chunk. `extras.terrane` records the
+terrain mesh/material indices, image names and texture references, and
+`GltfExportReport` returns stride, vertex/triangle/object/image/material counts
+and bytes. Import rejects malformed JSON/chunks, missing buffers, non-finite
+values and meshes above 200,000 vertices or 400,000 triangles; materials and
+animations in imported files are ignored.
 
 ### CSG (1.2.0)
 
@@ -743,21 +816,26 @@ strata layers to 1..=512. Output is deterministic for any thread count.
 | Output | Format | Notes |
 | --- | --- | --- |
 | Heightmap PNG (`png16`, map `height`) | 16-bit grayscale PNG, big-endian samples as PNG requires | `round(h * 65535)` |
-| 8-bit PNG maps (`png8` or `maps`) | 8-bit PNG | Shaded, colour, albedo (baked colour map), flow, erosion, deposition, wetness; height as 8-bit in `maps` |
+| 8-bit PNG maps (`png8` or `maps`) | 8-bit PNG | Shaded, colour, albedo (baked colour map), normal, flow, erosion, deposition, wetness, sediment; height as 8-bit in `maps` |
+| 16-bit PNG maps (`maps --format png16`) | 16-bit grayscale PNG | Height, shaded and scalar derivative maps (flow, erosion, deposition, wetness, sediment), 1.3.0 |
 | `raw16` | Little-endian `u16` per cell, no header, 65535 = 100% | `round(h * 65535)` |
 | `raw32` | Little-endian `f32` per cell, no header | Raw normalized heights |
 | `obj` | Wavefront OBJ text | terrain as `o terrain`, then one `o <name>` group per stored mesh object; `v` and `vn` per vertex, triangles as `f a//a b//b c//c`; world units in metres |
 | `stl` | Binary STL | 80-byte header, triangle count, facets with normals; terrain triangles followed by all mesh-object triangles |
 
 Map files written by `terrane maps` are named `heightmap.png`, `shaded.png`,
-`colour.png`, `albedo.png`, `flow.png`, `erosion.png`, `deposition.png`,
-`wetness.png`. `albedo.png` is the baked colour map; `--maps albedo` (aliases
+`colour.png`, `normal.png`, `albedo.png`, `flow.png`, `erosion.png`,
+`deposition.png`, `wetness.png`, `sediment.png`. `albedo.png` is the baked colour map; `--maps albedo` (aliases
 `baked`, `material`) selects it and the default list includes it when the
 project has albedo layers or a splat map. `export --format png8 --map albedo`
 writes the same map.
 
-Flow, erosion, deposition and wetness require a hydraulic erosion run; asking
-for them before that returns a clear error telling you to run hydraulic erosion.
+Flow, erosion, deposition, wetness and sediment require a hydraulic erosion
+run; asking for them explicitly before that returns a clear error telling you
+to run hydraulic erosion (the default list skips unavailable maps). Sediment
+is derived deterministically from erosion, deposition and flow (`sediment_map`)
+and is never stored as a channel. glTF/GLB scene export is described in
+section 2.6.
 `--grey` writes derivative PNG maps as grayscale instead of colour ramps.
 
 Meshes use a vertex stride: only every `stride`-th row and column becomes a
@@ -836,10 +914,12 @@ lavapipe (`llvmpipe (LLVM 20.1.2, 256 bits)`, Vulkan) with no display.
 
 ## 8. CLI, MCP and batches
 
-The CLI (`terrane`) has 27 top-level commands: `new`, `gen`, `erode`, `thermal`,
+The CLI (`terrane`) has 29 top-level commands: `new`, `gen`, `erode`, `thermal`,
 `info`, `migrate`, `maps`, `export`, `render`, `set-meta`, `graph` (with
 subcommands `validate` and `run`), `brush`, `mask` (with `generate`, `op`,
 `paint`, `export`, `list`), `splat` (with `assign`, `paint`, `export`, `list`),
+`material` (with `list`, `add`, `remove`, `move`, `mute`, `texture`, `auto`,
+`paint`, `export`), `pad` (with `add`, `list`, `remove`),
 `texture` (with `import`, `list`), `albedo` (with `layer`, `list`, `roughness`,
 `normal`, `clear`), `river` (with `carve`, `list`, `remove`), `road` (with
 `carve`, `list`, `remove`), `object` (with `add`, `list`, `move`, `remove`),
@@ -860,15 +940,19 @@ graph, masks, splat, texture, albedo, river, road and object data. `terrane
 mask` and `terrane splat` edit project masks and splat weights; `terrane
 texture` imports PNG textures and lists them; `terrane albedo` edits the colour
 layer stack and the roughness/normal channels; `terrane river` / `terrane road`
-carve channels and roads and list or remove specs; `terrane object` adds (box,
-cylinder, cone, OBJ), lists, moves or removes mesh objects; `terrane bake`
+carve channels and roads and list or remove specs; `terrane material` manages
+material layers, automatic weights and material exports; `terrane pad`
+flattens and protects flat pads; `terrane object` adds (box, cylinder, cone,
+OBJ, STL, glTF/GLB), lists, moves or removes mesh objects; `terrane bake`
 writes the colour map and optional roughness/normal PNGs; `terrane prompt`
 previews or applies a prompt plan (`--text`, `--seed`, `--offline`,
 `--model-endpoint`, `--model`, `--apply`, `--out`, `--size`/`--width`/`--height`,
 `--json`), previewing and writing nothing unless `--apply --out` is given.
 `terrane export --format exr16|exr32|tiff16|tiff32|geotiff16|geotiff32` writes
 interchange rasters (`--map`, and `--origin-x`, `--origin-y`, `--pixel-size`
-for GeoTIFF); `terrane tile build|split|combine|render` builds, splits, combines
+for GeoTIFF), `--format gltf|glb` writes the whole glTF 2.0 scene, and
+`--map sediment` selects the derived sediment map; `terrane maps --format
+png8|png16` writes 8-bit or 16-bit scalar maps including `sediment.png`; `terrane tile build|split|combine|render` builds, splits, combines
 and renders tile sets.
 `gen --mask-png PATH`, `erode --mask NAME_OR_PNG` and
 `thermal --mask NAME_OR_PNG` apply mask inputs. `info --json` reports
@@ -884,7 +968,7 @@ underscores (`--max-vertices` becomes `max_vertices`, `--out-dir` becomes
 `out_dir`). `batch` and `mcp` cannot be nested.
 
 The MCP server (`terrane mcp` or `terrane-mcp`) speaks newline-delimited
-JSON-RPC 2.0 over stdio with protocol version `2024-11-05`. It has 47 tools:
+JSON-RPC 2.0 over stdio with protocol version `2024-11-05`. It has 61 tools:
 `terrane_list_presets`, `terrane_generate`, `terrane_erode`, `terrane_thermal`,
 `terrane_info`, `terrane_migrate`, `terrane_set_meta`, `terrane_maps`, `terrane_export`,
 `terrane_render`, `terrane_graph_validate`, `terrane_graph_run`, `terrane_brush`,
@@ -899,7 +983,13 @@ JSON-RPC 2.0 over stdio with protocol version `2024-11-05`. It has 47 tools:
 `terrane_prompt_propose` (preview only, no writes), `terrane_prompt_apply`,
 `terrane_tile_build`, `terrane_tile_split`, `terrane_tile_combine`,
 `terrane_tile_render`, `terrane_process`, `terrane_plugin_list`,
-`terrane_plugin_validate` and `terrane_plugin_run`. See [MCP.md](MCP.md).
+`terrane_plugin_validate`, `terrane_plugin_run`, `terrane_object_duplicate`,
+`terrane_object_csg`, and the 1.3.0 tools `terrane_material_list`,
+`terrane_material_add`, `terrane_material_remove`, `terrane_material_move`,
+`terrane_material_mute`, `terrane_material_texture`, `terrane_material_auto`,
+`terrane_material_paint`, `terrane_material_export`, `terrane_pad_add`,
+`terrane_pad_list` and `terrane_pad_remove` (61 tools total). See
+[MCP.md](MCP.md).
 
 ## 8.1 Editor application (`terrane-app`)
 

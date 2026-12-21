@@ -112,6 +112,59 @@ Shipped 2026-12-19.
 - [x] Tests, benchmarks, showcase renders and docs for the new erosion and plugin paths
 - [x] CI, Showcase and Release green on the v0.8.0 commit with 9 verified assets
 
+## v1.3.0 - Material layers, protection and glTF scenes (shipped 2026-12-21)
+
+Shipped 2026-12-21. Project schema v2 and envelope 6 stay unchanged; material
+layers and pads are additive top-level header fields, sediment is derived from
+existing maps and splat weights reuse existing `splat:<name>` channels.
+
+- [x] **Material layers**: five or more layers in the default editor project
+  (`grass`, `rock`, `sand`, `snow`, `dirt`), each with colour, roughness,
+  optional stored colour/roughness/normal textures, tiling, mute flag and
+  slope/height/curvature automatic weight rules. Weight planes stay in
+  `splat:<name>` channels; `terrane material list|add|remove|move|mute|texture|auto|paint|export`;
+  9 MCP material tools; Material layers panel with live weight-map thumbnails
+  and add/reorder/mute/delete/texture/auto/export actions; viewport splat brush
+  painting; undoable and saved.
+- [x] **Material exports**: per-layer weight PNGs, preview, packed RGBA splat
+  maps (four layers each), baked albedo, roughness and combined normal map.
+- [x] **Hydrology**: deterministic derived sediment map (`sediment_map`),
+  `terrane maps --format png8|png16` (16-bit scalar maps) with `sediment.png` in
+  the default set, Map viewer panel for flow/sediment/erosion/deposition/
+  wetness/normal/height/shaded with PNG and PNG16 export (`--map-panel`,
+  `--map-view`).
+- [x] **River paths and protection**: `river carve --path-file` (JSON, GeoJSON
+  LineString, CSV), `--width-profile`/`--depth-profile`; flat pads
+  (`terrane pad add|list|remove`, 3 MCP tools); erosion protection for rivers,
+  roads, pads and the painted `protect` mask; carving protection for pads,
+  painted mask and the opposite feature type with `--no-protect` opt-out;
+  Protect tool in the editor.
+- [x] **glTF/GLB**: import `.gltf`/`.glb` as mesh objects (`--kind gltf
+  --gltf`), export the whole scene with terrain mesh, PBR terrain material,
+  baked albedo/roughness/normal, splat and packed splat weight images, and
+  placed objects as nodes/meshes; round-trip tests compare geometry and
+  materials.
+- [x] **Parity checklist**: `docs/PARITY.md` with honest Yes/No rows and
+  evidence, including explicit No rows for hardware-GPU erosion, volume
+  simulation, scattering, USD/FBX/Alembic, instancing and real-display tests.
+- [x] 425 tests (228 core, 67 CLI, 57 MCP, 19 render, 54 app), fmt and clippy
+  clean, 29 top-level CLI commands, 61 MCP tools, 74 PNG showcase renders,
+  `scripts/bench-materials.sh` measured on the named VM, docs, CHANGELOG
+  `[1.3.0]`, `docs/releases/v1.3.0.md`, README and refreshed packaging.
+- [x] CI, Showcase and Release green on the v1.3.0 commit with 9 verified assets.
+
+Known gaps and honest limits of 1.3.0:
+
+- Erosion, processes and material baking are CPU only. The VM has llvmpipe
+  (software Vulkan) only, so no hardware GPU timing exists.
+- Real-time fluid/smoke/fire volume simulation (EmberGen class), vegetation or
+  object scattering, USD/FBX/Alembic interchange, instancing and animated
+  meshes are not implemented.
+- glTF export is a static scene export (no animations, skins, cameras or
+  lights); imported glTF materials are ignored and node transforms are baked.
+- Editor panels and dialogs are verified by headless tests and llvmpipe
+  snapshots, not on a real display or on macOS/Windows desktops.
+
 ## v1.2.0 - Mesh CSG, native file dialogs and live object editing (shipped 2026-12-20)
 
 Shipped 2026-12-20. Project schema v2 and envelope 6 stay unchanged; the new

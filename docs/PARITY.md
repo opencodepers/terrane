@@ -1,0 +1,98 @@
+# Parity checklist
+
+This is the honest feature checklist for Terrane 1.3.0 against the big terrain
+tools (World Machine, Gaea, World Creator) and the EmberGen-style simulation
+expectations users bring to terrain tools. **Yes** means implemented, tested and
+documented in this repository; **No** means not built or not measured, and is
+listed as a known gap. It is not a marketing comparison.
+
+## Terrain generation and editing
+
+| Capability | Status | Evidence |
+| --- | --- | --- |
+| Dense float32 heightfields, 16x16 to 8192x8192, deterministic seeds | Yes | `terrane-core::heightfield`, `generator`, tests in `tests/generator.rs`, `docs/SPEC.md` |
+| fBm, ridged, billow, domain warp, island, terraces, gradient generators | Yes | `docs/SPEC.md` section 3, `terrane gen` |
+| Add, multiply, blend, min, max, clamp, curve, levels, invert, autolevel operations | Yes | `docs/SPEC.md` section 3, `tests/generator.rs` |
+| Node graph with generator, operation, erosion, process, plugin, mask, tile and output nodes | Yes | `terrane-core::graph`, `docs/SPEC.md` section 2.1, `tests/graph.rs`, `tests/graph_tile.rs` |
+| Brush tools (raise, lower, smooth, flatten, mask, splat paint) in CLI, MCP and editor | Yes | `terrane brush`, `docs/SPEC.md` section 2.2, editor brush tests |
+| Tiled large worlds, seamless borders, split/combine, resumable tile render farm | Yes | `terrane tile`, `tests/tile.rs`, `docs/INTERCHANGE.md` |
+| Georeferenced GeoTIFF and EXR/TIFF 16/32-bit exports | Yes | `tests/interchange.rs`, `docs/INTERCHANGE.md` |
+
+## Erosion and simulation
+
+| Capability | Status | Evidence |
+| --- | --- | --- |
+| Hydraulic erosion with stored erosion, deposition, flow and wetness maps | Yes | `terrane erode`, `docs/EROSION.md`, `tests/erosion.rs` |
+| Thermal erosion with talus angle, hardness and strata | Yes | `terrane thermal`, `tests/erosion.rs` |
+| Fluvial, coastal/wave, wind, glacial, snow and debris-flow processes | Yes | `terrane process`, `tests/process_plugin.rs`, `docs/EROSION.md` |
+| Sediment map derived deterministically from erosion, deposition and flow | Yes | `Maps.sediment`, `sediment_map`, `terrane maps --maps sediment`, `tests/v13.rs` |
+| Flow and sediment maps in the editor Map viewer with 8-bit and 16-bit PNG export | Yes | `MapView`, `--map-panel`, `--map-view`, `map_view_state_parses_and_exports_png_and_png16` |
+| River carving along a drawn or imported path with per-point width/depth profiles | Yes | `river carve --path-file`, `--width-profile`, `--depth-profile`, `tests/v13.rs`, editor path import test |
+| Road carving with cut/fill/both, crown, shoulders and profile smoothing | Yes | `terrane road carve`, `tests/carve.rs` |
+| Flat pads flattened and protected from erosion and later carving | Yes | `terrane pad`, `pad_flattens_protects_and_carving_skips_it`, `tests/v13.rs` |
+| Protection masks: roads, rivers, pads and hand-painted `protect` mask keep terrain intact, undoable and saved | Yes | `project_protect_mask`, `project_carve_protect_mask`, `Protect` tool, `--protect`/`--no-protect`, `tests/v13.rs` |
+| Hardware-GPU erosion or simulation compute | **No** | Erosion and processes run on the CPU (rayon). Only rendering was measured, on llvmpipe; no hardware GPU benchmark exists (`docs/PERFORMANCE.md`) |
+| Real-time fluid/smoke/fire volume simulation (EmberGen class) | **No** | Out of scope for Terrane; no sparse volume solver, no advection or combustion simulation |
+
+## Masks, splat maps and material layers
+
+| Capability | Status | Evidence |
+| --- | --- | --- |
+| Editable mask generators (slope, height, curvature, flow, wetness, noise, painted, protect) and mask operations | Yes | `terrane mask`, `tests/masks.rs` |
+| Mask painting in the editor with undo | Yes | `Protect` tool and mask paint tests |
+| At least five material layers with colour, roughness and optional colour/roughness/normal textures | Yes | `MaterialLayer`, `default_material_layers`, `terrane material`, `tests/v13.rs`; the default editor project starts with five layers (`grass`, `rock`, `sand`, `snow`, `dirt`), and other projects get one layer per splat material plus any layer the user adds |
+| Per-layer weight maps stored in the project (`splat:<name>` channels) | Yes | `SplatMap`, project round-trip in `tests/v13.rs` |
+| Automatic weights from slope, height and curvature rules | Yes | `auto_weights`, `apply_auto_weights`, `terrane material auto`, test `material_layers_pads_and_round_trip` |
+| Hand brush painting into a material weight plane in the viewport | Yes | Splat brush, `terrane material paint`, `paint_material`, `material_layer_panel_actions_are_undoable_and_saved` |
+| Primer Material layers panel: layer list with weight-map thumbnails, add, reorder, mute, delete, texture controls, auto weights, export | Yes | `draw_materials_panel`, `--materials-panel`, `--select-material`, panel layout tests and showcase snapshots |
+| Export per-layer weight PNGs, preview, packed RGBA splat maps (four layers each), baked albedo, roughness and combined normal map | Yes | `export_material_maps`, `terrane material export`, `tests/v13.rs` |
+| Texture-based normal/roughness combination in the renderer | Yes for baked maps and renderer blending; no for arbitrary shader graphs | `bake_material_*`, `MaterialMaps`; custom PBR shader graphs are not built |
+| Vegetation or object scattering driven by masks | **No** | Objects are placed individually or imported; no instanced scatter system |
+| Road/rail network routing and traffic simulation | **No** | Roads are explicit polylines, one at a time |
+
+## Mesh objects, interchange and scenes
+
+| Capability | Status | Evidence |
+| --- | --- | --- |
+| Primitive mesh objects (box, cylinder, cone) with position, rotation and per-axis scale | Yes | `terrane object`, `tests/objects.rs`, `tests/v13.rs` |
+| OBJ and binary/ASCII STL import as terrain objects | Yes | `load_obj_file`, `load_stl_file`, `tests/objects.rs` |
+| glTF 2.0 and GLB import as terrain objects (node transforms, buffers and embedded/external data) | Yes | `load_gltf_file`, `parse_gltf`/`parse_glb`, `terrane object add --kind gltf --gltf`, `tests/v13.rs` |
+| glTF/GLB export of the whole scene: terrain mesh, terrain PBR material, baked albedo/roughness/normal, splat weight and packed splat PNG images, placed objects as nodes/meshes | Yes | `export_gltf_scene`, `export_glb_scene`, `terrane export --format gltf|glb`, `tests/v13.rs` |
+| Round-trip tests comparing geometry and materials | Yes | `tests/v13.rs`: exported glTF buffers/images and re-imported glTF/GLB geometry and material maps checked against the source project |
+| OBJ/STL whole-scene export | Yes | `export_obj_scene`, `export_stl_scene` |
+| Mesh CSG (mesh-mesh BSP and mesh-terrain column envelope) | Yes | `terrane object csg`, `tests/csg.rs`; terrain CSG is an envelope, not an overhang boolean |
+| USD, FBX or Alembic interchange | **No** | Not implemented |
+| Multi-object instancing or skinned/animated meshes | **No** | Imported meshes are static geometry; node transforms are baked on import |
+
+## Editor, automation and operations
+
+| Capability | Status | Evidence |
+| --- | --- | --- |
+| Native GitHub Primer desktop UI, light/dark themes, real Octicons, 4px spacing, borders and radii | Yes | `terrane-app`, `tests/app` and snapshot renders; Primer tokens ported from `@primer/primitives` |
+| Editor Material layers panel, Map viewer, Protect tool, pads, river path import, glTF import/export, native file dialogs | Yes | `--materials-panel`, `--map-panel`, `--map-view`, `--tool protect`, `--select-object`; app tests and snapshots |
+| Undo/redo for edits, including material layer actions, pads, protect painting, carving and glTF import | Yes | Editor snapshot undo tests |
+| CLI with JSON output, batch jobs and presets | Yes | `terrane`, 29 top-level commands, 67 CLI tests |
+| MCP server over stdio with typed JSON schemas | Yes | `terrane-mcp`, 61 tools, 57 protocol tests |
+| Sandboxed WASM plugin nodes | Yes | `terrane plugin`, ABI v1, `tests/process_plugin.rs` |
+| Native OS file dialogs on all three platforms | Yes in code and unit tests; not clicked on a real desktop from this VM | `rfd` 0.17.2; Windows/macOS archives built by CI, not run here |
+| Real display / hardware GPU interaction test | **No** | Editor verified with offscreen snapshots and synthetic GPU tests on llvmpipe only |
+| Public formula/manifest install on a real Mac/Windows machine | **No** | Formula and manifest are checked in and refreshed from release hashes; installs were not run here |
+
+## Honest limits of 1.3.0
+
+- Terrane is a CPU terrain tool. Erosion, processes, masks and material baking
+  are deterministic CPU code; only rendering uses wgpu, and this VM has llvmpipe
+  (software Vulkan) only. No hardware GPU timing has been measured.
+- EmberGen-style fluid, smoke or fire volume simulation is not implemented and
+  is not promised.
+- Folder/document formats that are not listed above (USD, FBX, Alembic, DEM
+  import beyond TIFF/GeoTIFF/PNG) are not implemented.
+- The editor and material panels are verified through headless snapshots,
+  layout tests and synthetic GPU tests, not on a physical display.
+- glTF export embeds PNG images and a base64 data-URI buffer (`.gltf`) or GLB
+  BIN chunk (`.glb`). It is a static scene export (no animation, skins, cameras
+  or lights); import bakes node transforms and ignores materials on imported
+  meshes.
+- Project schema v2 and envelope 6 stay unchanged; new metadata lives in
+  additive top-level `materials` and `pads` header fields, piggybacks on
+  existing `splat:<name>` weight planes, and derives the sediment map on load.

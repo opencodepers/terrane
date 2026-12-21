@@ -65,6 +65,16 @@ Consumers should ignore unknown fields.
   unknown graph node types and fields that change existing payload semantics
   are not additive; they are rejected with clear errors until a newer schema
   version is defined.
+- Terrane 1.3.0 keeps envelope 6 and `schema_version: 2` unchanged. It adds
+  additive top-level header fields `materials` (one `MaterialLayer` per splat
+  material: colour, roughness, texture names, tiling, mute and automatic
+  weight rules) and `pads` (`PadSpec` flat pads), additive serde-default
+  `width_profile`/`depth_profile` fields on `RiverSpec`, a `gltf`
+  `MeshObjectKind` variant with `{vertices, triangles}`, and a deterministic
+  sediment map derived from the stored erosion/deposition/flow maps on load (no
+  new channel). Older builds preserve unknown top-level header fields. The new
+  enum variant follows the additive-growth policy: downstream code should keep
+  a wildcard arm.
 - **Strict validation:** magic, envelope version, header length, JSON syntax,
   schema version, grid size, channel list and order, finite values, graph
   validity, masks/splat/texture/albedo/river/road/object metadata, payload
@@ -113,7 +123,13 @@ Consumers should ignore unknown fields.
   `normal_strength` and `stl_path` arguments plus `protect` mask and `stl`
   object kinds; 1.2.0 adds `terrane_object_duplicate` and `terrane_object_csg`
   for 49 tools total, plus optional rotation/scale arguments on
-  `terrane_object_add` and `terrane_object_move`).
+  `terrane_object_add` and `terrane_object_move`; 1.3.0 adds top-level
+  `material` and `pad` commands, nine `terrane_material_*` tools and
+  `terrane_pad_add`/`list`/`remove` for 61 tools total, `maps --format
+  png8|png16`, `export --format gltf|glb`, `object add --kind gltf --gltf`,
+  `river carve --path-file/--width-profile/--depth-profile`, `--no-protect`
+  on river/road carving and `--protect` covering pads and the painted
+  `protect` mask).
 - Unknown arguments are rejected or ignored as documented per tool; consumers
   should ignore unknown result fields.
 - The JSON-RPC protocol version (`2024-11-05`) and stdio transport stay

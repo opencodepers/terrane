@@ -173,3 +173,22 @@ terrane tile render --in-dir tiles --out-dir renders --width 720 --height 450 \
 - `terrane tile build|split|combine|render`.
 - MCP: `terrane_export` (extended formats), `terrane_tile_build`,
   `terrane_tile_split`, `terrane_tile_combine`, `terrane_tile_render`.
+
+
+## glTF and GLB scenes (1.3.0)
+
+`terrane export --format gltf|glb` (MCP `terrane_export` with `format:
+"gltf"|"glb"`, editor Export glTF) writes the whole project as a static glTF
+2.0 scene: terrain mesh with POSITION/NORMAL/TEXCOORD_0/indices and a PBR
+material (baked albedo, roughness in G/B with metallic 0, combined normal),
+every splat weight PNG and packed splat PNG as named images, and every placed
+object as its own node and mesh. `.gltf` stores the buffer as a base64
+data-URI; `.glb` uses a binary chunk. `extras.terrane` records the terrain
+mesh/material indices, image names and splat/packed texture refs. Import
+(`terrane object add --kind gltf --gltf FILE`, MCP `kind: "gltf"|"glb"` with
+`gltf_path`, editor Import glTF) reads `.gltf`/`.glb` buffers from data URIs,
+external files, BIN chunks or embedded GLB data, honours accessor byte strides
+(0 = tightly packed) and bakes node transforms. Imported materials and
+animations are ignored. Limits: static scene only (no cameras, lights, skins
+or animations); imported meshes share the 200,000 vertex / 400,000 triangle
+cap of OBJ/STL.

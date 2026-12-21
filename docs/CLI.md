@@ -17,13 +17,15 @@ Commands:
   info      Print information about a .terrane file
   migrate   Migrate a .terrane file (v1-v5) to the stable project schema v2
   maps      Write 2D map PNGs for a .terrane file
-  export    Export PNG, RAW, OBJ, STL, EXR, TIFF or GeoTIFF
+  export    Export PNG, RAW, OBJ, STL, glTF, GLB, EXR, TIFF or GeoTIFF
   render    Render a .terrane file offscreen with wgpu
   set-meta  Change metadata of a .terrane file
   graph     Validate or run a node graph (validate, run)
   brush     Apply a brush dab to a heightfield
   mask      Generate, edit and export mask layers in a project
   splat     Assign material weights and export splat maps
+  material  Manage material layers: colour, roughness, textures, automatic weights and exports
+  pad       Flatten and protect flat pads
   texture   Import and list PNG textures in a project
   albedo    Edit the albedo colour layer stack and material channels
   river     Carve and manage rivers in a project (carve, list, remove)
@@ -39,9 +41,9 @@ Commands:
   tile      Build, split, combine and render tiled terrain sets (build, split, combine, render)
 ```
 
-There are 27 top-level commands; `graph`, `mask`, `splat`, `texture`,
-`albedo`, `river`, `road`, `object`, `tile`, `process` and `plugin` have
-subcommands. Files are written in the stable `.terrane` project schema v2
+There are 29 top-level commands; `graph`, `mask`, `splat`, `material`, `pad`,
+`texture`, `albedo`, `river`, `road`, `object`, `tile`, `process` and `plugin`
+have subcommands. Files are written in the stable `.terrane` project schema v2
 (envelope version 6 with `schema_version: 2`); v1 to v5 files still load and
 are rewritten as schema v2 on save or with `terrane migrate`. See
 [FORMAT.md](FORMAT.md) for the JSON schema.
@@ -115,10 +117,12 @@ Flags: `--in`, `--out` (required; may be the same path), `--preset`, `--droplets
 `--evaporation`, `--gravity`, `--min-slope`, `--brush-radius`, `--seed`,
 `--max-steps`, `--wave-size`, `--mask NAME_OR_PNG` (stored project mask name or
 grayscale mask PNG; limits where erosion and deposition apply), `--protect`
-(keep stored river and road corridors intact; 1.1.0), `--protect-margin-m`
+(keep rivers, roads, flat pads and the painted `protect` mask intact), `--protect-margin-m`
 (default 0) and `--protect-feather-m` (default 12) for the protection corridor,
-`--json`. `--protect` requires at least one enabled river or road; when used
-together with `--mask`, the effective mask is `base * (1 - protect)`.
+`--json`. `--protect` requires at least one enabled river, road, pad or
+`protect` mask; when used together with `--mask`, the effective mask is
+`base * (1 - protect)`. Since 1.3.0 the protection mask covers pads and the
+painted `protect` mask as well as river and road corridors.
 Explicit flags override the preset. Defaults match `ErosionParams` in
 [SPEC.md](SPEC.md) section 4. `--wave-size` changes batching only and never
 changes output with thread count. The command loads and saves the whole
@@ -288,6 +292,64 @@ terrane splat list --in hills.terrane --json
   prefix `splat`.
 - `list`: lists materials and plane statistics.
 
+## material
+
+Manage material layers: colour, roughness, stored colour/roughness/normal
+textures, tiling, mute flag, automatic slope/height/curvature weight rules and
+exports. Weight planes live in the existing `splat:<name>` channels; layers are
+stored in the additive top-level `materials` header field. `--out` defaults to
+`--in` for edits.
+
+```bash
+terrane material list --in hills.terrane --json
+terrane material add --in hills.terrane --name dirt --json
+terrane material texture --in hills.terrane --name rock --kind albedo --texture rock
+terrane material texture --in hills.terrane --name rock --kind roughness --texture rough
+terrane material texture --in hills.terrane --name rock --kind normal --texture bump
+terrane material move --in hills.terrane --name dirt --up --json
+terrane material mute --in hills.terrane --name dirt --muted --json
+terrane material auto --in hills.terrane --json
+terrane material paint --in hills.terrane --name rock --x 0.5 --y 0.4 --radius 0.15 --strength 0.6 --json
+terrane material export --in hills.terrane --out-dir material-maps --prefix material --json
+terrane material remove --in hills.terrane --name dirt --json
+```
+
+- `list`: layers with colour, roughness, texture names, mute flag, tiling,
+  slope/height/curvature rules and weight-plane statistics.
+- `add` / `remove`: add or remove a layer and its weight plane (at least one
+  material must remain; removing renormalises the splat).
+- `move`: `--to INDEX` (0 is first), or `--up` / `--down`.
+- `mute`: `--muted` (default) or `--unmute`. Muted layers get zero automatic
+  weight and are skipped when baking.
+- `texture`: `--kind albedo|roughness|normal --texture NAME` attaches an
+  imported stored texture of the matching kind; `--texture -` clears it.
+- `auto`: recompute weights from every layer's slope/height/curvature rules
+  (normalised per cell; muted layers get 0).
+- `paint`: soft dab into one weight plane (`--x`, `--y`, `--radius`,
+  `--strength`).
+- `export`: writes `<prefix>-<layer>.png` weight PNGs, `<prefix>-preview.png`,
+  `<prefix>-packed-<n>.png` packed RGBA splat maps (four layers each),
+  `<prefix>-albedo.png`, `<prefix>-roughness.png` and `<prefix>-normal.png`
+  (combined tangent-space normal map). Default prefix `material`.
+
+## pad
+
+Flatten a circular flat pad into the terrain and protect it from erosion and
+carving. Pads are stored in the additive top-level `pads` header field.
+
+```bash
+terrane pad add --in hills.terrane --name camp --x 0.45 --y 0.5 --radius-m 120 --falloff-m 40 --json
+terrane pad list --in hills.terrane --json
+terrane pad remove --in hills.terrane --name camp --json
+```
+
+- `add`: `--name`, `--x`, `--y` (normalized tile coordinates), `--radius-m`
+  (flat radius), `--falloff-m` (blend falloff outside the flat radius, default
+  10), `--height-m` (absolute target height in metres; default is the terrain
+  height at the centre). An existing pad with the same name is replaced.
+- `list`: stored pads with centre, radii, target height and mean height delta.
+- `remove`: removes the stored pad; the terrain is not restored.
+
 ## texture
 
 Import PNG images into a project and list the stored textures. Textures are
@@ -373,16 +435,21 @@ terrane maps --in hills.terrane --out-dir maps --maps height,shaded,colour,albed
 
 Flags: `--in`, `--out-dir` (required), `--maps` (comma-separated: `height`,
 `shaded`, `colour`, `normal`, `albedo` (aliases `baked`, `material`), `flow`,
-`erosion`, `deposition`, `wetness`; default all), `--normal-strength`
+`erosion`, `deposition`, `wetness`, `sediment`; default all), `--format`
+(`png8` default, or `png16` for 16-bit scalar maps; 1.3.0), `--normal-strength`
 (`0..=16`, default 1.0; 1.1.0), `--grey` (grayscale for derivative maps
 instead of colour ramps), `--json`. Files are named `heightmap.png`,
 `shaded.png`, `colour.png`, `normal.png`, `albedo.png`, `flow.png`,
-`erosion.png`, `deposition.png`, `wetness.png`. The default map list is eight
-maps (plus `albedo.png` when the project has albedo layers or a splat map) and
-includes `normal.png` since 1.1.0. Flow, erosion, deposition and wetness need a
-prior hydraulic erosion run; otherwise the command fails with a message saying
-so. The normal map is OpenGL-convention tangent space: flat ground is
-`128,128,255`, red is east `+X`, green is north `+Y`.
+`erosion.png`, `deposition.png`, `wetness.png`, `sediment.png`. The default map
+list is nine maps (plus `albedo.png` when the project has albedo layers or a
+splat map) and includes `normal.png` since 1.1.0 and `sediment.png` since
+1.3.0. Flow, erosion, deposition, wetness and sediment need a prior hydraulic
+erosion run; when `--maps` is explicit the command fails with a message saying
+so, and with the default list the unavailable maps are skipped and listed.
+Sediment is derived deterministically from erosion, deposition and flow (no
+extra payload channel). With `--format png16`, scalar maps (including normal)
+are written as 16-bit PNGs. The normal map is OpenGL-convention tangent space:
+flat ground is `128,128,255`, red is east `+X`, green is north `+Y`.
 
 ## export
 
@@ -403,7 +470,8 @@ terrane export --in hills.terrane --out hills-geo.tif --format geotiff32 --map h
 ```
 
 Flags: `--in`, `--out`, `--format` (required; `png16`, `png8`, `raw16`, `raw32`,
-`obj`, `stl`, `exr16`, `exr32`, `tiff16`, `tiff32`, `geotiff16`, `geotiff32`),
+`obj`, `stl`, `gltf`, `glb`, `exr16`, `exr32`, `tiff16`, `tiff32`, `geotiff16`,
+`geotiff32`),
 `--map` (for `png8` and raster formats: `height`, `shaded`, `colour`, `normal`,
 `albedo`, `flow`, `erosion`, `deposition`, `wetness`; `albedo` writes the baked
 colour map; raster formats default to `height`), `--normal-strength`
@@ -430,6 +498,18 @@ maps; shaded, colour and normal are 8-bit values scaled to `0..1` in RGB.
 `tiff16` and `geotiff16` support height, shaded, colour and normal only. The JSON result adds
 `channels`, `sample`, `georeferenced`, `origin_x`, `origin_y` and `pixel_size`
 for raster formats. See [INTERCHANGE.md](INTERCHANGE.md) for headers and limits.
+
+Notes (1.3.0): `png8`/`png16` with `--map sediment` write the derived
+sediment map (`--map` accepts `height`, `shaded`, `colour`, `normal`, `albedo`,
+`flow`, `erosion`, `deposition`, `wetness`, `sediment`). `--format gltf` and
+`--format glb` export the whole scene as glTF 2.0: terrain mesh (POSITION,
+NORMAL, TEXCOORD_0, indices) with a PBR terrain material (baked albedo,
+roughness packed in G/B with metallic 0, combined tangent-space normal),
+every splat weight PNG and packed splat PNG as named images, and every placed
+object as its own node and mesh. `.gltf` uses a base64 data-URI buffer; `.glb`
+uses a binary chunk. `extras.terrane` records the splat and packed texture
+references and the JSON result reports `terrain_vertices`, `terrain_triangles`,
+`objects`, `images`, `materials` and `bytes`.
 
 ## render
 
@@ -484,7 +564,12 @@ terrane river remove --in hills.terrane --name main --json
 `river carve` flags: `--in`, `--out` (default overwrite input), `--name`
 (replaces a stored river with the same name), `--points` (`"x,y;x,y"` pairs,
 whitespace-separated pairs, or JSON `[[x,y],...]`; at least two points inside
-`0..=1`), `--width` (full channel width, metres), `--depth` (metres),
+`0..=1`) or `--path-file FILE` (JSON `[[x,y],...]`, GeoJSON LineString or CSV
+`x,y` lines; 1.3.0), `--width` (full channel width, metres), `--depth`
+(metres), `--width-profile` / `--depth-profile` (comma-separated per-point
+values in metres, one per path point; 1.3.0), `--protect-margin-m` (default 0),
+`--protect-feather-m` (default 12) and `--no-protect` (carving protects pads,
+the painted `protect` mask and existing roads by default; 1.3.0),
 `--bed-slope` (metres per metre, default 0.01), `--meander` (lateral amplitude,
 metres, default 0), `--meander-frequency` (cycles per 1000 m, default 2),
 `--meander-seed` (default 1), `--bank-falloff` (metres, default 25),
@@ -515,7 +600,9 @@ terrane road remove --in hills.terrane --name pass --json
 
 `road carve` flags: `--in`, `--out` (default overwrite input), `--name`
 (replaces a stored road with the same name), `--points` (same syntax as
-`river carve`), `--width` (surface width, metres), `--shoulder` (metres,
+`river carve`) or `--path-file`, `--width` (surface width, metres),
+`--protect-margin-m`, `--protect-feather-m`, `--no-protect` (protects pads,
+the painted `protect` mask and existing rivers by default; 1.3.0), `--shoulder` (metres,
 default 6), `--mode` (`cut`, `fill` or `both`; default `both`), `--max-cut-slope`
 and `--max-fill-slope` (rise per run, default 1), `--crown` (centre crown,
 metres, default 0.08), `--smoothing` (path profile smoothing distance, metres,
@@ -557,9 +644,11 @@ terrane object csg --in scene.terrane --op subtract --a towers --b terrain --jso
 
 Kinds are `box` (`--width`, `--depth`, `--height`), `cylinder` and `cone`
 (`--radius`, `--height`, optional `--segments` default 16), `obj` (Wavefront
-OBJ file via `--obj`) and `stl` (binary or ASCII STL file via `--stl`, 1.1.0;
-vertices deduplicated, at most 200,000 vertices and 400,000 triangles).
-Vertices and triangles are embedded in the project for `obj` and `stl`.
+OBJ file via `--obj`), `stl` (binary or ASCII STL file via `--stl`, 1.1.0;
+vertices deduplicated, at most 200,000 vertices and 400,000 triangles) and
+`gltf` (`.gltf` 2.0 or `.glb` file via `--gltf`, 1.3.0; node transforms baked,
+buffers from data URIs, external files, BIN chunks or embedded GLB data).
+Vertices and triangles are embedded in the project for `obj`, `stl` and `gltf`.
 Common flags: `--in`, `--out` (default overwrite input), `--name` (unique for
 `add`), `--position "x,y"` in normalized `0..=1` tile coordinates,
 `--rotation` (yaw degrees, default 0), `--scale` (default 1), `--offset`
@@ -573,7 +662,7 @@ of uniform `--scale`); rotation order is Y then X then Z. `object move` takes
 `--name` and any of `--position`, `--rotation`, `--rotation-x`,
 `--rotation-z`, `--scale`, `--scale-x`, `--scale-y`, `--scale-z`, `--offset`,
 `--snap`, `--no-snap`; omitted fields stay unchanged. Summaries include all
-transform fields plus `vertices` and `triangles` for `obj`/`stl` objects.
+transform fields plus `vertices` and `triangles` for `obj`/`stl`/`gltf` objects.
 
 `object duplicate --in FILE [--out FILE] --name NAME [--new-name NEW] [--json]`
 copies an object with its shape and transform under the default unique name

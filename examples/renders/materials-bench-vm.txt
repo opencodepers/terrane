@@ -1,0 +1,114 @@
+Terrane material, sediment, protection and glTF benchmarks
+Binary: terrane 1.3.0
+Host:   0xjdles9ii
+CPU:    Intel(R) Xeon(R) E-2386G CPU @ 3.50GHz (2 online CPUs)
+RAM:    3.8Gi
+Kernel: Linux 7.0.0-38-generic x86_64
+
+== Prepare 1024x1024 terrain with erosion maps (150000 droplets) ==
+hydraulic erosion 1024x1024, 150000 droplets                   8412 ms
+
+== Material layers (1024x1024, each edit saves the project) ==
+material add grass                                               76 ms
+material add rock                                                71 ms
+material add sand                                                84 ms
+material add snow                                                92 ms
+material add dirt                                               105 ms
+material paint one dab 1024x1024                                124 ms
+material auto weights (5 layers, slope/height/curvature)        169 ms
+material export (5 weights, preview, 2 packed, albedo, rough, normal)     1410 ms
+  .: 4096 bytes
+  ..: 4096 bytes
+  material-albedo.png: 1166242 bytes
+  material-dirt.png: 709780 bytes
+  material-grass.png: 655859 bytes
+  material-normal.png: 1959314 bytes
+  material-packed-0.png: 1676291 bytes
+  material-packed-1.png: 1046939 bytes
+  material-preview.png: 1290211 bytes
+  material-rock.png: 367229 bytes
+  material-roughness.png: 3026 bytes
+  material-sand.png: 3023 bytes
+  material-snow.png: 232139 bytes
+
+== Sediment and 16-bit maps (1024x1024) ==
+maps sediment PNG8 1024x1024                                    288 ms
+maps sediment PNG16 1024x1024                                   140 ms
+
+== Flat pad and protected carving (1024x1024) ==
+pad add flatten and protect (radius 260 m, falloff 120 m)       152 ms
+river carve protected (pad skipped)                             141 ms
+river carve GeoJSON path with width/depth profiles              188 ms
+
+== glTF scene export and import (1024x1024) ==
+export GLB whole scene (terrain, PBR maps, splats, objects)      328 ms
+  export report: {
+  "bytes": 19387064,
+  "channels": null,
+  "elapsed_ms": 259.07789799999995,
+  "format": "glb",
+  "georeferenced": null,
+  "input": "/tmp/terrane-bench-materials.fSMTsQ/pads.terrane",
+  "map": null,
+  "objects": 0,
+  "origin_x": null,
+  "origin_y": null,
+  "output": "/tmp/terrane-bench-materials.fSMTsQ/scene.glb",
+  "pixel_size": null,
+  "sample": null,
+  "scene": {
+    "bytes": 19387064,
+    "format": "glb",
+    "images": 10,
+    "materials": 2,
+    "objects": 0,
+    "splat_layers": 5,
+    "terrain_triangles": 232562,
+    "terrain_vertices": 116964
+  },
+  "stride": 3
+}
+export glTF whole scene (data-URI buffer)                       356 ms
+object add imported GLB scene (terrain mesh as object)           53 ms
+  import report: {
+  "command": "object add",
+  "has_erosion_maps": false,
+  "height": 1024,
+  "masks": 0,
+  "max": 0.5,
+  "mean": 0.5,
+  "meta": {
+    "height_scale_m": 1150.0,
+    "name": "import",
+    "sea_level_m": 0.0,
+    "seed": 1,
+    "world_size_m": 4096.0
+  },
+  "min": 0.5,
+  "object": {
+    "kind": {
+      "triangles": 232562,
+      "type": "gltf",
+      "vertices": 116964
+    },
+    "name": "scene",
+    "offset_m": 0.0,
+    "position": [
+      0.5,
+      0.5
+    ],
+    "rotation_deg": 0.0,
+    "rotation_x_deg": 0.0,
+    "rotation_z_deg": 0.0,
+    "scale": 1.0,
+    "scale_x": 1.0,
+    "scale_y": 1.0,
+    "scale_z": 1.0,
+    "snap_to_terrain": false
+  },
+  "objects": 1,
+  "output": "/tmp/terrane-bench-materials.fSMTsQ/import.terrane",
+  "size_bytes": 12628240,
+  "splat_materials": 0,
+  "width": 1024
+}

@@ -14,15 +14,26 @@ honoured at the receiving cell as well: deposition, till, snow and debris that
 would land on a protected cell is scaled to zero (debris passes through), so a
 fully protected cell's height never changes.
 
-## Protecting roads and rivers (1.1.0)
+## Protecting roads, rivers and pads (1.1.0, extended in 1.3.0)
 
 Carved rivers and roads resist later erosion through a `protect` corridor mask
-built from the stored path geometry:
+built from the stored path geometry. Since 1.3.0 the erosion protection mask
+also covers flat pads (`pads` header field), the stored mask named `protect`
+(hand-painted in the editor Protect tool or `terrane mask paint`), and river
+corridors use the maximum river width including `width_profile`. Carving uses a
+separate protection mask that covers pads, the painted `protect` mask and the
+opposite carved feature type (roads when carving rivers, rivers when carving
+roads) and never the feature being carved; `--no-protect` disables it.
 
-- **River corridor**: half the river `width` plus `bank_falloff`, with the same
-  polyline distance used by carving. Disabled rivers are skipped.
+- **River corridor**: half the river `width` (or profile maximum) plus
+  `bank_falloff`, with the same polyline distance used by carving. Disabled
+  rivers are skipped.
 - **Road corridor**: half the road `width` plus `shoulder`, using the road
   centreline. Disabled roads are skipped.
+- **Flat pads**: the pad radius plus `falloff_m`. Pad flattening happens when
+  `terrane pad add` or the editor Add pad action runs; the pad is then
+  protected.
+- **Painted mask**: the stored mask layer named `protect` (0..1 per cell).
 - **Margin and feather**: `margin_m` (default 0) widens every corridor and
   `feather_m` (default 12 m) sets the distance over which the mask fades from 1
   at the corridor edge to 0. The mask is 1 in the core, smoothsteps in the
@@ -44,7 +55,7 @@ terrane process fluvial --in road.terrane --out road.terrane --protect --protect
 
 `--protect-margin-m` and `--protect-feather-m` apply to `erode`, `thermal` and
 all six `process` operators; `--protect` requires at least one enabled stored
-river or road and fails with a clear message otherwise. `protect` is also a
+river, road, pad or `protect` mask and fails with a clear message otherwise. `protect` is also a
 mask generator kind (CLI, MCP, graph node) with `margin_m` and `feather_m`.
 MCP tools accept `protect`, `protect_margin_m` and `protect_feather_m` on
 `terrane_erode`, `terrane_thermal` and `terrane_process`. In the editor the

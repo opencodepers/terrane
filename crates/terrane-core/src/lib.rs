@@ -13,11 +13,13 @@ pub mod erosion;
 pub mod erosion_extra;
 pub mod format;
 pub mod generator;
+pub mod gltf;
 pub mod graph;
 pub mod heightfield;
 pub mod interchange;
 pub mod maps;
 pub mod mask;
+pub mod materials;
 pub mod mesh;
 pub mod noise;
 pub mod objects;
@@ -30,8 +32,9 @@ pub mod tile;
 
 pub use brush::{apply_brush, BrushReport, BrushStroke, BrushTool};
 pub use carve::{
-    carve_rivers, carve_roads, validate_rivers, validate_roads, CutFillMode, RiverCarveResult,
-    RiverReport, RiverSpec, RoadCarveResult, RoadReport, RoadSpec,
+    carve_rivers, carve_rivers_protected, carve_roads, carve_roads_protected, parse_river_path,
+    validate_rivers, validate_roads, CutFillMode, RiverCarveResult, RiverReport, RiverSpec,
+    RoadCarveResult, RoadReport, RoadSpec,
 };
 pub use color::{
     bake_color, AlbedoConfig, AlbedoKind, AlbedoLayer, BakedColor, BlendMode, LayerMask,
@@ -53,13 +56,22 @@ pub use erosion_extra::{
 };
 pub use format::{load, load_project, save, save_project, Project};
 pub use generator::{apply_op, apply_ops, generate, Generator, Op, OpInputs, Operand, Pipeline};
+pub use gltf::{
+    export_glb_scene, export_gltf_scene, export_scene, export_scene_maps, load_gltf_file,
+    parse_glb, parse_gltf, GltfExportReport,
+};
 pub use graph::{Connection, Endpoint, GraphOutput, Node, NodeGraph, NodeKind, Port, PortType};
-pub use heightfield::{Heightfield, Maps, Meta, Stats};
+pub use heightfield::{sediment_map, Heightfield, Maps, Meta, Stats};
 pub use interchange::write_raster_with_normal_strength;
 pub use interchange::{map_planes, write_raster, GeoRef, RasterFormat, RasterInfo};
 pub use mask::{
     apply_mask_op, apply_mask_op_sized, blend_generated_with_mask, load_mask_png, paint_mask,
     MaskCombine, MaskGenerator, MaskLayer, MaskOp, MaskPaintReport, SplatMap,
+};
+pub use materials::{
+    apply_auto_weights, auto_weights, bake_material_albedo, bake_material_normal,
+    bake_material_roughness, default_material_layers, ensure_materials, export_material_maps,
+    packed_splat_maps, validate_materials, MaterialLayer, PackedSplatMap,
 };
 pub use mesh::{export_obj, export_obj_scene, export_stl, export_stl_scene, mesh_stride};
 pub use objects::{
@@ -79,8 +91,9 @@ pub use prompt::{
     PROMPT_PLAN_VERSION,
 };
 pub use protect::{
-    combine_with_mask, protect_layer, protect_mask, protect_mask_grid, DEFAULT_PROTECT_FEATHER_M,
-    DEFAULT_PROTECT_MARGIN_M,
+    combine_with_mask, flatten_pads, painted_protect_mask, project_carve_protect_mask,
+    project_protect_mask, protect_layer, protect_mask, protect_mask_full, protect_mask_grid,
+    validate_pads, PadSpec, DEFAULT_PROTECT_FEATHER_M, DEFAULT_PROTECT_MARGIN_M,
 };
 
 /// Crate version, kept in step with the workspace version.

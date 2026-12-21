@@ -224,7 +224,10 @@ fn mapped_heightfield(w: usize, h: usize) -> Heightfield {
         deposition: (0..cells).map(|i| (i % 7) as f32 * 0.02).collect(),
         flow: (0..cells).map(|i| (i % 29) as f32 * 1.5).collect(),
         wetness: (0..cells).map(|i| (i % 5) as f32 / 5.0).collect(),
+        sediment: Vec::new(),
     };
+    hf.maps.sediment =
+        terrane_core::sediment_map(&hf.maps.erosion, &hf.maps.deposition, &hf.maps.flow, cells);
     hf.validate().unwrap();
     hf
 }
@@ -334,6 +337,7 @@ fn combine_rejects_mismatched_tiles() {
         deposition: vec![0.0; 256],
         flow: vec![0.0; 256],
         wetness: vec![0.0; 256],
+        sediment: vec![0.0; 256],
     };
     let err = combine_heightfield_tiles(&[a, mapped], 2, 1).unwrap_err();
     assert!(err.to_string().contains("no erosion maps"), "{err}");

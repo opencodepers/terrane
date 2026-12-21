@@ -56,6 +56,13 @@ pub enum MeshObjectKind {
         /// Triangle vertex indices into `vertices`.
         triangles: Vec<[u32; 3]>,
     },
+    /// Imported glTF 2.0 or GLB mesh (vertices and triangles embedded).
+    Gltf {
+        /// Vertex positions in local metres.
+        vertices: Vec<[f32; 3]>,
+        /// Triangle vertex indices into `vertices`.
+        triangles: Vec<[u32; 3]>,
+    },
 }
 
 /// A mesh object placed in the project.
@@ -227,6 +234,27 @@ pub const MAX_IMPORT_VERTICES: usize = 200_000;
 pub const MAX_IMPORT_TRIANGLES: usize = 400_000;
 
 /// Load a binary or ASCII STL file as a mesh object kind.
+/// Load a glTF 2.0 (`.gltf`) or GLB (`.glb`) file as an imported mesh object.
+///
+/// Supports embedded base64 buffers, external `.bin` buffers next to the
+/// `.gltf` file, GLB binary chunks, node transforms and the POSITION and index
+/// accessors of triangle primitives. Multiple nodes and primitives are merged
+/// into one mesh.
+pub fn load_gltf_file(path: &Path) -> Result<MeshObjectKind> {
+    crate::gltf::load_gltf_file(path)
+}
+
+/// Parse glTF 2.0 JSON text with an optional base directory for external
+/// buffers.
+pub fn parse_gltf(text: &str, base_dir: &Path) -> Result<MeshObjectKind> {
+    crate::gltf::parse_gltf(text, base_dir, None)
+}
+
+/// Parse a binary GLB container.
+pub fn parse_glb(bytes: &[u8], base_dir: &Path) -> Result<MeshObjectKind> {
+    crate::gltf::parse_glb(bytes, base_dir)
+}
+
 pub fn load_stl_file(path: &Path) -> Result<MeshObjectKind> {
     let bytes = std::fs::read(path)?;
     parse_stl(&bytes)
@@ -451,6 +479,7 @@ impl MeshObjectKind {
             MeshObjectKind::Cone { .. } => "cone",
             MeshObjectKind::Obj { .. } => "obj",
             MeshObjectKind::Stl { .. } => "stl",
+            MeshObjectKind::Gltf { .. } => "gltf",
         }
     }
 
@@ -501,6 +530,10 @@ impl MeshObjectKind {
                 triangles,
             }
             | MeshObjectKind::Stl {
+                vertices,
+                triangles,
+            }
+            | MeshObjectKind::Gltf {
                 vertices,
                 triangles,
             } => {
@@ -661,6 +694,10 @@ impl MeshObjectKind {
                 triangles,
             }
             | MeshObjectKind::Stl {
+                vertices,
+                triangles,
+            }
+            | MeshObjectKind::Gltf {
                 vertices,
                 triangles,
             } => (vertices.clone(), triangles.clone()),

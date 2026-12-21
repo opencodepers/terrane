@@ -95,6 +95,14 @@ pub struct RiverSpec {
     /// Flow-aligned bed ripple strength in `0..=1` (default 0.5).
     #[serde(default = "default_flow_detail")]
     pub flow_detail: f32,
+    /// Optional per-point channel width in metres along the path. When empty
+    /// the constant `width` is used. When set it must match `points.len()`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub width_profile: Vec<f32>,
+    /// Optional per-point carve depth in metres along the path. When empty the
+    /// constant `depth` is used. When set it must match `points.len()`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depth_profile: Vec<f32>,
     /// Disabled rivers stay in the project but are skipped by carving.
     #[serde(default = "default_true")]
     pub enabled: bool,
@@ -114,8 +122,30 @@ impl RiverSpec {
             meander_seed: default_seed(),
             bank_falloff: default_bank_falloff(),
             flow_detail: default_flow_detail(),
+            width_profile: Vec::new(),
+            depth_profile: Vec::new(),
             enabled: true,
         }
+    }
+
+    /// Set a per-point width profile (metres). Must match the point count.
+    pub fn with_width_profile(mut self, profile: Vec<f32>) -> Self {
+        self.width_profile = profile;
+        self
+    }
+
+    /// Set a per-point depth profile (metres). Must match the point count.
+    pub fn with_depth_profile(mut self, profile: Vec<f32>) -> Self {
+        self.depth_profile = profile;
+        self
+    }
+
+    /// Largest channel width in metres (constant width or profile maximum).
+    pub fn max_width(&self) -> f32 {
+        self.width_profile
+            .iter()
+            .copied()
+            .fold(self.width, f32::max)
     }
 
     /// Validate fields.
@@ -164,6 +194,37 @@ impl RiverSpec {
                 "river '{}' dimensions are unreasonably large",
                 self.name
             )));
+        }
+        for (label, profile, limit) in [
+            ("width_profile", &self.width_profile, 20000.0f32),
+            ("depth_profile", &self.depth_profile, 5000.0f32),
+        ] {
+            if !profile.is_empty() {
+                if profile.len() != self.points.len() {
+                    return Err(TerraneError::Invalid(format!(
+                        "river '{}' {label} has {} values, expected {} (one per point)",
+                        self.name,
+                        profile.len(),
+                        self.points.len()
+                    )));
+                }
+                if let Some((i, v)) = profile
+                    .iter()
+                    .enumerate()
+                    .find(|(_, v)| !v.is_finite() || **v <= 0.0)
+                {
+                    return Err(TerraneError::Invalid(format!(
+                        "river '{}' {label} value at index {i} must be positive, got {v}",
+                        self.name
+                    )));
+                }
+                if let Some(v) = profile.iter().copied().find(|v| *v > limit) {
+                    return Err(TerraneError::Invalid(format!(
+                        "river '{}' {label} value {v} is unreasonably large",
+                        self.name
+                    )));
+                }
+            }
         }
         Ok(())
     }
@@ -534,8 +595,22 @@ pub fn carve_rivers(
     rivers: &[RiverSpec],
     mask_name: Option<&str>,
 ) -> Result<RiverCarveResult> {
+    carve_rivers_protected(hf, rivers, mask_name, None)
+}
+
+/// Carve rivers while respecting a per-cell protection mask in `0..=1`.
+///
+/// A protected cell (`protect[i] == 1`) is never changed by the carve; values
+/// between 0 and 1 scale the carve strength. Pass `None` for no protection.
+pub fn carve_rivers_protected(
+    hf: &mut Heightfield,
+    rivers: &[RiverSpec],
+    mask_name: Option<&str>,
+    protect: Option<&[f32]>,
+) -> Result<RiverCarveResult> {
     hf.validate()?;
     validate_rivers(rivers)?;
+    validate_protect_arg(protect, hf.cells(), "carve")?;
     let mask_label = smooth_mask_name(mask_name)?;
     let w = hf.width;
     let h = hf.height;
@@ -556,10 +631,21 @@ pub fn carve_rivers(
         }
         let start = river.points[0];
         let start_m = sample_height(hf, start[0], start[1]) * hs;
-        let half = river.width * 0.5;
+        let max_width = river.max_width();
+        let half_max = max_width * 0.5;
         let bank = river.bank_falloff;
-        let reach = half + bank;
-        let step = (half * 0.35).max(world / 1024.0).max(0.05);
+        let reach = half_max + bank;
+        let step = (half_max * 0.35).max(world / 1024.0).max(0.05);
+        let total_len: f32 = river
+            .points
+            .windows(2)
+            .map(|p| {
+                let dx = (p[1][0] - p[0][0]) * world;
+                let dy = (p[1][1] - p[0][1]) * world;
+                (dx * dx + dy * dy).sqrt()
+            })
+            .sum::<f32>()
+            .max(1e-6);
         let samples = resample_path(
             &river.points,
             world,
@@ -592,15 +678,24 @@ pub fn carve_rivers(
                 let px = x as f32 * cell_x;
                 let py = y as f32 * cell_y;
                 let (d, s) = nearest_on_path(&samples, px, py);
-                if d >= reach {
+                let along = (s / total_len).clamp(0.0, 1.0);
+                let width = profile_value(&river.width_profile, river.width, along);
+                let depth = profile_value(&river.depth_profile, river.depth, along);
+                let half = width * 0.5;
+                let reach_here = half + bank;
+                if d >= reach_here {
                     continue;
                 }
                 // Coverage fades over the banks; core is flat over the inner 55%.
-                let cover = 1.0 - smoothstep(half, reach, d);
+                let mut cover = 1.0 - smoothstep(half, reach_here, d);
+                if let Some(p) = protect {
+                    let keep = (1.0 - p[y * w + x].clamp(0.0, 1.0)).clamp(0.0, 1.0);
+                    cover *= keep;
+                }
                 if cover <= 0.0 {
                     continue;
                 }
-                let bed_m = start_m - river.bed_slope * s - river.depth;
+                let bed_m = start_m - river.bed_slope * s - depth;
                 // Flow-aligned ripples: low frequency along s, higher across.
                 let ripple = if river.flow_detail > 0.0 {
                     let n = fbm2(
@@ -611,7 +706,7 @@ pub fn carve_rivers(
                         2.0,
                         0.5,
                     );
-                    n * river.depth.max(river.width * 0.05) * 0.16 * river.flow_detail
+                    n * depth.max(width * 0.05) * 0.16 * river.flow_detail
                 } else {
                     0.0
                 };
@@ -670,8 +765,22 @@ pub fn carve_roads(
     roads: &[RoadSpec],
     mask_name: Option<&str>,
 ) -> Result<RoadCarveResult> {
+    carve_roads_protected(hf, roads, mask_name, None)
+}
+
+/// Carve roads while respecting a per-cell protection mask in `0..=1`.
+///
+/// A protected cell (`protect[i] == 1`) is never changed by the carve; values
+/// between 0 and 1 scale the carve strength. Pass `None` for no protection.
+pub fn carve_roads_protected(
+    hf: &mut Heightfield,
+    roads: &[RoadSpec],
+    mask_name: Option<&str>,
+    protect: Option<&[f32]>,
+) -> Result<RoadCarveResult> {
     hf.validate()?;
     validate_roads(roads)?;
+    validate_protect_arg(protect, hf.cells(), "carve")?;
     let mask_label = smooth_mask_name(mask_name)?;
     let w = hf.width;
     let h = hf.height;
@@ -829,6 +938,14 @@ pub fn carve_roads(
                     CutFillMode::Fill => target_n = target_n.max(before_n),
                     CutFillMode::Both => {}
                 }
+                if let Some(p) = protect {
+                    let keep = (1.0 - p[i].clamp(0.0, 1.0)).clamp(0.0, 1.0);
+                    if keep <= 0.0 {
+                        continue;
+                    }
+                    target_n = before_n + (target_n - before_n) * keep;
+                    mask_val *= keep;
+                }
                 let delta_m = (target_n - before_n) * hs;
                 if delta_m > 1e-5 {
                     fill_cells += 1;
@@ -880,4 +997,115 @@ fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     }
     let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+fn validate_protect_arg(protect: Option<&[f32]>, cells: usize, label: &str) -> Result<()> {
+    if let Some(p) = protect {
+        if p.len() != cells {
+            return Err(TerraneError::Invalid(format!(
+                "{label} protect mask has {} values, expected {cells}",
+                p.len()
+            )));
+        }
+        if let Some((i, v)) = p.iter().enumerate().find(|(_, v)| !v.is_finite()) {
+            return Err(TerraneError::Invalid(format!(
+                "{label} protect mask value at index {i} is not finite ({v})"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Value of an optional per-point profile at normalized path position `t`.
+/// Empty profile returns `default`; a one-point profile is constant.
+pub(crate) fn profile_value(profile: &[f32], default: f32, t: f32) -> f32 {
+    if profile.is_empty() {
+        return default;
+    }
+    if profile.len() == 1 {
+        return profile[0];
+    }
+    let t = t.clamp(0.0, 1.0) * (profile.len() - 1) as f32;
+    let lo = (t.floor() as usize).min(profile.len() - 1);
+    let hi = (lo + 1).min(profile.len() - 1);
+    let f = t - lo as f32;
+    profile[lo] + (profile[hi] - profile[lo]) * f
+}
+
+/// Parse an imported river path from text.
+///
+/// Accepts a JSON array of `[x, y]` pairs (or an object with a `points`
+/// array), GeoJSON `LineString` coordinates, or one `x,y` pair per line in
+/// CSV text (blank lines and lines starting with `#` are skipped). Coordinates
+/// stay normalized `0..=1`.
+pub fn parse_river_path(text: &str) -> Result<Vec<[f32; 2]>> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err(TerraneError::Invalid(
+            "river path file is empty".to_string(),
+        ));
+    }
+    let mut points: Vec<[f32; 2]> = Vec::new();
+    if trimmed.starts_with('{') || trimmed.starts_with('[') {
+        let value: serde_json::Value = serde_json::from_str(trimmed)
+            .map_err(|e| TerraneError::Invalid(format!("invalid river path JSON: {e}")))?;
+        let coords: &Vec<serde_json::Value> = if let Some(arr) = value.as_array() {
+            arr
+        } else if let Some(arr) = value.get("points").and_then(|p| p.as_array()) {
+            arr
+        } else if let Some(arr) = value.get("coordinates").and_then(|c| c.as_array()) {
+            arr
+        } else if let Some(arr) = value
+            .get("geometry")
+            .and_then(|g| g.get("coordinates"))
+            .and_then(|c| c.as_array())
+        {
+            arr
+        } else {
+            return Err(TerraneError::Invalid(
+                "river path JSON must be an array of [x, y] pairs or a GeoJSON LineString"
+                    .to_string(),
+            ));
+        };
+        for (i, item) in coords.iter().enumerate() {
+            let pair = item.as_array().ok_or_else(|| {
+                TerraneError::Invalid(format!("river path point {i} is not a [x, y] pair"))
+            })?;
+            if pair.len() < 2 {
+                return Err(TerraneError::Invalid(format!(
+                    "river path point {i} needs at least two numbers"
+                )));
+            }
+            let x = pair[0].as_f64().ok_or_else(|| {
+                TerraneError::Invalid(format!("river path point {i} x is not a number"))
+            })?;
+            let y = pair[1].as_f64().ok_or_else(|| {
+                TerraneError::Invalid(format!("river path point {i} y is not a number"))
+            })?;
+            points.push([x as f32, y as f32]);
+        }
+    } else {
+        for (lineno, line) in trimmed.lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let mut parts = line.split([',', ';', ' ', '\t']).filter(|p| !p.is_empty());
+            let x = parts.next().ok_or_else(|| {
+                TerraneError::Invalid(format!("river path line {} is empty", lineno + 1))
+            })?;
+            let y = parts.next().ok_or_else(|| {
+                TerraneError::Invalid(format!("river path line {} needs x,y", lineno + 1))
+            })?;
+            let x: f32 = x.parse().map_err(|_| {
+                TerraneError::Invalid(format!("river path line {} x is not a number", lineno + 1))
+            })?;
+            let y: f32 = y.parse().map_err(|_| {
+                TerraneError::Invalid(format!("river path line {} y is not a number", lineno + 1))
+            })?;
+            points.push([x, y]);
+        }
+    }
+    validate_points(&points, "river")?;
+    Ok(points)
 }

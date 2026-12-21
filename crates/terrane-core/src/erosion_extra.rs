@@ -7,7 +7,7 @@
 //! energy or debris transport) and `wetness` (a normalized 0..1 process map).
 //! Each operator validates a per-cell mask in `0..=1` when one is given.
 
-use crate::heightfield::Heightfield;
+use crate::heightfield::{sediment_map, Heightfield};
 use crate::noise::{hash2, smoothstep};
 use crate::{Result, TerraneError};
 use rayon::prelude::*;
@@ -400,6 +400,12 @@ pub fn erode_fluvial_masked(
     hf.maps.erosion = erosion;
     hf.maps.deposition = deposition;
     hf.maps.flow = flow;
+    hf.maps.sediment = sediment_map(
+        &hf.maps.erosion,
+        &hf.maps.deposition,
+        &hf.maps.flow,
+        hf.cells(),
+    );
     let (eroded_cells, deposited_cells, max_erosion, max_deposition, te, td) =
         totals(&hf.maps.erosion, &hf.maps.deposition);
     Ok(ProcessReport {
@@ -661,6 +667,12 @@ pub fn erode_coastal_masked(
     hf.maps.erosion = erosion;
     hf.maps.deposition = deposition;
     hf.maps.flow = flow;
+    hf.maps.sediment = sediment_map(
+        &hf.maps.erosion,
+        &hf.maps.deposition,
+        &hf.maps.flow,
+        hf.cells(),
+    );
     let (eroded_cells, deposited_cells, max_erosion, max_deposition, te, td) =
         totals(&hf.maps.erosion, &hf.maps.deposition);
     Ok(ProcessReport {
@@ -820,6 +832,12 @@ pub fn erode_wind_masked(
     hf.maps.erosion = erosion;
     hf.maps.deposition = deposition;
     hf.maps.flow = flow;
+    hf.maps.sediment = sediment_map(
+        &hf.maps.erosion,
+        &hf.maps.deposition,
+        &hf.maps.flow,
+        hf.cells(),
+    );
     let (eroded_cells, deposited_cells, max_erosion, max_deposition, te, td) =
         totals(&hf.maps.erosion, &hf.maps.deposition);
     Ok(ProcessReport {
@@ -988,6 +1006,12 @@ pub fn erode_glacial_masked(
     hf.maps.erosion = erosion;
     hf.maps.deposition = deposition;
     hf.maps.flow = flow;
+    hf.maps.sediment = sediment_map(
+        &hf.maps.erosion,
+        &hf.maps.deposition,
+        &hf.maps.flow,
+        hf.cells(),
+    );
     let (eroded_cells, deposited_cells, max_erosion, max_deposition, te, td) =
         totals(&hf.maps.erosion, &hf.maps.deposition);
     Ok(ProcessReport {
@@ -1220,6 +1244,12 @@ pub fn accumulate_snow_masked(
     hf.maps.erosion = scour_total;
     hf.maps.deposition = deposition;
     hf.maps.flow = flux_total;
+    hf.maps.sediment = sediment_map(
+        &hf.maps.erosion,
+        &hf.maps.deposition,
+        &hf.maps.flow,
+        hf.cells(),
+    );
     let (eroded_cells, deposited_cells, max_erosion, max_deposition, te, td) =
         totals(&hf.maps.erosion, &hf.maps.deposition);
     Ok(ProcessReport {
@@ -1426,6 +1456,12 @@ pub fn erode_debris_masked(
     hf.maps.erosion = erosion;
     hf.maps.deposition = deposition;
     hf.maps.flow = flow;
+    hf.maps.sediment = sediment_map(
+        &hf.maps.erosion,
+        &hf.maps.deposition,
+        &hf.maps.flow,
+        hf.cells(),
+    );
     let (eroded_cells, deposited_cells, max_erosion, max_deposition, te, td) =
         totals(&hf.maps.erosion, &hf.maps.deposition);
     Ok(ProcessReport {

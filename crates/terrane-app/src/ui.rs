@@ -17,6 +17,7 @@ struct Uniforms {
 @group(0) @binding(3) var samp_nearest: sampler;
 @group(0) @binding(4) var samp_linear: sampler;
 @group(0) @binding(5) var icon_tex: texture_2d<f32>;
+@group(0) @binding(6) var thumb_tex: texture_2d<f32>;
 
 struct Instance {
   @location(0) p0: vec2<f32>,
@@ -63,6 +64,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   if (in.mode < 2.5) {
     return vec4<f32>(sc, 1.0);
   }
+  if (in.mode < 3.5) {
+    let th = textureSample(thumb_tex, samp_linear, in.uv).rgb;
+    return vec4<f32>(th, 1.0);
+  }
   let ia = textureSample(icon_tex, samp_linear, in.uv).r;
   return vec4<f32>(in.color.rgb, in.color.a * ia);
 }
@@ -104,6 +109,8 @@ pub struct UiRenderer {
     uniform_buf: wgpu::Buffer,
     font_tex: wgpu::Texture,
     icon_tex: wgpu::Texture,
+    thumb_tex: wgpu::Texture,
+    thumb_view: wgpu::TextureView,
     scene_tex: wgpu::Texture,
     scene_view: wgpu::TextureView,
     scene_size: (u32, u32),
@@ -195,6 +202,8 @@ impl UiRenderer {
         );
         let scene_tex = create_scene_texture(device, 2, 2);
         let scene_view = scene_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let thumb_tex = create_thumb_texture(device);
+        let thumb_view = thumb_tex.create_view(&wgpu::TextureViewDescriptor::default());
         let uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ui screen uniform"),
             size: std::mem::size_of::<ScreenUniform>() as u64,
@@ -231,6 +240,7 @@ impl UiRenderer {
                 sampler_entry(3),
                 sampler_entry(4),
                 texture_entry(5),
+                texture_entry(6),
             ],
         });
         let bind_group = make_bind_group(
@@ -242,6 +252,7 @@ impl UiRenderer {
             &sampler_nearest,
             &sampler_linear,
             &icon_tex,
+            &thumb_view,
         );
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("ui shader"),
@@ -323,6 +334,8 @@ impl UiRenderer {
             uniform_buf,
             font_tex,
             icon_tex,
+            thumb_tex,
+            thumb_view,
             scene_tex,
             scene_view,
             scene_size: (2, 2),
@@ -362,6 +375,7 @@ impl UiRenderer {
                 &self.sampler_nearest,
                 &self.sampler_linear,
                 &self.icon_tex,
+                &self.thumb_view,
             );
         }
         &self.scene_view
@@ -483,6 +497,60 @@ impl UiRenderer {
         });
     }
 
+    /// Upload a full 512x512 RGBA8 thumbnail/map atlas into the secondary UI
+    /// texture (used for material weight thumbnails and the map viewer).
+    pub fn update_thumb(&mut self, queue: &wgpu::Queue, data: &[u8]) {
+        if data.len() != 512 * 512 * 4 {
+            return;
+        }
+        queue.write_texture(
+            wgpu::ImageCopyTexture {
+                texture: &self.thumb_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            data,
+            wgpu::ImageDataLayout {
+                offset: 0,
+                bytes_per_row: Some(512 * 4),
+                rows_per_image: Some(512),
+            },
+            wgpu::Extent3d {
+                width: 512,
+                height: 512,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+
+    /// Draw a textured rectangle from the thumbnail atlas using UV coordinates
+    /// (`u0, v0` top-left to `u1, v1` bottom-right).
+    #[allow(clippy::too_many_arguments)]
+    pub fn thumb_quad(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        u0: f32,
+        v0: f32,
+        u1: f32,
+        v1: f32,
+    ) {
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        self.quad(
+            [x, y],
+            [x + w, y],
+            [x, y + h],
+            [u0, v0, u1, v1],
+            [1.0, 1.0, 1.0, 1.0],
+            3.0,
+        );
+    }
+
     /// Draw the viewport image into a rectangle.
     pub fn image(&mut self, x: f32, y: f32, w: f32, h: f32) {
         if w <= 0.0 || h <= 0.0 {
@@ -554,7 +622,7 @@ impl UiRenderer {
     /// Draw a real Octicon from the icon atlas at `size` px (top-left at x, y).
     pub fn icon(&mut self, name: &str, x: f32, y: f32, size: f32, color: [f32; 4]) {
         if let Some(uv) = icons::atlas().uv(name) {
-            self.quad([x, y], [x + size, y], [x, y + size], uv, color, 3.0);
+            self.quad([x, y], [x + size, y], [x, y + size], uv, color, 4.0);
         }
     }
 
@@ -826,6 +894,23 @@ fn create_scene_texture(device: &wgpu::Device, width: u32, height: u32) -> wgpu:
     })
 }
 
+fn create_thumb_texture(device: &wgpu::Device) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("ui thumbnail atlas"),
+        size: wgpu::Extent3d {
+            width: 512,
+            height: 512,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    })
+}
+
 fn create_instance_buf(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("ui instances"),
@@ -845,6 +930,7 @@ fn make_bind_group(
     sampler_nearest: &wgpu::Sampler,
     sampler_linear: &wgpu::Sampler,
     icon_tex: &wgpu::Texture,
+    thumb_view: &wgpu::TextureView,
 ) -> wgpu::BindGroup {
     let font_view = font_tex.create_view(&wgpu::TextureViewDescriptor::default());
     let icon_view = icon_tex.create_view(&wgpu::TextureViewDescriptor::default());
@@ -875,6 +961,10 @@ fn make_bind_group(
             wgpu::BindGroupEntry {
                 binding: 5,
                 resource: wgpu::BindingResource::TextureView(&icon_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: wgpu::BindingResource::TextureView(thumb_view),
             },
         ],
     })

@@ -211,12 +211,17 @@ pub fn map_planes_with_normal_strength(
             }
             Ok((vec!["R", "G", "B"], vec![r, g, b]))
         }
-        MapKind::Flow | MapKind::Erosion | MapKind::Deposition | MapKind::Wetness => {
+        MapKind::Flow
+        | MapKind::Erosion
+        | MapKind::Deposition
+        | MapKind::Wetness
+        | MapKind::Sediment => {
             let values: &[f32] = match kind {
                 MapKind::Flow => &hf.maps.flow,
                 MapKind::Erosion => &hf.maps.erosion,
                 MapKind::Deposition => &hf.maps.deposition,
                 MapKind::Wetness => &hf.maps.wetness,
+                MapKind::Sediment => &hf.maps.sediment,
                 _ => unreachable!(),
             };
             if values.len() != cells {

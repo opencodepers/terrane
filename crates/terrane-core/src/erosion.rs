@@ -11,7 +11,7 @@
 //! snapshot and computes the net material change per cell from the eight
 //! neighbours (a gather formulation), so it is parallel and deterministic.
 
-use crate::heightfield::Heightfield;
+use crate::heightfield::{sediment_map, Heightfield};
 use crate::noise::{fbm2, rand_f32, smoothstep};
 use crate::{Result, TerraneError};
 use rayon::prelude::*;
@@ -549,6 +549,7 @@ pub fn erode_hydraulic_masked(
     hf.maps.deposition = deposition;
     hf.maps.flow = flow;
     hf.maps.wetness = wetness;
+    hf.maps.sediment = sediment_map(&hf.maps.erosion, &hf.maps.deposition, &hf.maps.flow, cells);
 
     Ok(ErosionReport {
         droplets: params.droplets,

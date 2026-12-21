@@ -3,8 +3,9 @@
 Terrane includes a Model Context Protocol server so AI clients and editors can
 drive terrain generation, erosion, node graphs, brush edits, masks, splats,
 textures, the albedo layer stack, colour-map baking, river and road carving,
-mesh objects, prompt-to-heightmap plans, interchange exports, tiled builds and
-rendering without the CLI. There are 49 tools.
+mesh objects, material layers, flat pads, glTF/GLB scenes, prompt-to-heightmap
+plans, interchange exports, tiled builds and rendering without the CLI. There
+are 61 tools.
 
 Start it with either binary:
 
@@ -23,7 +24,7 @@ stdout. The protocol version reported by `initialize` is `2024-11-05`.
 - `notifications/initialized` is accepted silently (no response for a
   notification without an `id`).
 - `ping` returns an empty result object.
-- `tools/list` returns forty-six tools, each with a JSON input schema.
+- `tools/list` returns sixty-one tools, each with a JSON input schema.
 - `tools/call` takes `{"name": "...", "arguments": {...}}` and returns
   `content`: a `text` block with pretty JSON, plus for `terrane_render` and
   `terrane_tile_render` (when `mosaic` is given) an `image` block with base64
@@ -78,7 +79,7 @@ Run hydraulic erosion and store erosion, deposition, flow and wetness maps.
 | `droplets`, `seed`, `max_steps`, `wave_size` | integer | Droplet count and controls |
 | `inertia`, `capacity`, `erosion_rate`, `deposition_rate`, `evaporation`, `gravity`, `min_slope`, `brush_radius` | number | Erosion parameters |
 | `mask` | string | Stored mask layer name or grayscale mask PNG |
-| `protect` | boolean | Protect stored river and road corridors (1.1.0); requires an enabled river or road |
+| `protect` | boolean | Protect rivers, roads, flat pads and the painted `protect` mask (1.1.0; pads and painted mask since 1.3.0); requires at least one enabled source |
 | `protect_margin_m`, `protect_feather_m` | number | Protection corridor margin (default 0) and feather (default 12) in metres |
 
 ### terrane_thermal
@@ -698,7 +699,7 @@ Run one of six extended deterministic processes on a `.terrane` project schema v
 Required arguments: `input`, `output`, `operator` (`fluvial`, `coastal`,
 `wind`, `glacial`, `snow`, `debris`). Optional: `mask` (stored mask layer
 name or grayscale PNG path), `protect`, `protect_margin_m`, `protect_feather_m`
-(protect stored river and road corridors; 1.1.0), `seed` (default: project
+(protect rivers, roads, flat pads and the painted `protect` mask; 1.1.0, extended 1.3.0), `seed` (default: project
 metadata seed), `iterations`, and the operator parameters with the same names as the CLI long
 flags in snake_case (`precipitation`, `erodibility`, `m`, `n`, `dt`,
 `deposition_rate`, `max_incision`, `sea_level`, `wave_azimuth_deg`,
@@ -735,6 +736,94 @@ deterministic fuel limit; a trap, non-zero status or non-finite output returns
 `isError: true` and leaves the output unwritten. ABI and limits are in
 [PLUGINS.md](PLUGINS.md).
 
+## Material layers, pads and glTF (1.3.0)
+
+### terrane_material_list
+
+List material layers of a project: `colour`, `roughness`, colour/roughness/normal
+texture names, `muted`, slope/height/curvature weight rules, `tiling` and
+weight-plane statistics. Arguments: `in`.
+
+### terrane_material_add
+
+Add a material layer and its weight plane (creates the splat map when missing).
+Arguments: `in`, `out` (optional), `name` (unique, no `:`).
+
+### terrane_material_remove
+
+Remove a material layer and its weight plane; at least one material must
+remain. Arguments: `in`, `out` (optional), `name`.
+
+### terrane_material_move
+
+Move a layer and its weight plane to a 0-based index. Arguments: `in`, `out`
+(optional), `name`, `to`.
+
+### terrane_material_mute
+
+Mute or unmute a layer (muted layers get zero automatic weight and are skipped
+when baking). Arguments: `in`, `out` (optional), `name`, `muted` (boolean).
+
+### terrane_material_texture
+
+Attach or clear a stored texture on a layer. Arguments: `in`, `out` (optional),
+`name`, `kind` (`albedo`, `roughness` or `normal`), `texture` (stored texture
+name, or `null`/omitted to clear). The texture must already be imported with
+`terrane_texture_import` and have the matching kind.
+
+### terrane_material_auto
+
+Generate splat weights automatically from every layer's slope/height/curvature
+rules and store them (normalised per cell). Arguments: `in`, `out` (optional).
+
+### terrane_material_paint
+
+Paint a soft dab into one material weight plane with the splat brush (weights
+normalised across all materials). Arguments: `in`, `out` (optional),
+`material`, `x`, `y`, `radius`, `strength`.
+
+### terrane_material_export
+
+Export material maps. Arguments: `in`, `out_dir`, `prefix` (default
+`material`). Writes `<prefix>-<layer>.png` weight PNGs, `<prefix>-preview.png`,
+`<prefix>-packed-<n>.png` packed RGBA splat maps (four layers per image),
+`<prefix>-albedo.png`, `<prefix>-roughness.png` and `<prefix>-normal.png`
+(combined tangent-space normal map). Result lists the written `files`.
+
+### terrane_pad_add
+
+Flatten a circular flat pad into the terrain and store it; pads are protected
+from erosion and later carving. Arguments: `in`, `out` (optional), `name`,
+`x`, `y`, `radius_m`, `falloff_m` (default 10), `height_m` (optional absolute
+target height in metres; default terrain height at the centre).
+
+### terrane_pad_list
+
+List stored flat pads. Arguments: `in`.
+
+### terrane_pad_remove
+
+Remove a stored flat pad by name; the heightfield is not restored. Arguments:
+`in`, `out` (optional), `name`.
+
+### Material, pad and glTF arguments on existing tools (1.3.0)
+
+- `terrane_maps` accepts `sediment` in `maps` and `bits: 16` to write scalar
+  maps (height, shaded, flow, erosion, deposition, wetness, sediment) as 16-bit
+  grayscale PNGs.
+- `terrane_export` accepts `format: "gltf"` and `"glb"` for whole-scene glTF
+  2.0 export (terrain mesh, baked PBR material, splat weight and packed splat
+  images, placed objects), and `map: "sediment"` for raster formats.
+- `terrane_river_carve` accepts `path_file` (JSON, GeoJSON LineString or CSV),
+  `width_profile` and `depth_profile` arrays plus `protect_margin_m`,
+  `protect_feather_m` and `no_protect`; `terrane_road_carve` accepts the same
+  protection arguments. Carving protects pads, the painted `protect` mask and
+  the opposite feature type by default.
+- `terrane_erode`, `terrane_thermal` and `terrane_process` protection covers
+  rivers, roads, flat pads and the painted `protect` mask.
+- `terrane_object_add` accepts `kind: "gltf"` or `"glb"` with `gltf_path` to a
+  `.gltf` 2.0 or `.glb` file; node transforms are baked into the mesh.
+
 ## Validation and errors
 
 Each tool checks argument types, required fields, enum values and numeric ranges
@@ -746,8 +835,8 @@ before doing work. Examples of error text returned with `isError: true`:
 - `file format error: CRC32 checksum mismatch ...`
 - `map 'flow' is not available: run hydraulic erosion first ...`
 
-The protocol test suite (`crates/terrane-mcp/tests/protocol.rs`, 49 tests)
-covers initialization, ping, tool listing and schemas for all 49 tools, every
+The protocol test suite (`crates/terrane-mcp/tests/protocol.rs`, 57 tests)
+covers initialization, ping, tool listing and schemas for all 61 tools, every
 tool's happy path, graph validation and execution, brush edits, mask, splat,
 texture and albedo tools, river and road carving with masks, mesh object add,
 list, move, remove, OBJ import and scene export, deterministic colour-map
@@ -756,7 +845,9 @@ rejection, default-off network checks, deterministic apply, v2/v3/v4/v5 to schem
 project upgrades and migration and bad arguments, unknown tools and methods, parse errors and
 notifications. Limits: the MCP server does not expose the interactive editor
 or EXR/TIFF textures; material channels reach rendered images through the
-bake and the renderer, and renders on this VM use llvmpipe. The model path was
+bake and the renderer, and renders on this VM use llvmpipe. Material layers,
+pads and glTF export are exposed through the tools above; the editor Material
+layers panel, Map viewer and Protect tool are editor-only. The model path was
 tested against a mock local HTTP server, not a real local LLM. The process
 and plugin tools were tested end to end including hostile plugin rejection;
 the `wasmi` sandbox is an interpreter with memory and fuel limits, not a

@@ -32,6 +32,8 @@ pub enum MapKind {
     Deposition,
     /// 8-bit wetness map.
     Wetness,
+    /// 8-bit sediment map (deposited material plus settled suspended fines).
+    Sediment,
 }
 
 impl MapKind {
@@ -46,8 +48,9 @@ impl MapKind {
             "erosion" => Ok(MapKind::Erosion),
             "deposition" => Ok(MapKind::Deposition),
             "wetness" | "wet" => Ok(MapKind::Wetness),
+            "sediment" | "silt" => Ok(MapKind::Sediment),
             other => Err(TerraneError::Invalid(format!(
-                "unknown map '{other}' (choose height, shaded, colour, normal, flow, erosion, deposition, wetness)"
+                "unknown map '{other}' (choose height, shaded, colour, normal, flow, erosion, deposition, wetness, sediment)"
             ))),
         }
     }
@@ -63,6 +66,7 @@ impl MapKind {
             MapKind::Erosion => "erosion",
             MapKind::Deposition => "deposition",
             MapKind::Wetness => "wetness",
+            MapKind::Sediment => "sediment",
         }
     }
 }
@@ -129,6 +133,75 @@ pub fn write_gray16_be(path: &Path, width: usize, height: usize, data: &[u8]) ->
         png::BitDepth::Sixteen,
         data,
     )
+}
+
+/// Write an 8-bit RGBA PNG.
+pub fn write_rgba8(path: &Path, width: usize, height: usize, data: &[u8]) -> Result<()> {
+    if data.len() != width * height * 4 {
+        return Err(TerraneError::Invalid(format!(
+            "RGBA buffer has {} bytes, expected {}",
+            data.len(),
+            width * height * 4
+        )));
+    }
+    write_png(
+        path,
+        width as u32,
+        height as u32,
+        png::ColorType::Rgba,
+        png::BitDepth::Eight,
+        data,
+    )
+}
+
+/// Encode 8-bit RGBA pixels as PNG bytes in memory.
+pub fn encode_rgba8_png(width: usize, height: usize, data: &[u8]) -> Result<Vec<u8>> {
+    if data.len() != width * height * 4 {
+        return Err(TerraneError::Invalid(format!(
+            "RGBA buffer has {} bytes, expected {}",
+            data.len(),
+            width * height * 4
+        )));
+    }
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, width as u32, height as u32);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder
+        .write_header()
+        .map_err(|e| TerraneError::Png(format!("{e}")))?;
+    writer
+        .write_image_data(data)
+        .map_err(|e| TerraneError::Png(format!("{e}")))?;
+    writer
+        .finish()
+        .map_err(|e| TerraneError::Png(format!("{e}")))?;
+    Ok(out)
+}
+
+/// Encode 8-bit RGB pixels as PNG bytes in memory.
+pub fn encode_rgb8_png(width: usize, height: usize, data: &[u8]) -> Result<Vec<u8>> {
+    if data.len() != width * height * 3 {
+        return Err(TerraneError::Invalid(format!(
+            "RGB buffer has {} bytes, expected {}",
+            data.len(),
+            width * height * 3
+        )));
+    }
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, width as u32, height as u32);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder
+        .write_header()
+        .map_err(|e| TerraneError::Png(format!("{e}")))?;
+    writer
+        .write_image_data(data)
+        .map_err(|e| TerraneError::Png(format!("{e}")))?;
+    writer
+        .finish()
+        .map_err(|e| TerraneError::Png(format!("{e}")))?;
+    Ok(out)
 }
 
 /// Write an 8-bit RGB PNG.
@@ -293,6 +366,13 @@ pub fn map_gray(hf: &Heightfield, kind: MapKind) -> Result<Vec<u8>> {
         MapKind::Erosion => Some(&hf.maps.erosion),
         MapKind::Deposition => Some(&hf.maps.deposition),
         MapKind::Wetness => Some(&hf.maps.wetness),
+        MapKind::Sediment => {
+            if hf.maps.sediment.len() == n {
+                Some(&hf.maps.sediment)
+            } else {
+                return Err(TerraneError::MissingMaps(kind.name().to_string()));
+            }
+        }
         _ => None,
     };
     let Some(values) = values else {
@@ -327,6 +407,7 @@ pub fn map_rgb(hf: &Heightfield, kind: MapKind) -> Result<Vec<u8>> {
         MapKind::Erosion => &hf.maps.erosion,
         MapKind::Deposition => &hf.maps.deposition,
         MapKind::Wetness => &hf.maps.wetness,
+        MapKind::Sediment => &hf.maps.sediment,
         _ => {
             return Err(TerraneError::Invalid(format!(
                 "map '{}' has no RGB ramp",
@@ -343,6 +424,7 @@ pub fn map_rgb(hf: &Heightfield, kind: MapKind) -> Result<Vec<u8>> {
         MapKind::Erosion => erosion_ramp(),
         MapKind::Deposition => deposition_ramp(),
         MapKind::Wetness => wetness_ramp(),
+        MapKind::Sediment => deposition_ramp(),
         _ => unreachable!(),
     };
     let mut out = Vec::with_capacity(n * 3);
@@ -636,7 +718,11 @@ pub fn render_map(hf: &Heightfield, kind: MapKind, rgb_derivatives: bool) -> Res
         }
         MapKind::Colour => Ok((3, colour_map(hf)?)),
         MapKind::Normal => Ok((3, normal_map(hf, 1.0)?)),
-        MapKind::Flow | MapKind::Erosion | MapKind::Deposition | MapKind::Wetness => {
+        MapKind::Flow
+        | MapKind::Erosion
+        | MapKind::Deposition
+        | MapKind::Wetness
+        | MapKind::Sediment => {
             if rgb_derivatives {
                 Ok((3, map_rgb(hf, kind)?))
             } else {
@@ -655,6 +741,63 @@ fn map_gray_from_heights(hf: &Heightfield) -> Vec<u8> {
         .iter()
         .map(|&h| (h.clamp(0.0, 1.0) * 255.0).round() as u8)
         .collect()
+}
+
+/// 16-bit grayscale value for a scalar map (0..65535, big-endian bytes).
+///
+/// Height uses the normalized heightfield directly. Shaded, flow, erosion,
+/// deposition, sediment and wetness are normalized by their 99.5th percentile
+/// so the full 16-bit range is used. Colour and normal maps have no 16-bit
+/// grayscale form and return an error.
+pub fn map_gray16(hf: &Heightfield, kind: MapKind) -> Result<Vec<u8>> {
+    let n = hf.cells();
+    let values: &[f32] = match kind {
+        MapKind::Flow => &hf.maps.flow,
+        MapKind::Erosion => &hf.maps.erosion,
+        MapKind::Deposition => &hf.maps.deposition,
+        MapKind::Wetness => &hf.maps.wetness,
+        MapKind::Sediment => &hf.maps.sediment,
+        MapKind::Height => &hf.data,
+        MapKind::Shaded => {
+            let shaded = shaded_relief(hf, 315.0, 42.0, 1.0)?;
+            let mut out = Vec::with_capacity(n * 2);
+            for v in shaded {
+                let u = (v as u16) * 257;
+                out.extend_from_slice(&u.to_be_bytes());
+            }
+            return Ok(out);
+        }
+        MapKind::Colour | MapKind::Normal => {
+            return Err(TerraneError::Invalid(format!(
+                "map '{}' has no 16-bit grayscale form (choose height, shaded, flow, erosion, deposition, wetness or sediment)",
+                kind.name()
+            )));
+        }
+    };
+    if values.len() != n {
+        return Err(TerraneError::MissingMaps(kind.name().to_string()));
+    }
+    let (scale, log_flow) = if kind == MapKind::Height {
+        (1.0f32, false)
+    } else {
+        (high_percentile(values, 99.5).max(1e-12), true)
+    };
+    let mut out = Vec::with_capacity(n * 2);
+    for &v in values {
+        let mut t = (v / scale).clamp(0.0, 1.0);
+        if log_flow && kind == MapKind::Flow {
+            t = (1.0 + 9.0 * t).ln() / 10.0f32.ln();
+        }
+        let u = (t.clamp(0.0, 1.0) * 65535.0).round() as u16;
+        out.extend_from_slice(&u.to_be_bytes());
+    }
+    Ok(out)
+}
+
+/// Save a scalar map as a 16-bit grayscale PNG (big-endian samples).
+pub fn save_map_png16(hf: &Heightfield, kind: MapKind, path: &Path) -> Result<()> {
+    let data = map_gray16(hf, kind)?;
+    write_gray16_be(path, hf.width, hf.height, &data)
 }
 
 /// Save a 2D map as PNG. Height is written as 16-bit grayscale; shaded is

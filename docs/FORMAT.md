@@ -59,7 +59,9 @@ objects are not promised to round-trip; only the top-level header map is.
   "albedo": { "layers": [], "roughness": {}, "normal": {} },
   "rivers": [],
   "roads": [],
-  "objects": []
+  "objects": [],
+  "materials": [],
+  "pads": []
 }
 ```
 
@@ -79,7 +81,9 @@ objects are not promised to round-trip; only the top-level header map is.
 | `albedo` | object | no (v4+) | Albedo layer stack plus `roughness` and `normal` channel settings; schema in [SPEC.md](SPEC.md) section 2.4. Validated against stored textures, masks and splat. |
 | `rivers` | array of object | no (v5+) | `RiverSpec` list, schema in [SPEC.md](SPEC.md) section 2.5; unique names, paths with at least 2 points in `0..=1`, positive width and depth. |
 | `roads` | array of object | no (v5+) | `RoadSpec` list, schema in [SPEC.md](SPEC.md) section 2.5; unique names, paths with at least 2 points, positive width. |
-| `objects` | array of object | no (v5+) | `MeshObject` list, schema in [SPEC.md](SPEC.md) section 2.6; unique names, finite positions, valid primitive, embedded OBJ mesh or embedded STL mesh (`"type": "stl"`, 1.1.0); optional additive transform fields `rotation_x_deg`, `rotation_z_deg`, `scale_x`, `scale_y`, `scale_z` (1.2.0). |
+| `objects` | array of object | no (v5+) | `MeshObject` list, schema in [SPEC.md](SPEC.md) section 2.6; unique names, finite positions, valid primitive, embedded OBJ mesh, embedded STL mesh (`"type": "stl"`, 1.1.0) or embedded glTF/GLB mesh (`"type": "gltf"`, 1.3.0); optional additive transform fields `rotation_x_deg`, `rotation_z_deg`, `scale_x`, `scale_y`, `scale_z` (1.2.0). |
+| `materials` | array of object | no (1.3.0 additive) | `MaterialLayer` list, schema in [SPEC.md](SPEC.md) section 2.4a; unique names matching splat materials; colour, roughness, optional stored colour/roughness/normal texture names, tiling, mute flag and slope/height/curvature rules. Missing layers are synthesised from the splat materials on load; older builds ignore and preserve the field. |
+| `pads` | array of object | no (1.3.0 additive) | `PadSpec` list (`name`, `center: [x, y]`, `radius_m`, `falloff_m`, `height_m`); unique names, finite values, positive radii; stored by `terrane pad add`. Older builds ignore and preserve the field. |
 | any other key | any JSON | no | Unknown additive top-level fields are ignored on load and preserved on save/migrate. |
 
 ### Channel and payload validation
@@ -91,7 +95,10 @@ objects are not promised to round-trip; only the top-level header map is.
   newer fields: the header is validated against the envelope version that
   declared it.
 - Every float32 in every channel must be finite; NaN and infinity are rejected.
-- Erosion maps: `erosion`, `deposition`, `flow`, `wetness` in that order.
+- Erosion maps: `erosion`, `deposition`, `flow`, `wetness` in that order. The
+  sediment map is not a channel: it is derived deterministically from the three
+  stored maps (`erosion`, `deposition`, `flow`) on load and when erosion runs
+  (1.3.0), so the payload layout is unchanged.
 - Mask planes follow with `mask:<name>` in the order of the `masks` array.
 - Splat planes follow in the order of `splat.materials`.
 - Texture pixels are raw RGBA8, four bytes per pixel, row-major, in the order
@@ -139,7 +146,7 @@ per input, and no cycles. Full node parameter schemas are in
 | 3 | 0.3 (masks, splat) | yes | no (`migrate`) |
 | 4 | 0.4 (textures, albedo) | yes | no (`migrate`) |
 | 5 | 0.5 (rivers, roads, objects) / 0.8 (process, plugin nodes) | yes | no (`migrate`) |
-| 6 | 1.0 (project schema v2); 1.1 adds additively to the same format | yes | **yes** |
+| 6 | 1.0 (project schema v2); 1.1-1.3 add additively to the same format | yes | **yes** |
 
 - **Open**: `format::load_project` / `format::load` read envelopes 1 to 6. An
   older file opens with all its data intact; a v1 file has no graph, so the

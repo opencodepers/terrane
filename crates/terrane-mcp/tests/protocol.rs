@@ -61,7 +61,7 @@ fn ping_returns_empty_object() {
 fn tools_list_contains_all_tools_with_schemas() {
     let resp = handle_request(&rpc("tools/list", json!({}))).unwrap();
     let tools = resp["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 49);
+    assert_eq!(tools.len(), 61);
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     for expected in [
         "terrane_list_presets",
@@ -112,6 +112,18 @@ fn tools_list_contains_all_tools_with_schemas() {
         "terrane_plugin_list",
         "terrane_plugin_validate",
         "terrane_plugin_run",
+        "terrane_material_list",
+        "terrane_material_add",
+        "terrane_material_remove",
+        "terrane_material_move",
+        "terrane_material_mute",
+        "terrane_material_texture",
+        "terrane_material_auto",
+        "terrane_material_paint",
+        "terrane_material_export",
+        "terrane_pad_add",
+        "terrane_pad_list",
+        "terrane_pad_remove",
     ] {
         assert!(names.contains(&expected), "missing tool {expected}");
     }
@@ -348,7 +360,7 @@ fn maps_skips_missing_and_errors_when_explicit() {
     tool_json("terrane_generate", json!({"out": input, "size": 32}));
     let v = tool_json("terrane_maps", json!({"input": input, "out_dir": out_dir}));
     assert_eq!(v["files"].as_array().unwrap().len(), 4);
-    assert_eq!(v["skipped"].as_array().unwrap().len(), 4);
+    assert_eq!(v["skipped"].as_array().unwrap().len(), 5);
     assert!(out_dir.join("normal.png").exists());
     let result = tool_call(
         "terrane_maps",
@@ -377,7 +389,7 @@ fn maps_writes_all_eight_maps_after_erosion() {
     );
     let v = tool_json("terrane_maps", json!({"input": eroded, "out_dir": out_dir}));
     let files = v["files"].as_array().unwrap();
-    assert_eq!(files.len(), 8);
+    assert_eq!(files.len(), 9);
     assert!(files
         .iter()
         .any(|f| f.as_str().unwrap().ends_with("normal.png")));
@@ -536,7 +548,7 @@ fn binary_session_over_stdio() {
     assert_eq!(lines.len(), 4, "notification must not get a response");
     assert_eq!(lines[0]["id"], 1);
     assert_eq!(lines[1]["id"], 2);
-    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 49);
+    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 61);
     assert_eq!(lines[2]["result"]["isError"], false);
     assert_eq!(lines[3]["result"]["isError"], false);
     assert!(out_file.exists());
@@ -2630,4 +2642,481 @@ fn object_duplicate_transform_args_and_csg_tools() {
         let text = r["content"][0]["text"].as_str().unwrap();
         assert!(text.contains(needle), "expected '{needle}' in '{text}'");
     }
+}
+
+#[test]
+fn material_tools_add_list_move_mute_texture_auto_paint_and_export() {
+    let dir = tempdir().unwrap();
+    let project = dir.path().join("materials.terrane");
+    tool_json(
+        "terrane_generate",
+        json!({"out": project, "size": 48, "seed": 11}),
+    );
+    // Add five material layers.
+    let mut index = 0;
+    for name in ["grass", "rock", "sand", "snow", "dirt"] {
+        let v = tool_json("terrane_material_add", json!({"in": project, "name": name}));
+        assert_eq!(v["index"], index);
+        assert_eq!(v["count"], index + 1);
+        index += 1;
+    }
+    assert_eq!(index, 5);
+    let listed = tool_json("terrane_material_list", json!({"in": project}));
+    assert_eq!(listed["count"], 5);
+    let layers = listed["layers"].as_array().unwrap();
+    assert_eq!(layers.len(), 5);
+    assert_eq!(layers[1]["name"], "rock");
+    assert_eq!(layers[1]["colour"], json!([196, 176, 132]));
+    assert!(layers[0]["weight"]["mean"].as_f64().unwrap() > 0.0);
+
+    // Textures on the grass layer.
+    let albedo_png = dir.path().join("grass-colour.png");
+    let roughness_png = dir.path().join("grass-rough.png");
+    let normal_png = dir.path().join("grass-normal.png");
+    make_png(&albedo_png, 8, 8, [90, 150, 70]);
+    make_png(&roughness_png, 8, 8, [170, 170, 170]);
+    make_png(&normal_png, 8, 8, [140, 128, 250]);
+    for (name, png, kind) in [
+        ("grass-colour", &albedo_png, "albedo"),
+        ("grass-rough", &roughness_png, "roughness"),
+        ("grass-normal", &normal_png, "normal"),
+    ] {
+        tool_json(
+            "terrane_texture_import",
+            json!({"project": project, "png": png, "name": name, "kind": kind}),
+        );
+    }
+    let v = tool_json(
+        "terrane_material_texture",
+        json!({"in": project, "name": "grass", "kind": "albedo", "texture": "grass-colour"}),
+    );
+    assert_eq!(v["layer"]["colour_texture"], "grass-colour");
+    let v = tool_json(
+        "terrane_material_texture",
+        json!({"in": project, "name": "grass", "kind": "roughness", "texture": "grass-rough"}),
+    );
+    assert_eq!(v["layer"]["roughness_texture"], "grass-rough");
+    let v = tool_json(
+        "terrane_material_texture",
+        json!({"in": project, "name": "grass", "kind": "normal", "texture": "grass-normal"}),
+    );
+    assert_eq!(v["layer"]["normal_texture"], "grass-normal");
+    // Wrong texture kind is rejected and null clears a texture.
+    let bad = tool_call(
+        "terrane_material_texture",
+        json!({"in": project, "name": "grass", "kind": "albedo", "texture": "grass-rough"}),
+    );
+    assert_eq!(bad["isError"], true);
+    assert!(bad["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("expected"));
+    let v = tool_json(
+        "terrane_material_texture",
+        json!({"in": project, "name": "grass", "kind": "normal", "texture": null}),
+    );
+    assert!(v["layer"]["normal_texture"].is_null());
+
+    // Mute dirt, then automatic weights: dirt stays at zero, grass/rock/snow vary.
+    let v = tool_json(
+        "terrane_material_mute",
+        json!({"in": project, "name": "dirt", "muted": true}),
+    );
+    assert_eq!(v["layer"]["muted"], true);
+    let auto = tool_json("terrane_material_auto", json!({"in": project}));
+    assert_eq!(auto["auto_weights"], true);
+    let stats = auto["splat"]["stats"].as_array().unwrap();
+    assert_eq!(stats.len(), 5);
+    assert_eq!(stats[4]["material"], "dirt");
+    assert_eq!(stats[4]["mean"].as_f64().unwrap(), 0.0);
+    assert!(stats[0]["mean"].as_f64().unwrap() > 0.0);
+    assert!(stats[1]["mean"].as_f64().unwrap() > 0.0);
+    assert!(stats[3]["mean"].as_f64().unwrap() > 0.0);
+
+    // Reorder: move dirt to the front, reject out-of-range moves.
+    let moved = tool_json(
+        "terrane_material_move",
+        json!({"in": project, "name": "dirt", "to": 0}),
+    );
+    assert_eq!(moved["from"], 4);
+    assert_eq!(moved["to"], 0);
+    assert_eq!(moved["materials"][0], "dirt");
+    let bad = tool_call(
+        "terrane_material_move",
+        json!({"in": project, "name": "dirt", "to": 9}),
+    );
+    assert_eq!(bad["isError"], true);
+
+    // Paint rock strongly at the centre after moving it back to index 1.
+    tool_json(
+        "terrane_material_move",
+        json!({"in": project, "name": "dirt", "to": 4}),
+    );
+    let painted = tool_json(
+        "terrane_material_paint",
+        json!({"in": project, "material": "rock", "x": 0.5, "y": 0.5, "radius": 0.2, "strength": 1.0}),
+    );
+    assert!(painted["splat"]["stats"][1]["max"].as_f64().unwrap() > 0.9);
+
+    // Export all material deliverables.
+    let out_dir = dir.path().join("mat-out");
+    let exported = tool_json(
+        "terrane_material_export",
+        json!({"in": project, "out_dir": out_dir, "prefix": "mat"}),
+    );
+    let files = exported["files"].as_array().unwrap();
+    // 5 weight maps + preview + 2 packed maps + albedo + roughness + normal.
+    assert_eq!(files.len(), 11);
+    assert_eq!(exported["weights"].as_array().unwrap().len(), 5);
+    assert_eq!(exported["packed"].as_array().unwrap().len(), 2);
+    assert!(exported["preview"]
+        .as_str()
+        .unwrap()
+        .ends_with("mat-preview.png"));
+    assert!(exported["albedo"]
+        .as_str()
+        .unwrap()
+        .ends_with("mat-albedo.png"));
+    assert!(exported["roughness"]
+        .as_str()
+        .unwrap()
+        .ends_with("mat-roughness.png"));
+    assert!(exported["normal"]
+        .as_str()
+        .unwrap()
+        .ends_with("mat-normal.png"));
+    for f in files {
+        assert!(Path::new(f.as_str().unwrap()).exists(), "missing {f}");
+    }
+    let (w, h, rgba) =
+        terrane_core::maps::load_png_rgba(&dir.path().join("mat-out/mat-packed-0.png")).unwrap();
+    assert_eq!((w, h), (48, 48));
+    assert_eq!(rgba.len(), 48 * 48 * 4);
+    let (_, _, normal) =
+        terrane_core::maps::load_png_rgba(&dir.path().join("mat-out/mat-normal.png")).unwrap();
+    assert_eq!(normal.len(), 48 * 48 * 4);
+    let (_, _, weight) =
+        terrane_core::maps::load_png_rgba(&dir.path().join("mat-out/mat-rock.png")).unwrap();
+    assert_eq!(weight.len(), 48 * 48 * 4);
+
+    // Remove two layers and reject removing a missing one.
+    tool_json(
+        "terrane_material_remove",
+        json!({"in": project, "name": "dirt"}),
+    );
+    tool_json(
+        "terrane_material_remove",
+        json!({"in": project, "name": "sand"}),
+    );
+    let listed = tool_json("terrane_material_list", json!({"in": project}));
+    assert_eq!(listed["count"], 3);
+    let bad = tool_call(
+        "terrane_material_remove",
+        json!({"in": project, "name": "missing"}),
+    );
+    assert_eq!(bad["isError"], true);
+}
+
+#[test]
+fn pads_river_path_profiles_and_carve_protection_via_tools() {
+    let dir = tempdir().unwrap();
+    let project = dir.path().join("protect.terrane");
+    tool_json(
+        "terrane_generate",
+        json!({"out": project, "size": 64, "seed": 3}),
+    );
+    let added = tool_json(
+        "terrane_pad_add",
+        json!({"in": project, "name": "pad", "x": 0.5, "y": 0.5, "radius_m": 300.0, "falloff_m": 80.0, "height_m": 520.0}),
+    );
+    assert!(added["changed_cells"].as_u64().unwrap() > 0);
+    assert_eq!(added["pad_count"], 1);
+    assert_eq!(added["pad"]["height_m"], 520.0);
+    let listed = tool_json("terrane_pad_list", json!({"in": project}));
+    assert_eq!(listed["count"], 1);
+    assert_eq!(listed["pads"][0]["name"], "pad");
+
+    // The heightfield inside the flat radius is flat at the target height.
+    let before = terrane_core::format::load_project(&project).unwrap();
+    let world = before.heightfield.meta.world_size_m;
+    let hs = before.heightfield.meta.height_scale_m;
+    let centre_height = before.heightfield.get(32, 32) * hs;
+    assert!(
+        (centre_height - 520.0).abs() < 1.0,
+        "pad height {centre_height}"
+    );
+    assert!((before.heightfield.get(31, 33) - before.heightfield.get(32, 32)).abs() < 1e-4);
+
+    // A road carved straight through the pad must not move any cell inside it.
+    tool_json(
+        "terrane_road_carve",
+        json!({"in": project, "name": "cross", "points": "0.1,0.5;0.9,0.5", "width": 50.0, "mode": "cut"}),
+    );
+    let after_road = terrane_core::format::load_project(&project).unwrap();
+    let cells = after_road.heightfield.width;
+    let cell_m = world / (cells - 1) as f32;
+    let mut checked = 0;
+    for y in 0..cells {
+        for x in 0..cells {
+            let dx = x as f32 * cell_m - 0.5 * world;
+            let dy = y as f32 * cell_m - 0.5 * world;
+            if (dx * dx + dy * dy).sqrt() <= 250.0 {
+                let i = y * cells + x;
+                assert_eq!(
+                    after_road.heightfield.data[i], before.heightfield.data[i],
+                    "pad cell ({x},{y}) changed by protected road carve"
+                );
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 0);
+
+    // Import a river path from a JSON file with per-point width and depth profiles.
+    let path_file = dir.path().join("river.json");
+    std::fs::write(&path_file, r#"[[0.15, 0.2], [0.5, 0.35], [0.85, 0.25]]"#).unwrap();
+    let river = tool_json(
+        "terrane_river_carve",
+        json!({
+            "input": project, "name": "r",
+            "path_file": path_file,
+            "width": 60.0, "depth": 12.0,
+            "width_profile": [30.0, 70.0, 40.0],
+            "depth_profile": [6.0, 16.0, 8.0],
+        }),
+    );
+    assert_eq!(river["protection"]["enabled"], true);
+    let stored = terrane_core::format::load_project(&project).unwrap();
+    assert_eq!(stored.rivers.len(), 1);
+    assert_eq!(stored.rivers[0].width_profile, vec![30.0, 70.0, 40.0]);
+    assert_eq!(stored.rivers[0].depth_profile, vec![6.0, 16.0, 8.0]);
+    assert!(river["report"]["carved_cells"].as_u64().unwrap() > 0);
+
+    // A painted protect mask blocks carving through it.
+    let painted = tool_json(
+        "terrane_mask_paint",
+        json!({"in": project, "name": "protect", "x": 0.5079365, "y": 0.7619048, "radius": 0.12, "strength": 1.0, "mode": "max"}),
+    );
+    assert_eq!(painted["name"], "protect");
+    let before_river = terrane_core::format::load_project(&project).unwrap();
+    let protect_layer = before_river
+        .masks
+        .iter()
+        .find(|m| m.name == "protect")
+        .unwrap();
+    let max_cell = protect_layer
+        .data
+        .iter()
+        .enumerate()
+        .max_by(|(_, a), (_, b)| a.partial_cmp(b).unwrap())
+        .map(|(i, _)| i)
+        .unwrap();
+    assert!(protect_layer.data[max_cell] > 0.95);
+    tool_json(
+        "terrane_river_carve",
+        json!({"input": project, "name": "r2", "points": "0.2,0.7619048;0.8,0.7619048", "width": 140.0, "depth": 200.0}),
+    );
+    let after_river = terrane_core::format::load_project(&project).unwrap();
+    assert_eq!(
+        after_river.heightfield.data[max_cell], before_river.heightfield.data[max_cell],
+        "painted protect cell changed by carve"
+    );
+    // no_protect disables the guard.
+    let before_free = terrane_core::format::load_project(&project).unwrap();
+    tool_json(
+        "terrane_river_carve",
+        json!({"input": project, "name": "r3", "points": "0.2,0.7619048;0.8,0.7619048", "width": 140.0, "depth": 200.0, "no_protect": true}),
+    );
+    let after_free = terrane_core::format::load_project(&project).unwrap();
+    assert_ne!(
+        after_free.heightfield.data[max_cell], before_free.heightfield.data[max_cell],
+        "no_protect carve should cut the painted cell"
+    );
+
+    let removed = tool_json("terrane_pad_remove", json!({"in": project, "name": "pad"}));
+    assert_eq!(removed["pad_count"], 0);
+    let bad = tool_call("terrane_pad_remove", json!({"in": project, "name": "pad"}));
+    assert_eq!(bad["isError"], true);
+}
+
+#[test]
+fn maps_and_export_16bit_sediment_and_flow_pngs() {
+    let dir = tempdir().unwrap();
+    let input = dir.path().join("in.terrane");
+    let eroded = dir.path().join("eroded.terrane");
+    tool_json(
+        "terrane_generate",
+        json!({"out": input, "size": 32, "seed": 9}),
+    );
+    tool_json(
+        "terrane_erode",
+        json!({"input": input, "output": eroded, "droplets": 600, "max_steps": 20, "wave_size": 64}),
+    );
+    let out16 = dir.path().join("maps16");
+    let v = tool_json(
+        "terrane_maps",
+        json!({"input": eroded, "out_dir": out16, "maps": ["flow", "sediment", "erosion"], "bits": 16, "grey": true}),
+    );
+    assert_eq!(v["bits"], 16);
+    let files = v["files"].as_array().unwrap();
+    assert_eq!(files.len(), 3);
+    for name in ["flow.png", "sediment.png", "erosion.png"] {
+        let bytes = std::fs::read(out16.join(name)).unwrap();
+        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+        // IHDR: bit depth at byte 24, colour type at byte 25.
+        assert_eq!(bytes[24], 16, "{name} bit depth");
+        assert_eq!(bytes[25], 0, "{name} grayscale");
+    }
+    let bad = tool_call(
+        "terrane_maps",
+        json!({"input": eroded, "out_dir": out16, "maps": ["colour"], "bits": 16}),
+    );
+    assert_eq!(bad["isError"], true);
+    let bad = tool_call(
+        "terrane_maps",
+        json!({"input": eroded, "out_dir": out16, "bits": 12}),
+    );
+    assert_eq!(bad["isError"], true);
+
+    let flow16 = dir.path().join("flow16.png");
+    let v = tool_json(
+        "terrane_export",
+        json!({"input": eroded, "output": flow16, "format": "png16", "map": "flow"}),
+    );
+    assert_eq!(v["map"], "flow");
+    assert_eq!(std::fs::read(&flow16).unwrap()[24], 16);
+    let sediment16 = dir.path().join("sediment16.png");
+    let v = tool_json(
+        "terrane_export",
+        json!({"input": eroded, "output": sediment16, "format": "png16", "map": "sediment"}),
+    );
+    assert_eq!(v["map"], "sediment");
+    assert_eq!(std::fs::read(&sediment16).unwrap()[24], 16);
+    let sediment8 = dir.path().join("sediment8.png");
+    let v = tool_json(
+        "terrane_export",
+        json!({"input": eroded, "output": sediment8, "format": "png8", "map": "sediment", "grey": true}),
+    );
+    assert_eq!(v["map"], "sediment");
+    assert_eq!(std::fs::read(&sediment8).unwrap()[24], 8);
+    assert!(flow16.exists() && sediment16.exists() && sediment8.exists());
+
+    let info = tool_json("terrane_info", json!({"input": eroded}));
+    assert_eq!(info["maps"]["sediment"], true);
+    assert_eq!(info["maps"]["flow"], true);
+    assert_eq!(info["materials"].as_array().unwrap().len(), 0);
+    assert_eq!(info["pads"].as_array().unwrap().len(), 0);
+    assert_eq!(info["format_version"], 6);
+    assert_eq!(info["schema_version"], 2);
+}
+
+#[test]
+fn gltf_and_glb_export_scene_and_object_import_tools() {
+    let dir = tempdir().unwrap();
+    let project = dir.path().join("scene.terrane");
+    tool_json(
+        "terrane_generate",
+        json!({"out": project, "size": 48, "seed": 6}),
+    );
+    tool_json(
+        "terrane_object_add",
+        json!({"input": project, "name": "block", "kind": "box", "position": "0.5,0.5", "width": 30.0, "depth": 20.0, "height": 25.0}),
+    );
+    // Add two material layers so the export embeds splat weight and packed maps.
+    tool_json(
+        "terrane_material_add",
+        json!({"in": project, "name": "grass"}),
+    );
+    tool_json(
+        "terrane_material_add",
+        json!({"in": project, "name": "rock"}),
+    );
+    tool_json("terrane_material_auto", json!({"in": project}));
+
+    let glb = dir.path().join("scene.glb");
+    let v = tool_json(
+        "terrane_export",
+        json!({"input": project, "output": glb, "format": "glb", "stride": 1}),
+    );
+    assert_eq!(v["format"], "glb");
+    assert_eq!(v["objects"], 1);
+    assert_eq!(v["splat_layers"], 2);
+    // 2 weight maps + 1 packed map + albedo + roughness + normal.
+    assert_eq!(v["images"], 6);
+    assert_eq!(v["materials"], 2);
+    assert!(v["terrain_vertices"].as_u64().unwrap() >= 48 * 48);
+    assert_eq!(v["terrain_triangles"], 47 * 47 * 2);
+    let bytes = std::fs::read(&glb).unwrap();
+    assert_eq!(&bytes[..4], b"glTF");
+    assert_eq!(bytes.len() as u64, v["bytes"].as_u64().unwrap());
+
+    let gltf = dir.path().join("scene.gltf");
+    let v = tool_json(
+        "terrane_export",
+        json!({"input": project, "output": gltf, "format": "gltf", "stride": 2}),
+    );
+    assert_eq!(v["format"], "gltf");
+    assert_eq!(v["objects"], 1);
+    let doc: Value = serde_json::from_slice(&std::fs::read(&gltf).unwrap()).unwrap();
+    assert_eq!(doc["asset"]["version"], "2.0");
+    let images: Vec<&str> = doc["images"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["name"].as_str().unwrap())
+        .collect();
+    for expected in [
+        "terrain-albedo",
+        "terrain-roughness",
+        "terrain-normal",
+        "splat-grass",
+        "splat-rock",
+        "splat-packed-0",
+    ] {
+        assert!(
+            images.contains(&expected),
+            "missing image {expected} in {images:?}"
+        );
+    }
+    assert_eq!(doc["materials"][0]["name"], "terrain");
+    assert!(doc["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"].is_object());
+    assert!(doc["materials"][0]["normalTexture"].is_object());
+    let splat = doc["materials"][0]["extras"]["terrane"]["splat"]
+        .as_array()
+        .unwrap();
+    assert_eq!(splat.len(), 2);
+    assert_eq!(splat[0]["material"], "grass");
+    assert!(doc["meshes"].as_array().unwrap().len() >= 2);
+    assert!(doc["buffers"][0]["uri"]
+        .as_str()
+        .unwrap()
+        .starts_with("data:application/octet-stream;base64,"));
+
+    // Import the exported GLB back as a mesh object placed against the terrain.
+    let added = tool_json(
+        "terrane_object_add",
+        json!({"input": project, "name": "imported", "kind": "gltf", "gltf_path": glb, "position": "0.3,0.7"}),
+    );
+    assert_eq!(added["object"]["kind"]["type"], "gltf");
+    assert_eq!(added["object"]["triangles"], 12 + 47 * 47 * 2);
+    assert_eq!(added["object_count"], 2);
+    let listed = tool_json("terrane_object_list", json!({"input": project}));
+    assert_eq!(listed["count"], 2);
+    assert_eq!(listed["objects"][1]["kind"]["type"], "gltf");
+    let bad = tool_call(
+        "terrane_object_add",
+        json!({"input": project, "name": "missing", "kind": "gltf", "gltf_path": dir.path().join("nope.glb"), "position": "0.5,0.5"}),
+    );
+    assert_eq!(bad["isError"], true);
+    let bad_json = dir.path().join("bad.gltf");
+    std::fs::write(&bad_json, r#"{"asset": {"version": "2.0"}, "meshes": []}"#).unwrap();
+    let bad = tool_call(
+        "terrane_object_add",
+        json!({"input": project, "name": "bad", "kind": "gltf", "gltf_path": bad_json, "position": "0.5,0.5"}),
+    );
+    assert_eq!(bad["isError"], true);
+    assert!(bad["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("no triangle"));
 }

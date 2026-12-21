@@ -17,6 +17,12 @@ pub enum DialogKind {
     ImportStl,
     RenderPng,
     ExportObj,
+    ImportGltf,
+    ExportGltf,
+    ExportGlb,
+    ImportRiver,
+    ExportMap,
+    ExportMap16,
 }
 
 impl DialogKind {
@@ -24,7 +30,13 @@ impl DialogKind {
     pub fn is_save(self) -> bool {
         matches!(
             self,
-            DialogKind::SaveProject | DialogKind::RenderPng | DialogKind::ExportObj
+            DialogKind::SaveProject
+                | DialogKind::RenderPng
+                | DialogKind::ExportObj
+                | DialogKind::ExportGltf
+                | DialogKind::ExportGlb
+                | DialogKind::ExportMap
+                | DialogKind::ExportMap16
         )
     }
 
@@ -37,6 +49,12 @@ impl DialogKind {
             DialogKind::ImportStl => "Import STL mesh",
             DialogKind::RenderPng => "Render terrain to PNG",
             DialogKind::ExportObj => "Export terrain to OBJ",
+            DialogKind::ImportGltf => "Import glTF or GLB mesh",
+            DialogKind::ExportGltf => "Export scene to glTF",
+            DialogKind::ExportGlb => "Export scene to GLB",
+            DialogKind::ImportRiver => "Import river path",
+            DialogKind::ExportMap => "Export map to PNG",
+            DialogKind::ExportMap16 => "Export map to 16-bit PNG",
         }
     }
 
@@ -47,6 +65,10 @@ impl DialogKind {
             DialogKind::ImportObj | DialogKind::ExportObj => "Wavefront OBJ",
             DialogKind::ImportStl => "STL mesh",
             DialogKind::RenderPng => "PNG image",
+            DialogKind::ImportGltf | DialogKind::ExportGltf => "glTF 2.0",
+            DialogKind::ExportGlb => "Binary glTF",
+            DialogKind::ImportRiver => "River path",
+            DialogKind::ExportMap | DialogKind::ExportMap16 => "PNG image",
         }
     }
 
@@ -57,6 +79,11 @@ impl DialogKind {
             DialogKind::ImportObj | DialogKind::ExportObj => &["obj"],
             DialogKind::ImportStl => &["stl"],
             DialogKind::RenderPng => &["png"],
+            DialogKind::ImportGltf => &["gltf", "glb"],
+            DialogKind::ExportGltf => &["gltf"],
+            DialogKind::ExportGlb => &["glb"],
+            DialogKind::ImportRiver => &["json", "geojson", "csv", "txt"],
+            DialogKind::ExportMap | DialogKind::ExportMap16 => &["png"],
         }
     }
 
@@ -68,6 +95,12 @@ impl DialogKind {
             DialogKind::ImportStl => "model.stl",
             DialogKind::RenderPng => "render.png",
             DialogKind::ExportObj => "terrain.obj",
+            DialogKind::ImportGltf => "model.gltf",
+            DialogKind::ExportGltf => "scene.gltf",
+            DialogKind::ExportGlb => "scene.glb",
+            DialogKind::ImportRiver => "river.json",
+            DialogKind::ExportMap => "map.png",
+            DialogKind::ExportMap16 => "map16.png",
         }
     }
 }
@@ -144,9 +177,23 @@ pub fn suggested_name(kind: DialogKind, current_file: Option<&Path>) -> String {
         DialogKind::ExportObj => stem
             .map(|s| format!("{s}.obj"))
             .unwrap_or_else(|| kind.default_name().to_string()),
-        DialogKind::OpenProject | DialogKind::ImportObj | DialogKind::ImportStl => {
-            kind.default_name().to_string()
-        }
+        DialogKind::ExportGltf => stem
+            .map(|s| format!("{s}.gltf"))
+            .unwrap_or_else(|| kind.default_name().to_string()),
+        DialogKind::ExportGlb => stem
+            .map(|s| format!("{s}.glb"))
+            .unwrap_or_else(|| kind.default_name().to_string()),
+        DialogKind::ExportMap => stem
+            .map(|s| format!("{s}-map.png"))
+            .unwrap_or_else(|| kind.default_name().to_string()),
+        DialogKind::ExportMap16 => stem
+            .map(|s| format!("{s}-map16.png"))
+            .unwrap_or_else(|| kind.default_name().to_string()),
+        DialogKind::OpenProject
+        | DialogKind::ImportObj
+        | DialogKind::ImportStl
+        | DialogKind::ImportGltf
+        | DialogKind::ImportRiver => kind.default_name().to_string(),
     }
 }
 
@@ -249,6 +296,12 @@ mod tests {
         assert!(DialogKind::SaveProject.is_save());
         assert!(DialogKind::RenderPng.is_save());
         assert!(DialogKind::ExportObj.is_save());
+        assert!(DialogKind::ExportGltf.is_save());
+        assert!(DialogKind::ExportGlb.is_save());
+        assert!(!DialogKind::ImportGltf.is_save());
+        assert!(!DialogKind::ImportRiver.is_save());
+        assert!(DialogKind::ExportMap.is_save());
+        assert!(DialogKind::ExportMap16.is_save());
         for kind in [
             DialogKind::OpenProject,
             DialogKind::SaveProject,
@@ -256,6 +309,12 @@ mod tests {
             DialogKind::ImportStl,
             DialogKind::RenderPng,
             DialogKind::ExportObj,
+            DialogKind::ImportGltf,
+            DialogKind::ExportGltf,
+            DialogKind::ExportGlb,
+            DialogKind::ImportRiver,
+            DialogKind::ExportMap,
+            DialogKind::ExportMap16,
         ] {
             assert!(!kind.title().is_empty());
             assert!(!kind.extensions().is_empty());

@@ -30,7 +30,10 @@ fn test_hf(w: usize, h: usize) -> Heightfield {
         deposition: (0..cells).map(|i| (i % 11) as f32 * 0.0005).collect(),
         flow: (0..cells).map(|i| ((i % 23) as f32) * 2.5).collect(),
         wetness: (0..cells).map(|i| (i % 7) as f32 / 7.0).collect(),
+        sediment: Vec::new(),
     };
+    hf.maps.sediment =
+        terrane_core::sediment_map(&hf.maps.erosion, &hf.maps.deposition, &hf.maps.flow, cells);
     hf
 }
 

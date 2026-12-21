@@ -498,6 +498,8 @@ fn v2_files_open_without_masks_and_rewrite_as_v3_with_masks_and_splat() {
     h2.maps.deposition = vec![0.2; cells];
     h2.maps.flow = vec![0.3; cells];
     h2.maps.wetness = vec![0.4; cells];
+    h2.maps.sediment =
+        terrane_core::sediment_map(&h2.maps.erosion, &h2.maps.deposition, &h2.maps.flow, cells);
     let dir = tempfile::tempdir().unwrap();
     let v3_path = dir.path().join("tmp.terrane");
     format::save_with_graph(&v3_path, &h2, None).unwrap();
@@ -526,6 +528,7 @@ fn v2_files_open_without_masks_and_rewrite_as_v3_with_masks_and_splat() {
     assert_eq!(project.heightfield, h2);
 
     let plain_out = dir.path().join("plain-v3.terrane");
+    terrane_core::ensure_materials(&mut project);
     format::save_project(&plain_out, &project).unwrap();
     let (version, header) = format::read_header(&plain_out).unwrap();
     assert_eq!(version, 6);
@@ -544,6 +547,8 @@ fn v2_files_open_without_masks_and_rewrite_as_v3_with_masks_and_splat() {
         .assign_from_mask("rock", Some(&project.masks[0].data), 1.0, false)
         .unwrap();
     project.splat = Some(splat);
+    project.materials =
+        terrane_core::default_material_layers(&project.splat.as_ref().unwrap().materials);
     let out = dir.path().join("new-v3.terrane");
     format::save_project(&out, &project).unwrap();
     let (version, header) = format::read_header(&out).unwrap();
@@ -559,7 +564,16 @@ fn v2_files_open_without_masks_and_rewrite_as_v3_with_masks_and_splat() {
     assert_eq!(header["channels"][8], "splat:rock");
     let loaded = format::load_project(&out).unwrap();
     assert_eq!(loaded, project);
-    assert_eq!(format::load(&out).unwrap(), project.heightfield);
+    let loaded_hf = format::load(&out).unwrap();
+    assert_eq!(loaded_hf.data, project.heightfield.data);
+    assert_eq!(loaded_hf.maps.erosion, project.heightfield.maps.erosion);
+    assert_eq!(
+        loaded_hf.maps.deposition,
+        project.heightfield.maps.deposition
+    );
+    assert_eq!(loaded_hf.maps.flow, project.heightfield.maps.flow);
+    assert_eq!(loaded_hf.maps.wetness, project.heightfield.maps.wetness);
+    assert_eq!(loaded_hf.maps.sediment, project.heightfield.maps.sediment);
     let out2 = dir.path().join("new-v3-again.terrane");
     format::save_project(&out2, &project).unwrap();
     assert_eq!(std::fs::read(&out).unwrap(), std::fs::read(&out2).unwrap());

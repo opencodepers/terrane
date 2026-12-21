@@ -4,6 +4,34 @@ Every number here was measured on the machine named in the table heading with
 the release binary and the scripts in `scripts/`. Nothing is estimated or copied
 from another machine. No speed is claimed for hardware that was not measured.
 
+## v1.3.0 measurements (VM `0xjdles9ii`)
+
+Measured 2026-12-21 with the **release** `terrane 1.3.0` binary on **Freebuff
+cloud VM `0xjdles9ii`**: Intel Xeon E-2386G @ 3.50 GHz, 2 online vCPUs,
+3.8 GiB RAM, Linux 7.0.0-38-generic x86_64, no display, no hardware GPU.
+Command: `scripts/bench-materials.sh` (single runs on a shared VM, not
+averages; wall times include process start, project load and save). Recorded
+output: `examples/renders/materials-bench-vm.txt`.
+
+| Task (Freebuff cloud VM `0xjdles9ii`, 2 vCPU Xeon E-2386G, 3.8 GiB RAM) | Wall time | Notes |
+| --- | --- | --- |
+| `material add` one layer (1024x1024 project incl. save) | 71-105 ms | five layers added; splat plane created and normalised |
+| `material paint` one soft dab, 1024x1024 | 124 ms | incl. load and save |
+| `material auto` from slope/height/curvature rules, 5 layers, 1024x1024 | 169 ms | incl. load and save |
+| `material export` 5 layers, 1024x1024 | 1410 ms | 11 PNGs written: 5 weights, preview, 2 packed RGBA, albedo, roughness, combined normal (about 9.9 MB) |
+| `maps --maps sediment` PNG8, 1024x1024 | 288 ms | derived sediment map, PNG8 |
+| `maps --maps sediment --format png16`, 1024x1024 | 140 ms | 16-bit PNG |
+| `pad add` flatten + protect, radius 260 m, falloff 120 m, 1024x1024 | 152 ms | incl. load and save |
+| `river carve` protected across the pad, width 60 m, depth 18 m, 1024x1024 | 141 ms | incl. load and save |
+| `river carve` GeoJSON path with width/depth profiles, width 30-45 m | 188 ms | incl. load and save |
+| `export --format glb` whole scene, 1024x1024, stride 3 | 328 ms | 19,387,064 bytes; 116,964 vertices, 232,562 triangles, 10 images, 2 materials, 5 splat layers |
+| `export --format gltf` whole scene (base64 data-URI buffer) | 356 ms | same scene |
+| `object add --kind gltf` importing that GLB, 1024x1024 project | 53 ms | 116,964 vertices / 232,562 triangles; 12.6 MB saved project |
+
+The benchmark's preparation step (hydraulic erosion, 1024x1024, 150,000
+droplets) took 8412 ms on the same VM. Editor material/map snapshots run on
+llvmpipe in the showcase; no hardware GPU timing exists.
+
 ## v1.2.0 measurements (VM `0xjdles9ii`)
 
 Measured 2026-12-20 with the **release** `terrane 1.2.0` / `terrane-app 1.2.0`
