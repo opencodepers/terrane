@@ -1,0 +1,25 @@
+name: Fix release tag
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Point v1.3.0 at the clean main commit and remove this workflow
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f -a v1.3.0 191d72056da64373884e2a6288774dfa36c8c9c0 -m "Terrane 1.3.0"
+          git push -f origin refs/tags/v1.3.0
+          git rm .github/workflows/fix-tag.yml
+          git commit -m "Remove one-time tag fix workflow for v1.3.0"
+          git push origin HEAD:main
