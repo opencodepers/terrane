@@ -142,7 +142,7 @@ try {
     st0.coreVersion === "1.3.0" && st0.backend === "WebGL 2" && st0.gridW === 256 && st0.cells === 65536 && st0.wasmBytes > 500000,
     `core ${st0.coreVersion}, wasm ${st0.wasmBytes} bytes, ${st0.backend}, ${st0.gridW}×${st0.gridH}, cells ${st0.cells}`);
   ok("status line names solver version, grid, renderer backend and limits",
-    /Terrane core 1\.3\.0/.test(statusLine) && /256×256/.test(statusLine) && /WebGL 2/.test(statusLine) && /limits:/.test(statusLine) && /64–512/.test(statusLine),
+    /Terrane core 1\.3\.0/.test(statusLine) && /256×256/.test(statusLine) && /WebGL 2/.test(statusLine) && /limits: grid 64–1024/.test(statusLine) && /Web Worker/.test(statusLine),
     statusLine.replace(/\s+/g, " ").slice(0, 190));
   ok("terrain viewport draws real pixels", px0 && px0.mean > 4 && px0.bright > 100, px0 ? `mean ${px0.mean.toFixed(2)}, bright ${px0.bright} of ${px0.width}×${px0.height}` : "no pixels");
   await page.screenshot({ path: path.join(CHECKS, "desktop-dark-1440.png") });
@@ -248,7 +248,9 @@ try {
   ok("brush raise drag changes heights through apply_brush and adds undo steps",
     Math.abs(afterSum - before) > 0.01 && afterPaint.stats.undo >= 1 && /raise/.test(brushText),
     `height sum ${before.toFixed(2)} → ${afterSum.toFixed(2)}, undo ${afterPaint.stats.undo}, ${afterPaint.lastMs.toFixed(0)} ms`);
+  const u0 = afterPaint.stats.undo;
   await page.click("#btn-undo");
+  await page.waitForFunction((p) => { const st = window.__terrane.status(); return st.stats.undo === p - 1 && !st.busy; }, u0);
   const undon = await page.evaluate(() => window.__terrane.status());
   const undoneSum = await page.evaluate(() => window.__terrane.heightSum());
   ok("undo restores the pre-brush heights", undoneSum === before || Math.abs(undoneSum - before) < 1e-4,
@@ -256,14 +258,19 @@ try {
   while (true) {
     const s = await page.evaluate(() => window.__terrane.status());
     if (s.stats.undo <= 0) break;
+    const prev = s.stats.undo;
     await page.click("#btn-undo");
-    await page.waitForTimeout(40);
+    await page.waitForFunction((p) => { const st = window.__terrane.status(); return st.stats.undo < p && !st.busy; }, prev);
+    await page.waitForTimeout(30);
   }
   ok("repeated undo reaches the start of history", (await page.evaluate(() => window.__terrane.status())).stats.undo === 0,
     `redo stack ${(await page.evaluate(() => window.__terrane.status())).stats.redo}`);
+  const r0 = (await page.evaluate(() => window.__terrane.status())).stats.redo;
   await page.click("#btn-redo");
+  await page.waitForFunction((p) => { const st = window.__terrane.status(); return st.stats.redo === p - 1 && !st.busy; }, r0);
   const redo1 = await page.evaluate(() => window.__terrane.heightSum());
   await page.click("#btn-redo");
+  await page.waitForFunction((p) => { const st = window.__terrane.status(); return st.stats.redo === p - 2 && !st.busy; }, r0);
   const redo2 = await page.evaluate(() => window.__terrane.heightSum());
   ok("redo replays history in order: erosion state, then the brush stroke", Math.abs(redo1 - before) < 1e-4 && Math.abs(redo2 - afterSum) < 1e-4 && Math.abs(redo2 - before) > 1e-4,
     `height sum ${redo1.toFixed(2)} → ${redo2.toFixed(2)} (painted was ${afterSum.toFixed(2)})`);
@@ -334,6 +341,80 @@ try {
   ok("desktop layout: no sideways scroll and no clipped text", scanD.scrollWidth <= 1440 && scanD.bodyScrollWidth <= 1440 && scanD.bad.length === 0,
     `scrollWidth ${scanD.scrollWidth}/${scanD.innerWidth}, page height ${scanD.scrollHeight}/${scanD.innerHeight}, issues ${scanD.bad.length ? scanD.bad.join(" ; ") : "none"}`);
   ok("desktop page has no console errors", dErrors.length === 0, dErrors.join(" | ").slice(0, 220));
+  // --------------------------------------- Web Worker: big run, page stays live
+  section("Web Worker: 512 × 512 run off the main thread");
+  await page.click('.tw-rail-btn[data-panel="generate"]');
+  await page.selectOption("#gen-preset", "alpine");
+  await page.selectOption("#gen-size", "512");
+  await setNumber(page, "gen-seed", 7);
+  await page.click("#btn-generate");
+  const st512 = await waitStats(page, () => /^Generated 512/.test(window.__terrane.status().message) && window.__terrane.status().gridW === 512, 180000);
+  ok("terrane-core runs in a Web Worker and generates 512²", st512.worker === true && st512.cells === 262144 && st512.stats.seed === 7,
+    `worker ${st512.worker}, 512×512, ${st512.lastMs.toFixed(0)} ms`);
+  const workerLine = await page.locator("#status-limits").innerText();
+  ok("status line names the Web Worker limit", /Web Worker/.test(workerLine), workerLine.slice(0, 120));
+  // rAF sampler: counts frames and the longest gap on the main thread.
+  await page.evaluate(() => {
+    window.__probe = { frames: 0, maxGap: 0, last: performance.now() };
+    const loop = () => {
+      const p = window.__probe; const now = performance.now();
+      p.frames++; const gap = now - p.last; if (gap > p.maxGap) p.maxGap = gap; p.last = now;
+      requestAnimationFrame(loop);
+    };
+    requestAnimationFrame(loop);
+  });
+  await page.click('.tw-rail-btn[data-panel="erosion"]');
+  await setNumber(page, "ero-droplets", 20000);
+  await setNumber(page, "ero-maxsteps", 64);
+  await setNumber(page, "ero-wave", 512);
+  await setNumber(page, "ero-brush", 3);
+  await setNumber(page, "ero-seed", 7);
+  await setNumber(page, "ero-titer", 12);
+  await page.evaluate(() => { window.__probe.frames = 0; window.__probe.maxGap = 0; window.__probe.last = performance.now(); });
+  await page.click("#btn-erode");
+  await page.waitForTimeout(400);
+  const busyText = await page.locator("#busy-msg").innerText();
+  const busyVisible = await page.locator("#busy-msg").isVisible();
+  await page.screenshot({ path: path.join(CHECKS, "desktop-worker-512-1440.png") });
+  // The page must still handle input while the worker runs: toggle the theme.
+  const themeBefore = await page.evaluate(() => document.documentElement.getAttribute("data-color-mode"));
+  await page.click("#theme-toggle");
+  await page.waitForTimeout(80);
+  const themeDuring = await page.evaluate(() => document.documentElement.getAttribute("data-color-mode"));
+  ok("busy label is shown and the theme button still works during erosion", busyVisible && /elapsed/.test(busyText) && /Web Worker/.test(busyText) && themeDuring !== themeBefore,
+    `busy "${busyText.slice(0, 80)}", theme ${themeBefore} → ${themeDuring}`);
+  const stErode512 = await waitStats(page, () => /^Erosion done/.test(window.__terrane.status().message), 240000);
+  const probe = await page.evaluate(() => ({ frames: window.__probe.frames, maxGap: window.__probe.maxGap }));
+  // back to dark
+  for (let i = 0; i < 4; i++) {
+    if ((await page.evaluate(() => document.documentElement.getAttribute("data-color-mode"))) === "dark") break;
+    await page.click("#theme-toggle");
+    await page.waitForTimeout(60);
+  }
+  ok("erosion at 512² (20,000 droplets, 12 thermal iterations) keeps the page responsive", stErode512.stats.erosion.hydraulic.droplets === 20000 && probe.frames >= 30 && probe.maxGap < 500,
+    `${stErode512.lastMs.toFixed(0)} ms wall, ${probe.frames} animation frames during the run, longest main-thread gap ${probe.maxGap.toFixed(0)} ms, max erosion ${Number(stErode512.stats.maxErosion).toFixed(4)}`);
+  numbers.worker512 = { grid: "512×512", seed: 7, droplets: 20000, thermalIterations: 12, wallMs: Number(stErode512.lastMs.toFixed(1)), frames: probe.frames, maxMainThreadGapMs: Number(probe.maxGap.toFixed(1)), maxErosion: stErode512.stats.maxErosion, mean: stErode512.stats.mean };
+  // 1024 grid: the raised ceiling.
+  await page.click('.tw-rail-btn[data-panel="generate"]');
+  await page.selectOption("#gen-size", "1024");
+  await page.click("#btn-generate");
+  const st1024 = await waitStats(page, () => /^Generated 1024/.test(window.__terrane.status().message) && window.__terrane.status().gridW === 1024, 240000);
+  await page.click('.tw-view-tab[data-view="terrain"]');
+  await page.waitForTimeout(200);
+  const px1024 = await page.evaluate(() => window.__terrane.renderNow());
+  await page.screenshot({ path: path.join(CHECKS, "desktop-1024-1440.png") });
+  ok("raised ceiling: 1024 × 1024 generation and 3D view work", st1024.worker === true && st1024.cells === 1048576 && st1024.lastMs > 0 && px1024 && px1024.mean > 5,
+    `1024×1024 (1,048,576 cells) generated in ${st1024.lastMs.toFixed(0)} ms, view mean ${px1024 ? px1024.mean.toFixed(2) : "?"}`);
+  await page.click('.tw-view-tab[data-view="map"]');
+  let map1024 = null;
+  try {
+    await waitStats(page, () => window.__terrane.status().mapW === 1024, 20000);
+  } catch (e) {}
+  map1024 = await page.evaluate(() => window.__terrane.status());
+  ok("1024 × 1024 map raster arrives from the worker", map1024.mapBytes === 1024 * 1024 * 4 && map1024.mapW === 1024,
+    `${map1024.mapW}×${map1024.mapW}, ${map1024.mapBytes.toLocaleString("en-US")} bytes, msg "${map1024.message.slice(0, 60)}", err ${map1024.lastError}`);
+  numbers.grid1024 = { cells: st1024.cells, generateMs: Number(st1024.lastMs.toFixed(1)), mapBytes: map1024.mapBytes };
+  await page.click('.tw-view-tab[data-view="terrain"]');
   numbers.desktop = { wasmBytes: st0.wasmBytes, coreVersion: st0.coreVersion, openingGrid: `${st0.gridW}×${st0.gridH}`, cells: st0.cells };
   await dCtx.close();
 
@@ -364,7 +445,9 @@ try {
   await phone.waitForTimeout(100);
   const phoneAfter = await phone.evaluate(() => window.__terrane.heightSum());
   const psEdit = await phone.evaluate(() => window.__terrane.status());
+  const pu0 = psEdit.stats.undo;
   await phone.click("#btn-undo");
+  await phone.waitForFunction((p) => { const st = window.__terrane.status(); return st.stats.undo === p - 1 && !st.busy; }, pu0);
   const phoneUndo = await phone.evaluate(() => window.__terrane.heightSum());
   ok("phone: real brush drag and undo work", Math.abs(phoneAfter - phoneBefore) > 0.01 && psEdit.stats.undo >= 1 && Math.abs(phoneUndo - phoneBefore) < 1e-4,
     `height sum ${phoneBefore.toFixed(2)} → ${phoneAfter.toFixed(2)} → undo ${phoneUndo.toFixed(2)}`);

@@ -12,7 +12,11 @@ No install, no account, no server: a static site that runs the repository's own
   PNG/OBJ/STL writers and the project file reader/writer). It exposes a plain C
   ABI (`tw_new`, `tw_erode`, `tw_brush`, `tw_map`, `tw_export`, `tw_save`,
   `tw_load`, …) and needs no wasm-bindgen. The local release build is 1,208,375
-  bytes (1,180 KB).
+  bytes (1,180 KB); the live Pages build is LIVE_TERRANE_BYTES bytes.
+- **Worker:** `web/src/engine-worker.js` owns the wasm module and runs every
+  `terrane-core` call off the main thread; `web/src/engine-client.js` is the
+  Promise-based client the page awaits. The page keeps rendering and taking
+  input during long erosion runs.
 - **Renderer:** `web/src/app.js` is plain ES modules. The Terrain view draws a
   lit triangle mesh (solid or wireframe), the Map view draws a textured quad of
   the core's map raster, in WebGL 2, with a WebGL 1 fallback (`?gl=1`, or when
@@ -21,9 +25,9 @@ No install, no account, no server: a static site that runs the repository's own
 - **App:** Primer CSS and real Octicons copied into `web/vendor/`, dark, light
   and auto themes, custom scrollbars, one screen with a fixed rail and a status
   line. `window.__terrane` is the test hook the browser check uses.
-- **Grid:** 64×64 to 512×512 cells (default 256×256 using 65,536 cells). The
-  core supports up to 8192×8192; the browser caps the grid so a run stays
-  responsive in single-threaded WebAssembly.
+- **Grid:** 64×64 to 1024×1024 cells (default 256×256 using 65,536 cells). The
+  core supports up to 8192×8192; the browser caps the grid at 1024×1024 and
+  runs every core call in a Web Worker so the page stays responsive.
 
 ## What works
 
@@ -43,9 +47,13 @@ No install, no account, no server: a static site that runs the repository's own
   viewport snapshot, OBJ and binary STL with a vertex-budget stride, and the
   `.terrane` project save (schema v2) and open through the core's own project
   reader/writer.
+- **Worker and busy label:** while a core call runs, the busy label shows only
+  the real elapsed seconds and "running in Web Worker"; there is no progress
+  percentage because the core reports no partial progress.
 - **Status:** a footer naming the solver version, grid size, renderer backend
-  and limits, plus an in-app Status dialog listing what works, what is missing
-  against the desktop app and what is not tested.
+  and limits (including "core calls run in a Web Worker"), plus an in-app Status
+  dialog listing what works, what is missing against the desktop app and what
+  is not tested.
 
 ## What is missing against the desktop app
 
@@ -57,7 +65,9 @@ No install, no account, no server: a static site that runs the repository's own
   stratification hardness, erosion protection and WASM plugins.
 - EXR, TIFF, GeoTIFF, RAW and glTF/GLB scene export; OBJ/STL/glTF import;
   native file dialogs; the prompt-to-heightmap plans; the CLI and MCP server.
-- Grids larger than 512×512 (the desktop app handles 8192×8192).
+- Grids larger than 1024×1024 (the desktop app handles 8192×8192).
+- Multi-threaded wasm erosion: the worker moves work off the main thread but
+  uses one core; the core call itself is still single-threaded.
 - Undo history and generated terrains live in memory only; reloading the page
   starts fresh. Undo keeps at most 8 steps.
 
@@ -91,16 +101,36 @@ node web/scripts/check-web.mjs
 `check-web.mjs` serves `web/dist` and drives headless Chromium with real
 pointer, keyboard and download events at 1440×900 and 390×844 in dark and
 light, plus the WebGL 1 fallback. It asserts the generator, erosion, brush
-edits, undo/redo, maps, mesh views, PNG/OBJ/STL/project exports, layout and a
-zero console-error count: **30/30 checks pass**. Screenshots and
-`report.json` are in [checks/](checks/report.json).
+edits, undo/redo, maps, mesh views, PNG/OBJ/STL/project exports, layout, and a
+zero console-error count. It also checks that the core runs in a Web Worker,
+that a 512×512 erosion run keeps the page animating and accepts input, and that
+1024×1024 generation, the 3D view and the map raster work: **36/36 checks
+pass**. Screenshots and `report.json` are in [checks/](checks/report.json).
 
 Numbers from the check run on this machine (headless Chromium, SwiftShader
 software GL):
 
-- Core `terrane-core` 1.3.0 in WebAssembly, 1,208,375 bytes; opening grid
-  256×256 (65,536 cells), WebGL 2 (WebGL 1 fallback passes too).
-- Hydraulic erosion: 4,000 droplets; thermal erosion: 4 iterations; 1,195 ms.
+- Core `terrane-core` 1.3.0 in WebAssembly, local release 1,208,375 bytes /
+  live Pages LIVE_TERRANE_BYTES bytes; opening grid 256×256 (65,536 cells),
+  WebGL 2 (WebGL 1 fallback passes too).
+- Hydraulic erosion: 4,000 droplets; thermal erosion: 4 iterations; 1,170 ms.
+- Web Worker, same 512×512 alpine grid and seed 7, 20,000 droplets, 64 max
+  steps, wave 512, brush radius 3, thermal 12 iterations, seed 7 (before = main
+  thread, 1.3.0-web.1; after = worker, 1.3.0-web.2):
+
+  | | Main thread | Web Worker |
+  | --- | --- | --- |
+  | Generate wall | 245.6 ms | 359.6 ms (first worker call includes startup) |
+  | Generate frames / longest gap | 4 / 294.8 ms | 28 / 39.5 ms |
+  | Erosion wall | 6,847.8 ms | 5,536.9 ms |
+  | Erosion frames / longest gap | 7 / 6,908.3 ms | 338 / 45.2 ms |
+  | Erosion result | max 1.2059505, mean 0.47320527 | identical |
+
+  The wall-time difference is run-to-run variance; the worker does not add
+  cores, so no speedup is claimed. In the final check run the same erosion took
+  6,074 ms with 367 frames and a 64 ms longest gap. The page no longer freezes.
+- Raised ceiling: 1024×1024 generation (1,048,576 cells) took 967 ms; map
+  raster 4,194,304 bytes.
 - PNG map: 205,808 bytes, 256×256. OBJ: 9,036,978 bytes. STL: 6,502,584 bytes
   (130,050 triangles). Project save: 1,310,966 bytes.
 
@@ -114,8 +144,9 @@ Not tested: a hardware GPU, Firefox, Safari, iOS or a physical phone.
 
 ## Limits stated in the app
 
-- Grid 64–512; single-threaded WebAssembly, so large grids and long erosion
-  runs are slow.
+- Grid 64–1024; one Web Worker runs the single-threaded wasm core, so the page
+  stays responsive but long erosion runs on large grids still take seconds and
+  the core gives no progress percentage.
 - Hydraulic and thermal erosion only; no extended processes, stratification,
   protection masks or plugins.
 - No node graph, mask/splat/material editing, rivers, roads, objects or CSG.

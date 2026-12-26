@@ -4,10 +4,10 @@
 // encoding. This file is the Primer workspace, the camera, the WebGL mesh and
 // map views, and the export buttons.
 
-import { loadEngine } from "./wasm.js";
+import { createEngine } from "./engine-client.js";
 import { icon } from "./icons.js";
 
-const enginePromise = loadEngine("terrane_web.wasm");
+const enginePromise = createEngine();
 
 const state = {
   engine: null,
@@ -67,6 +67,8 @@ const state = {
   lastBrush: null,
   pointer: { down: false, painting: false, orbiting: false, lastX: 0, lastY: 0, lastPaint: 0 },
   busy: false,
+  busyTimer: null,
+  paintChain: Promise.resolve(),
   message: "",
   lastError: "",
 };
@@ -624,7 +626,18 @@ function resetCamera() {
 function setBusy(text) {
   state.busy = Boolean(text);
   const el = $("busy-msg");
-  if (text) { el.textContent = text; el.hidden = false; } else { el.hidden = true; }
+  if (state.busyTimer) { clearInterval(state.busyTimer); state.busyTimer = null; }
+  if (text) {
+    // The worker reports no per-droplet progress, so show only what is true:
+    // the work runs in the Web Worker and this is the elapsed time.
+    const t0 = performance.now();
+    const paint = () => { el.textContent = `${text.replace(/…$/, "")} · ${((performance.now() - t0) / 1000).toFixed(1)} s elapsed · running in Web Worker`; };
+    paint();
+    el.hidden = false;
+    state.busyTimer = setInterval(paint, 100);
+  } else {
+    el.hidden = true;
+  }
 }
 function setMessage(text, isError = false) {
   state.message = text;
@@ -639,9 +652,9 @@ async function runCore(label, fn, params) {
   await new Promise((r) => setTimeout(r, 20));
   const t0 = performance.now();
   try {
-    const stats = fn(params);
+    const stats = await fn(params);
     state.lastMs = performance.now() - t0;
-    applyStats(stats);
+    await applyStats(stats);
     return stats;
   } catch (err) {
     setMessage(String(err.message || err), true);
@@ -651,14 +664,14 @@ async function runCore(label, fn, params) {
   }
 }
 
-function applyStats(stats) {
+async function applyStats(stats) {
   state.stats = stats;
   state.ready = true;
   state.gridW = stats.width;
   state.gridH = stats.height;
-  state.height = state.engine.height();
+  state.height = await state.engine.height();
   rebuildGeometry();
-  if (state.view === "map") refreshMap();
+  if (state.view === "map") await refreshMap();
   updateStatus();
   updateReadout();
   draw();
@@ -684,11 +697,11 @@ function updateStatus() {
   if (s) {
     $("status-grid").innerHTML = `grid <b>${s.width}×${s.height}</b> (${Number(s.cells).toLocaleString("en-US")} cells)`;
     $("status-backend").innerHTML = `renderer <b>${esc(state.backend)}</b>`;
-    $("status-limits").innerHTML = `limits: grid 64–512 · hydraulic + thermal erosion only · undo ${s.undoLimit} steps · no masks, splat, materials, objects, node graph or extended processes in the browser`;
+    $("status-limits").innerHTML = `limits: grid 64–1024 · hydraulic + thermal erosion only · core calls run in a Web Worker · undo ${s.undoLimit} steps · no masks, splat, materials, objects, node graph or extended processes in the browser`;
   } else {
     $("status-grid").textContent = "grid —";
     $("status-backend").innerHTML = `renderer <b>${esc(state.backend)}</b>`;
-    $("status-limits").textContent = "limits: grid 64–512 · hydraulic + thermal erosion only";
+    $("status-limits").textContent = "limits: grid 64–1024 · hydraulic + thermal erosion only · core calls run in a Web Worker";
   }
 }
 
@@ -769,10 +782,10 @@ async function doBrush(params) {
   if (!state.ready) { setMessage("Generate terrain first", true); return null; }
   try {
     const t0 = performance.now();
-    const stats = state.engine.brush(params);
+    const stats = await state.engine.brush(params);
     state.lastMs = performance.now() - t0;
     state.lastBrush = stats.brush;
-    applyStats(stats);
+    await applyStats(stats);
     setMessage(`Brush ${stats.brush.tool}: ${stats.brush.changed_cells} cells changed, max delta ${Number(stats.brush.max_delta).toFixed(4)} (${state.lastMs.toFixed(0)} ms)`);
     if (state.panel === "brush") updateBrushReport();
     return stats;
@@ -785,7 +798,8 @@ async function doBrush(params) {
 async function doUndo() {
   if (!state.ready) return null;
   try {
-    applyStats(state.engine.undo());
+    await state.paintChain;
+    await applyStats(await state.engine.undo());
     setMessage(`Undo (${state.stats.undo} left)`);
   } catch (err) { setMessage(String(err.message || err), true); }
   return state.stats;
@@ -793,40 +807,54 @@ async function doUndo() {
 async function doRedo() {
   if (!state.ready) return null;
   try {
-    applyStats(state.engine.redo());
+    await state.paintChain;
+    await applyStats(await state.engine.redo());
     setMessage(`Redo (${state.stats.redo} left)`);
   } catch (err) { setMessage(String(err.message || err), true); }
   return state.stats;
 }
 
 function paintAtEvent(ev, begin) {
+  // Convert the pointer position now; the core call itself runs in the worker.
   const p = pointerToTerrain(ev);
   if (!p) return;
-  const stats = state.engine.brush({
-    tool: state.brush.tool,
-    x: p.x,
-    y: p.y,
-    radius: state.brush.radius,
-    strength: state.brush.strength,
-    begin,
-  });
-  state.lastBrush = stats.brush;
-  state.stats = stats;
-  state.height = state.engine.height();
-  rebuildGeometry();
-  updateReadout();
-  updateStatus();
-  if (state.panel === "brush") updateBrushReport();
-  draw();
+  state.paintChain = (state.paintChain || Promise.resolve())
+    .then(() => paintAtPoint(p, begin))
+    .catch(() => {});
 }
 
-function refreshMap() {
+async function paintAtPoint(p, begin) {
+  if (!state.ready) return;
+  try {
+    const stats = await state.engine.brush({
+      tool: state.brush.tool,
+      x: p.x,
+      y: p.y,
+      radius: state.brush.radius,
+      strength: state.brush.strength,
+      begin,
+    });
+    state.lastBrush = stats.brush;
+    state.stats = stats;
+    state.height = await state.engine.height();
+    rebuildGeometry();
+    updateReadout();
+    updateStatus();
+    if (state.panel === "brush") updateBrushReport();
+    draw();
+  } catch (err) {
+    setMessage(String(err.message || err), true);
+  }
+}
+
+async function refreshMap() {
   if (!state.ready) return false;
   try {
-    const data = state.engine.map(state.mapKind);
+    const data = await state.engine.map(state.mapKind);
     state.mapData = data;
     uploadMapTexture();
     $("canvas-msg").hidden = true;
+    draw();
     return true;
   } catch (err) {
     state.mapData = null;
@@ -952,7 +980,7 @@ function renderPanel() {
       </div>
       <div class="tw-section">
         <div class="tw-section-title"><span data-icon="cpu"></span> Grid and seed</div>
-        ${rowSelect("gen-size", "Grid size", String(g.size), [["64", "64 × 64"], ["128", "128 × 128"], ["256", "256 × 256"], ["384", "384 × 384"], ["512", "512 × 512"]], "browser limit 64–512")}
+        ${rowSelect("gen-size", "Grid size", String(g.size), [["64", "64 × 64"], ["128", "128 × 128"], ["256", "256 × 256"], ["384", "384 × 384"], ["512", "512 × 512"], ["768", "768 × 768"], ["1024", "1024 × 1024"]], "browser limit 64–1024 · runs in a Web Worker")}
         ${rowRange("gen-seed", "Seed", g.seed, 1, 9999, 1, "deterministic", 0)}
         <div class="tw-row">
           <div class="tw-row-head"><label for="gen-name">Project name</label></div>
@@ -1204,7 +1232,7 @@ async function exportPngMap(kind) {
   try {
     const t0 = performance.now();
     await new Promise((r) => setTimeout(r, 20));
-    const bytes = state.engine.exportPng(kind);
+    const bytes = await state.engine.exportPng(kind);
     const ms = performance.now() - t0;
     download(`terrane-${kind}.png`, new Blob([bytes], { type: "image/png" }));
     setMessage(`PNG ${kind} exported: ${bytes.length.toLocaleString("en-US")} bytes in ${ms.toFixed(0)} ms`);
@@ -1228,7 +1256,7 @@ async function exportMesh(format) {
     setBusy(`Writing ${format.toUpperCase()}…`);
     await new Promise((r) => setTimeout(r, 20));
     const t0 = performance.now();
-    const bytes = state.engine.exportMesh({ format, maxVertices: state.meshMax });
+    const bytes = await state.engine.exportMesh({ format, maxVertices: state.meshMax });
     const ms = performance.now() - t0;
     const mime = format === "obj" ? "text/plain" : "application/octet-stream";
     download(`terrane.${format}`, new Blob([bytes], { type: mime }));
@@ -1246,7 +1274,7 @@ async function saveProject() {
     setBusy("Encoding .terrane project…");
     await new Promise((r) => setTimeout(r, 20));
     const t0 = performance.now();
-    const bytes = state.engine.saveProject();
+    const bytes = await state.engine.saveProject();
     const ms = performance.now() - t0;
     download(`${(state.stats?.name || "terrane").replace(/[^a-zA-Z0-9_-]+/g, "_")}.terrane`, new Blob([bytes], { type: "application/octet-stream" }));
     setMessage(`Project saved: ${bytes.length.toLocaleString("en-US")} bytes in ${ms.toFixed(0)} ms (project schema v2)`);
@@ -1265,8 +1293,8 @@ $("file-open").addEventListener("change", async (ev) => {
   await new Promise((r) => setTimeout(r, 20));
   try {
     const buf = new Uint8Array(await file.arrayBuffer());
-    const stats = state.engine.loadProject(buf);
-    applyStats(stats);
+    const stats = await state.engine.loadProject(buf);
+    await applyStats(stats);
     state.lastErosion = null;
     if (state.panel === "erosion") renderPanel();
     setMessage(`Opened ${file.name}: ${stats.width}×${stats.height}, ${Number(stats.cells).toLocaleString("en-US")} cells, project schema v2`);
@@ -1287,7 +1315,8 @@ function buildStatusBody() {
     <p><strong>Terrane Web</strong> runs the repository's own <code>terrane-core</code> ${esc(ver)} compiled to WebAssembly (${state.engine ? (state.engine.wasmBytes / 1024).toFixed(0) + " KB" : "?"}) and draws with ${esc(state.backend)}. Current grid: ${s ? `${s.width}×${s.height} (${Number(s.cells).toLocaleString("en-US")} cells)` : "none yet"}.</p>
     <h3>What works</h3>
     <ul>
-      <li><strong>Generators:</strong> the five core presets (alpine, island, canyon, badlands, dunes) and custom fBm, ridged, billow and domain-warped fBm, with seed, grid 64–512, world size, height scale and sea level.</li>
+      <li><strong>Generators:</strong> the five core presets (alpine, island, canyon, badlands, dunes) and custom fBm, ridged, billow and domain-warped fBm, with seed, grid 64–1024, world size, height scale and sea level.</li>
+      <li><strong>Off the main thread:</strong> every <code>terrane-core</code> call runs in a Web Worker, so the page keeps responding during long erosion runs. The busy label shows only the elapsed time; the core reports no per-droplet progress.</li>
       <li><strong>Erosion:</strong> hydraulic erosion (droplets, capacity, erosion and deposition rates, inertia, gravity, evaporation, min slope, brush radius, max steps, wave size, seed) and thermal erosion (talus angle, iterations, rate). Erosion maps are stored and shown in the Map view.</li>
       <li><strong>Brush:</strong> raise, lower, smooth and flatten with radius and strength, painted by dragging on the Terrain or Map view; undo and redo.</li>
       <li><strong>Views:</strong> lit 3D terrain mesh, 3D wireframe mesh, and 2D map layers (shaded, height, normal, colour, flow, sediment, erosion, deposition, wetness) in WebGL 2, with a WebGL 1 fallback (<code>?gl=1</code>).</li>
@@ -1299,12 +1328,13 @@ function buildStatusBody() {
       <li>Node graph editor, masks, splat maps, material layers, colour/albedo stack, textures, rivers, roads, pads, protect masks and mesh objects with CSG.</li>
       <li>Extended erosion processes (fluvial, coastal, wind, glacial, snow, debris), stratification hardness, erosion protection and WASM plugins.</li>
       <li>EXR, TIFF, GeoTIFF, RAW and glTF/GLB scene export; OBJ/STL/glTF import; native file dialogs.</li>
-      <li>Terminal-style 8192 grid and large grids: the browser build caps the grid at 512 to stay responsive in WebAssembly on one thread.</li>
+      <li>Terminal-style 8192 grid: the browser build caps the grid at 1024; one Web Worker runs the core, with no shared-memory threads.</li>
     </ul>
     <h3>Not tested</h3>
     <ul>
       <li>A hardware GPU, Firefox, Safari, iOS or a physical phone. The browser check runs in headless Chromium with SwiftShader (software GL).</li>
       <li>Undo history and generated terrains are kept in memory only; reloading the page starts fresh.</li>
+      <li>Exports, maps and heights are copied once out of the worker (transferred buffers); no progress percentage is available from the core during a call.</li>
     </ul>`;
 }
 
@@ -1391,10 +1421,10 @@ async function boot() {
     if (build) $("build-id").textContent = `${build.version} · ${build.commit}`;
     // Build the opening terrain (alpine preset at 256²).
     setMessage("Generating the opening alpine terrain with terrane-core…");
-    const stats = state.engine.generate(currentGenParams());
+    const stats = await state.engine.generate(currentGenParams());
     state.lastMs = 0;
-    applyStats(stats);
-    setMessage(`Ready: Terrane core ${state.engine.version} in WebAssembly (${(state.engine.wasmBytes / 1024).toFixed(0)} KB) · ${state.backend}`);
+    await applyStats(stats);
+    setMessage(`Ready: Terrane core ${state.engine.version} in WebAssembly (${(state.engine.wasmBytes / 1024).toFixed(0)} KB) in a Web Worker · ${state.backend}`);
     selectPanel("generate");
     draw();
   } catch (err) {
@@ -1409,6 +1439,7 @@ window.__terrane = {
     backend: state.backend,
     coreVersion: state.engine ? state.engine.version : "",
     wasmBytes: state.engine ? state.engine.wasmBytes : 0,
+    worker: Boolean(state.engine && state.engine.worker),
     view: state.view,
     mapKind: state.mapKind,
     panel: state.panel,
@@ -1417,6 +1448,7 @@ window.__terrane = {
     cells: state.gridW * state.gridH,
     stats: state.stats,
     lastMs: state.lastMs,
+    busy: state.busy,
     lastError: state.lastError,
     message: state.message,
     camera: { ...state.camera },

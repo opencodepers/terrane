@@ -15,7 +15,7 @@ use terrane_core::heightfield::{Heightfield, Meta};
 use terrane_core::{erosion, maps, presets, Project};
 
 const MIN_GRID: usize = 64;
-const MAX_GRID: usize = 512;
+const MAX_GRID: usize = 1024;
 const MAX_UNDO: usize = 8;
 
 struct State {

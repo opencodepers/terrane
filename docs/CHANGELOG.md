@@ -5,6 +5,48 @@ All notable changes to Terrane are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 Terrane uses [Semantic Versioning](https://semver.org/).
 
+## [1.3.0-web.2] - 2026-12-26
+
+**Terrane Web: Web Worker and a 1024×1024 grid ceiling** at
+<https://opencodepers.github.io/terrane/> (tag `web-v1.3.0-web.2`). Desktop
+crate versions and the `.terrane` format are unchanged.
+
+### Added
+
+- **Web Worker:** `web/src/engine-worker.js` owns the wasm module and runs every
+  `terrane-core` call (generate, erode, brush, undo/redo, map, export, save,
+  load) off the main thread; `web/src/engine-client.js` is a small Promise-based
+  client (`createEngine()`, `meta` handshake, buffer transfer, `terminate`). The
+  page stays interactive during long erosion runs and the busy label shows
+  only real elapsed time plus "running in Web Worker" (no fake percentage).
+- **Raised ceiling:** `terrane-web` `MAX_GRID` 512 → 1024 and the Grid size
+  select now offers 64, 128, 256, 384, 512, 768 and 1024. `cargo test -p
+  terrane-web` passes; local release wasm is 1,208,375 bytes, SHA-256
+  `096ebb82b7b18d3a2ad6edd892bd1633bffb216641581a446782df78dd9389e5`.
+- **Browser check:** 36/36 checks, adding worker ownership, a 512×512 responsive
+  erosion run (rAF frame count and longest main-thread gap), theme toggle during
+  erosion, the 1024×1024 generation + 3D view + map raster; new screenshots
+  `desktop-worker-512-1440.png` and `desktop-1024-1440.png`. Undo/redo checks
+  now wait for the async worker result before reading heights.
+- **Docs:** [web/README.md](../web/README.md) updated (local and live wasm
+  size, worker, 1024 grid, before/after timings), `docs/releases/web-1.3.0-web.2.md`,
+  roadmap updated.
+
+### Measured (same 512×512 alpine grid, seed 7, 20,000 droplets, 64 max steps,
+### wave 512, brush radius 3, thermal 12 iterations, seed 7; headless Chromium)
+
+| | Main thread (1.3.0-web.1) | Web Worker (1.3.0-web.2) |
+| --- | --- | --- |
+| Generate wall time | 245.6 ms | 359.6 ms (first worker call includes worker/wasm startup) |
+| Generate: frames / longest gap | 4 frames / 294.8 ms | 28 frames / 39.5 ms |
+| Erosion wall time | 6,847.8 ms | 5,536.9 ms |
+| Erosion: frames / longest gap | 7 frames / 6,908.3 ms | 338 frames / 45.2 ms |
+| Erosion result | max erosion 1.2059505, mean 0.47320527 | max erosion 1.2059505, mean 0.47320527 (identical) |
+
+The wall time difference is run-to-run variance: moving work to one worker does
+not add CPU cores. The real change is that the page keeps animating and taking
+input during the run instead of freezing for the whole run.
+
 ## [1.3.0-web.1] - 2026-12-26
 
 First browser build: **Terrane Web**, live at <https://opencodepers.github.io/terrane/>
