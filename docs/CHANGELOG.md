@@ -5,6 +5,94 @@ All notable changes to Terrane are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 Terrane uses [Semantic Versioning](https://semver.org/).
 
+## [1.3.0-web.6] - 2026-12-26
+
+**Terrane Web: named save slots, snapshots stored separately so a 2048×2048
+session keeps all four undo snapshots, and a 512 MiB per-slot budget priced
+before encoding** at <https://opencodepers.github.io/terrane/> (tag
+`web-v1.3.0-web.6`). `terrane-core` stays 1.3.0 and the `.terrane` format is
+unchanged.
+
+### Added
+
+- **Named save slots:** slots have editable names; slots 1–3 exist by default
+  and extra named slots can be created from the current terrain. The Project
+  panel picks a slot by name, renames it, saves the current terrain as a new
+  named slot and deletes it. Names must be non-empty, 1–64 characters and
+  unique; duplicate/empty names are refused with a message and the slot keeps
+  its name. Deleting a default slot clears it and restores its default name;
+  deleting an extra slot removes it and switches to another existing slot.
+- **Separate snapshot storage:** `tw_session_plan`, `tw_session_part`,
+  `tw_session_stage_begin`/`target`/`part`/`commit`; each snapshot (current
+  terrain, undo[i], redo[i]) is written to its own IndexedDB record under a
+  new generation key, then one metadata transaction switches the slot to that
+  generation and deletes older generations. No combined ~400 MiB blob/copy.
+  A save is discarded and retried if an edit lands while snapshots are being
+  written, so a session is never mixed.
+- **512 MiB per-slot budget, priced before encoding:** `tw_session_plan`
+  estimates each snapshot (20 bytes/cell with maps, 4 without, plus a 4 KiB
+  header allowance). A session over budget is refused before any snapshot is
+  encoded, with a message, and the last saved session stays intact. At
+  2048×2048 current + four map-bearing undo snapshots plans 400 MiB and fits;
+  four undo plus four redo (about 720 MiB) would be refused. The old 128 MiB
+  local-slot cap that dropped oldest snapshots is removed.
+- **Legacy records:** version 1 `current` and version 2 `slot-N` TSES records
+  are migrated/read as named slots ("Slot 1"…) through `tw_session_load`.
+  `.tses` export/import keeps its single-blob 128 MiB cap; a 2048×2048 session
+  with four map-bearing undo snapshots (about 400 MiB) is refused for export
+  with a message while its local slot still stores it.
+- **Checks:** 62/62.
+
+### Measured in the final check run (this machine, headless Chromium SwiftShader)
+
+- **2048² with four map-bearing undo snapshots stored:** fresh worker after a
+  reload restored the saved eroded 2048² session (2 undo), then six brush dabs
+  pushed the two older height-only snapshots out of the 4-snapshot undo stack.
+  Peak wasm linear memory **675.1 MiB** (707,854,336 bytes, high-water
+  `WebAssembly.Memory.buffer.byteLength` after every worker call); stored
+  **419,431,640 bytes** = 83,886,328 current + 4 × 83,886,328 undo snapshots
+  (400.0 MiB), **0 dropped**; snapshot encode 1,332 ms, IndexedDB writes
+  6,279 ms; reload restored 4 undo in 2,177 ms and the same 419,431,640 bytes.
+  That peak is 67.1 MiB above the 608 MiB planned worst case (480 MiB raw +
+  128 MiB conservative working allowance) and below the 1,024 MiB budget.
+- **2048² live undo/redo:** generation 4,535 ms; brush 2,717 ms; 2,000
+  droplets + 2 thermal iterations 1,368 ms; session save 117,441,176 bytes
+  (83,886,328 current + 2 × 16,777,424 undo), 0 dropped, encode 720 ms,
+  IndexedDB writes 2,768 ms; reload restored 2 undo in 825 ms.
+- **Named slots:** 'Alpine ridge' (slot 1) 256² + 1 undo, 524,700 bytes;
+  'Island' (slot 2) 128², 65,743 bytes; reload restored 'Island'; picking
+  'Alpine ridge' by name restored 256×256 and undo worked in 149 ms; duplicate
+  name refused; new slot 4 'Alpine copy' 524,700 bytes restored by name after
+  reload; deleting it switched to 'Alpine ridge' and reload restored that
+  slot; legacy `current` TSES (524,846 bytes) migrated to 'Slot 1' and
+  restored 256² with 1 undo; export produced `terrane-session-slot1-256x256.tses`
+  (524,846 bytes); import into 'Island' restored 256² (524,700 bytes stored);
+  bad/truncated files refused cleanly.
+- **4096²** stays closed: plans 2,048 MiB > 1,024 MiB budget, refused before
+  allocation in the normal browser and under a capped JS heap, terrain intact.
+- **512² worker run** (20,000 droplets, 64 max steps, wave 512, brush 3,
+  thermal 12, seed 7; erosion code unchanged): 725.2 ms worker wall, 41
+  progress updates, 49 animation frames, 71.4 ms longest main-thread gap; one
+  blocking call 636.6 ms. **No thread speedup is claimed. Worker result: the
+  freeze is gone, wall time unchanged.**
+- **256² persistence:** 2,884,282 bytes (2 undo), encode 21.0 ms, IndexedDB
+  writes 30.2 ms, reload restore 126.7 ms.
+
+### Not done, stated plainly
+
+- 4096×4096 and 8192×8192 stay closed (1,024 MiB grid budget).
+- `.tses` export/import remains one blob capped at 128 MiB, so a 2048² session
+  with several map-bearing undo snapshots cannot be exported as `.tses`.
+- Full project library (folders/tags) and sync between browsers/devices are
+  not in the browser build; named slots stay in one browser profile.
+- Wasm threads are not set up (needs nightly `-Z build-std` + `rust-src` and
+  COOP/COEP headers; GitHub Pages cannot send them).
+
+### Sizes
+
+- Local release wasm: 1,259,385 bytes, SHA-256
+  `961aff167dc6b68597f65e8a6abe9b171f37af2893b2a292cc5aff2498481fed`.
+- Live Pages build: recorded after deploy.
 ## [1.3.0-web.5] - 2026-12-26
 
 **Terrane Web: 2048² memory peak measured, 4096² refused by the written memory

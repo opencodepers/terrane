@@ -138,6 +138,28 @@ export async function loadEngine(url) {
       call(ex.tw_session_load());
       return JSON.parse(outputText());
     },
+    sessionPlan() {
+      return jsonCall(ex.tw_session_plan);
+    },
+    sessionPart(kind, index = 0) {
+      writeInput(JSON.stringify({ kind, index }));
+      call(ex.tw_session_part());
+      return outputBytes();
+    },
+    sessionStageBegin() {
+      return jsonCall(ex.tw_session_stage_begin);
+    },
+    sessionStageTarget(kind, index = 0) {
+      return jsonCall(ex.tw_session_stage_target, JSON.stringify({ kind, index }));
+    },
+    sessionStagePart(bytes) {
+      writeInput(bytes);
+      call(ex.tw_session_stage_part());
+      return JSON.parse(outputText());
+    },
+    sessionCommit() {
+      return jsonCall(ex.tw_session_commit);
+    },
     lastMessage: message,
   };
 }

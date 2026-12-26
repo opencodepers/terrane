@@ -7,8 +7,8 @@
 import { createEngine } from "./engine-client.js";
 import { icon } from "./icons.js";
 import {
-  persistenceSupported, saveStoredSession, loadStoredSession, clearStoredSession,
-  listStoredSessions, getActiveSlot, setActiveSlot, validSlot, SLOT_COUNT,
+  persistenceSupported, saveStoredParts, loadStoredSession, deleteSlot, createSlot, renameSlot,
+  listStoredSessions, getActiveSlot, setActiveSlot, validSlot, SLOT_COUNT, SLOT_BUDGET_BYTES,
 } from "./persist.js";
 
 const enginePromise = createEngine();
@@ -73,11 +73,14 @@ const state = {
   busy: false,
   busyTimer: null,
   paintChain: Promise.resolve(),
+  editSeq: 0,
   persist: {
     supported: persistenceSupported(),
     state: persistenceSupported() ? "idle" : "unsupported",
     slot: 1,
+    slotName: "",
     slots: [],
+    encoding: null,
     bytes: 0,
     savedAt: "",
     undo: 0,
@@ -758,6 +761,7 @@ async function runCore(label, fn, params) {
 }
 
 async function applyStats(stats) {
+  state.editSeq = (state.editSeq || 0) + 1;
   state.stats = stats;
   state.ready = true;
   state.gridW = stats.width;
@@ -773,9 +777,10 @@ async function applyStats(stats) {
 }
 
 // ---------------------------------------------------------------------------
-// Local persistence (IndexedDB): the worker's session blob with the current
-// terrain and undo/redo stacks is saved after edits and restored on load.
-// Three save slots keep separate terrains; the active slot is stored too.
+// Local persistence (IndexedDB): the worker's current terrain and undo/redo
+// snapshots are saved separately after edits and restored on load. Slots have
+// names; slots 1..3 exist by default and extra named slots can be created. The
+// active slot is stored too.
 // ---------------------------------------------------------------------------
 async function sampleMemory() {
   if (!state.engine || !state.engine.memory) return;
@@ -789,28 +794,39 @@ async function sampleMemory() {
 function mibText(n) { return `${Number((Number(n || 0) / MB).toFixed(1)).toLocaleString("en-US")} MiB`; }
 function slotSummaryText(s) {
   if (!s) return "";
-  if (s.empty) return `Slot ${s.slot}: empty`;
+  const label = `${s.name} (slot ${s.slot})`;
+  if (s.empty) return `${label}: empty`;
   const grid = s.grid ? `${s.grid[0]}×${s.grid[1]}` : "?";
-  return `Slot ${s.slot}: ${Number(s.bytes).toLocaleString("en-US")} bytes · ${grid} · ${s.undo} undo / ${s.redo} redo · ${s.savedAt ? s.savedAt.slice(11, 19) + " UTC" : "saved"}`;
+  return `${label}: ${Number(s.bytes).toLocaleString("en-US")} bytes · ${grid} · ${s.undo} undo / ${s.redo} redo · ${s.savedAt ? s.savedAt.slice(11, 19) + " UTC" : "saved"}`;
 }
 function renderSlotOptions() {
   const sel = $("persist-slot");
   if (!sel) return;
   const p = state.persist;
-  sel.innerHTML = Array.from({ length: SLOT_COUNT }, (_, i) => {
-    const n = i + 1;
-    const s = p.slots.find((x) => x.slot === n);
-    const label = s && !s.empty && s.grid
-      ? `Slot ${n} (${s.grid[0]}×${s.grid[1]}, ${Number(s.bytes).toLocaleString("en-US")} B)`
-      : `Slot ${n} (empty)`;
-    return `<option value="${n}"${n === p.slot ? " selected" : ""}>${label}</option>`;
+  const list = p.slots && p.slots.length
+    ? p.slots
+    : Array.from({ length: SLOT_COUNT }, (_, i) => ({ slot: i + 1, name: `Slot ${i + 1}`, empty: true }));
+  sel.innerHTML = list.map((s) => {
+    const grid = s.grid ? `${s.grid[0]}×${s.grid[1]}, ` : "";
+    const label = s.empty ? `${s.name} — empty` : `${s.name} — ${grid}${Number(s.bytes).toLocaleString("en-US")} B`;
+    return `<option value="${s.slot}"${s.slot === p.slot ? " selected" : ""}>${esc(label)}</option>`;
   }).join("");
+}
+function syncSlotNameInput() {
+  const inp = $("slot-name");
+  if (!inp) return;
+  if (document.activeElement !== inp) inp.value = state.persist.slotName || "";
 }
 async function refreshSlots() {
   const p = state.persist;
   if (!p.supported) { p.slots = []; updatePersistUi(); return; }
-  try { p.slots = await listStoredSessions(); } catch (err) { /* reported by the save/restore path */ }
+  try {
+    p.slots = await listStoredSessions();
+    const cur = p.slots.find((x) => x.slot === p.slot);
+    if (cur) p.slotName = cur.name;
+  } catch (err) { /* reported by the save/restore path */ }
   renderSlotOptions();
+  syncSlotNameInput();
   updatePersistUi();
 }
 function updatePersistUi() {
@@ -818,24 +834,29 @@ function updatePersistUi() {
   const el = $("status-persist");
   const fmt = (n) => Number(n || 0).toLocaleString("en-US");
   let line = "local save —";
-  const slotTag = `slot ${p.slot}`;
+  const slotTag = `'${p.slotName || "slot " + p.slot}'`;
   if (!p.supported) line = "local save unavailable";
-  else if (p.state === "pending" || p.state === "saving") line = `local save (${slotTag}): ${p.state === "pending" ? "pending…" : "saving…"}`;
-  else if (p.state === "saved") line = `local save (${slotTag}): ${fmt(p.bytes)} bytes · ${p.undo} undo / ${p.redo} redo · saved ${p.savedAt.slice(11, 19)} UTC`;
-  else if (p.state === "restored") line = `local save (${slotTag}): restored ${fmt(p.bytes)} bytes · ${p.undo} undo / ${p.redo} redo`;
-  else if (p.state === "loading") line = `local save (${slotTag}): loading…`;
-  else if (p.state === "cleared") line = `local save (${slotTag}): cleared`;
-  else if (p.state === "error") line = `local save failed (${slotTag}): ${p.error}`;
+  else if (p.state === "pending" || p.state === "saving") line = `local save (slot ${slotTag}): ${p.state === "pending" ? "pending…" : "saving…"}`;
+  else if (p.state === "saved") line = `local save (slot ${slotTag}): ${fmt(p.bytes)} bytes · ${p.undo} undo / ${p.redo} redo · saved ${p.savedAt.slice(11, 19)} UTC`;
+  else if (p.state === "restored") line = `local save (slot ${slotTag}): restored ${fmt(p.bytes)} bytes · ${p.undo} undo / ${p.redo} redo`;
+  else if (p.state === "loading") line = `local save (slot ${slotTag}): loading…`;
+  else if (p.state === "cleared") line = `local save (slot ${slotTag}): cleared`;
+  else if (p.state === "error") line = `local save failed (slot ${slotTag}): ${p.error}`;
   if (el) el.textContent = line;
   const info = $("persist-info");
   if (info) {
     if (!p.supported) info.textContent = "Local save: unavailable (this browser has no IndexedDB).";
     else if (p.state === "error") info.textContent = `Local save failed: ${p.error}`;
     else if (p.state === "saved" || p.state === "restored") {
-      const dropped = p.droppedUndo + p.droppedRedo > 0 ? ` (${p.droppedUndo} oldest undo / ${p.droppedRedo} redo snapshots dropped by the 128 MiB cap)` : "";
-      info.textContent = `Slot ${p.slot} (IndexedDB): ${fmt(p.bytes)} bytes, ${p.undo} undo and ${p.redo} redo snapshots${dropped}; ${p.state === "restored" ? "restored on load" : "saved " + p.savedAt.slice(11, 19) + " UTC"}${p.saveMs ? `, last save ${p.saveMs.toFixed(0)} ms` : ""}. Kept in this browser only.`;
-    } else if (p.state === "cleared") info.textContent = `Slot ${p.slot}: cleared. The current terrain stays open until reload or the next edit.`;
-    else info.textContent = `Slot ${p.slot} (IndexedDB): no saved session yet in this slot.`;
+      const dropped = p.droppedUndo + p.droppedRedo > 0
+        ? ` (${p.droppedUndo} oldest undo / ${p.droppedRedo} redo snapshots were dropped when this old record was saved under the earlier 128 MiB cap)`
+        : "";
+      const parts = p.encoding
+        ? `; stored as separate snapshots (${fmt(p.encoding.current)} B current + ${p.encoding.undo.map(fmt).join(", ") || "no"} undo) within the ${SLOT_BUDGET_BYTES >> 20} MiB budget`
+        : "";
+      info.textContent = `Slot ${slotTag} (IndexedDB): ${fmt(p.bytes)} bytes, ${p.undo} undo and ${p.redo} redo snapshots${dropped}${parts}; ${p.state === "restored" ? "restored on load" : "saved " + p.savedAt.slice(11, 19) + " UTC"}${p.saveMs ? `, last save ${p.saveMs.toFixed(0)} ms` : ""}. Kept in this browser only.`;
+    } else if (p.state === "cleared") info.textContent = `Slot ${slotTag}: cleared. The current terrain stays open until reload or the next edit.`;
+    else info.textContent = `Slot ${slotTag} (IndexedDB): no saved session yet in this slot.`;
   }
   const slotsEl = $("persist-slots");
   if (slotsEl) {
@@ -850,14 +871,18 @@ function updatePersistUi() {
       ? `Wasm memory: ${mibText(m.peakWasmBytes)} peak so far (${m.memoryBytes ? mibText(m.memoryBytes) : "?"} now); measured as WebAssembly.Memory.buffer.byteLength after every worker call.`
       : "Wasm memory: —";
   }
-  const btn = $("btn-clear-local");
-  if (btn) btn.disabled = !p.supported || p.state === "cleared" || p.state === "saving" || p.state === "pending";
+  const busy = p.state === "saving" || p.state === "pending" || p.state === "loading";
+  for (const id of ["btn-rename-slot", "btn-save-as-slot", "btn-delete-slot"]) {
+    const b = $(id);
+    if (b) b.disabled = !p.supported || busy;
+  }
   for (const id of ["btn-export-session", "btn-import-session"]) {
     const b = $(id);
     if (b) b.disabled = !p.supported;
   }
   const sel = $("persist-slot");
   if (sel && Number(sel.value) !== p.slot) sel.value = String(p.slot);
+  syncSlotNameInput();
 }
 
 async function initPersist() {
@@ -865,6 +890,8 @@ async function initPersist() {
   if (!p.supported) { updatePersistUi(); return; }
   try { p.slot = await getActiveSlot(); } catch (err) { p.slot = 1; }
   await refreshSlots();
+  const cur = p.slots.find((x) => x.slot === p.slot);
+  p.slotName = cur ? cur.name : `Slot ${p.slot}`;
 }
 
 function schedulePersist(delay = 350) {
@@ -881,6 +908,29 @@ function schedulePersist(delay = 350) {
   }, delay);
 }
 
+// Load a stored session record: new records stage the separate snapshots one
+// at a time; old records (TSES blobs) still go through tw_session_load.
+async function stageRecord(rec) {
+  if (rec.legacy) return state.engine.sessionLoad(rec.blob);
+  await state.engine.sessionStageBegin();
+  try {
+    await state.engine.sessionStageTarget("current", 0);
+    await state.engine.sessionStagePart(rec.parts.current);
+    for (let i = 0; i < rec.parts.undo.length; i++) {
+      await state.engine.sessionStageTarget("undo", i);
+      await state.engine.sessionStagePart(rec.parts.undo[i]);
+    }
+    for (let i = 0; i < rec.parts.redo.length; i++) {
+      await state.engine.sessionStageTarget("redo", i);
+      await state.engine.sessionStagePart(rec.parts.redo[i]);
+    }
+    return await state.engine.sessionCommit();
+  } catch (err) {
+    try { await state.engine.sessionStageBegin(); } catch (e) {}
+    throw err;
+  }
+}
+
 async function persistNow() {
   const p = state.persist;
   if (!p.supported || !state.ready) return;
@@ -894,24 +944,70 @@ async function persistNow() {
   updatePersistUi();
   const t0 = performance.now();
   try {
-    const res = await state.engine.sessionSave();
+    const plan = await state.engine.sessionPlan();
+    if (!plan || !plan.fits) {
+      const need = `${Number((Number(plan ? plan.totalBytes : 0) / MB).toFixed(1)).toLocaleString("en-US")} MiB`;
+      throw new Error(`local save refused before encoding: ${need} needed for ${plan ? plan.undo : 0} undo and ${plan ? plan.redo : 0} redo snapshots, above the ${SLOT_BUDGET_BYTES >> 20} MiB per-slot budget; nothing was written and the last saved session in this slot is kept`);
+    }
+    const seq0 = state.editSeq;
+    const lens = { current: 0, undo: [], redo: [] };
+    let fetchMs = 0;
+    const stale = () => {
+      const err = new Error("session changed while it was being stored");
+      err.stale = true;
+      return err;
+    };
+    const fetchPart = async (kind, index) => {
+      if (state.editSeq !== seq0) throw stale();
+      const tf = performance.now();
+      const blob = await state.engine.sessionPart(kind, index);
+      fetchMs += performance.now() - tf;
+      if (state.editSeq !== seq0) throw stale();
+      if (kind === "current") lens.current = blob.byteLength;
+      else lens[kind][index] = blob.byteLength;
+      return blob;
+    };
+    let saved;
+    try {
+      // One snapshot at a time: each blob is stored in its own transaction
+      // under a new generation, then the slot's metadata switches to it.
+      saved = await saveStoredParts(slot, {
+        grid: plan.grid,
+        undoLimit: state.stats ? state.stats.undoLimit : null,
+        budgetBytes: plan.budgetBytes,
+      }, fetchPart, { undoCount: plan.undo, redoCount: plan.redo, canCommit: () => state.editSeq === seq0 });
+    } catch (err) {
+      if (err && err.stale) {
+        // Another edit landed while the snapshots were being written. The
+        // staged generation was removed and the previous save is intact; try
+        // again once the edits settle.
+        p.state = "pending";
+        updatePersistUi();
+        if (!p.timer) {
+          p.timer = setTimeout(() => {
+            p.timer = null;
+            p.chain = p.chain.then(() => persistNow()).catch(() => {});
+          }, 400);
+        }
+        return;
+      }
+      throw err;
+    }
     const ms = performance.now() - t0;
-    if (!res || !(res.bytes instanceof Uint8Array) || !res.meta) throw new Error("the worker returned no session blob");
     await sampleMemory();
-    const tIdb = performance.now();
-    await saveStoredSession(res.bytes, res.meta, slot);
-    p.idbMs = performance.now() - tIdb;
     if (p.slot === slot) {
-      p.bytes = res.bytes.byteLength;
-      p.saveMs = ms;
+      p.bytes = saved.bytes;
+      p.saveMs = fetchMs;
+      p.idbMs = Math.max(0, ms - fetchMs);
       p.saves++;
-      p.undo = res.meta.undo.length;
-      p.redo = res.meta.redo.length;
-      p.droppedUndo = res.meta.droppedUndo || 0;
-      p.droppedRedo = res.meta.droppedRedo || 0;
-      p.grid = res.meta.grid || null;
-      p.savedAt = new Date().toISOString();
+      p.undo = lens.undo.length;
+      p.redo = lens.redo.length;
+      p.droppedUndo = 0;
+      p.droppedRedo = 0;
+      p.grid = plan.grid || null;
+      p.savedAt = saved.savedAt;
       p.error = "";
+      p.encoding = { current: lens.current, undo: lens.undo.slice(), redo: lens.redo.slice() };
     }
     // Refresh the slot list before marking the save complete, so a reader of
     // status() never sees "saved" with a stale slots summary.
@@ -953,14 +1049,14 @@ async function restoreLocalSession() {
   try {
     p.suppress = true;
     const t0 = performance.now();
-    const stats = await state.engine.sessionLoad(rec.bytes);
+    const stats = await stageRecord(rec);
     await applyStats(stats);
     await sampleMemory();
     p.restoreMs = performance.now() - t0;
     p.suppress = false;
     state.lastMs = 0;
     p.state = "restored";
-    p.bytes = rec.bytes.length;
+    p.bytes = rec.bytes;
     p.savedAt = rec.savedAt || "";
     p.undo = stats.restored ? stats.restored.undo : stats.undo;
     p.redo = stats.restored ? stats.restored.redo : stats.redo;
@@ -968,6 +1064,11 @@ async function restoreLocalSession() {
     p.droppedRedo = stats.restored ? stats.restored.droppedRedo : 0;
     p.grid = [stats.width, stats.height];
     p.error = "";
+    p.encoding = rec.parts
+      ? { current: rec.parts.current.byteLength, undo: rec.parts.undo.map((b) => b.byteLength), redo: rec.parts.redo.map((b) => b.byteLength) }
+      : null;
+    const cur = p.slots.find((x) => x.slot === p.slot);
+    if (cur) p.slotName = cur.name;
     updatePersistUi();
     return stats;
   } catch (err) {
@@ -976,9 +1077,85 @@ async function restoreLocalSession() {
     p.state = "error";
     p.error = msg;
     // A record the core rejects would fail every load; remove it and say so.
-    try { await clearStoredSession(p.slot); } catch (e) {}
+    try { await deleteSlot(p.slot); } catch (e) {}
     refreshSlots();
     return { error: msg };
+  }
+}
+
+// Load one slot into the page (empty slots leave the current terrain and are
+// saved there when `saveIfEmpty` is true).
+async function applySlot(slot, opts = {}) {
+  const p = state.persist;
+  p.suppress = true;
+  p.slot = slot;
+  p.state = "loading";
+  updatePersistUi();
+  let rec = null;
+  let error = "";
+  try { rec = await loadStoredSession(slot); } catch (err) { error = String((err && err.message) || err); }
+  if (!rec || error) {
+    p.suppress = false;
+    p.state = "idle";
+    p.bytes = 0;
+    p.undo = 0;
+    p.redo = 0;
+    p.droppedUndo = 0;
+    p.droppedRedo = 0;
+    p.grid = null;
+    p.savedAt = "";
+    p.encoding = null;
+    p.timer = null;
+    try { await setActiveSlot(slot); } catch (err) {}
+    await refreshSlots();
+    if (error) {
+      p.state = "error";
+      p.error = error;
+      setMessage(`Could not read slot '${p.slotName}': ${error}`, true);
+    } else if (opts.saveIfEmpty) {
+      setMessage(`Slot '${p.slotName}' is empty (was '${opts.prevName || "slot " + (opts.prev || 0)}'); the current terrain will be saved there`);
+      // Save the current terrain into the empty slot.
+      p.chain = p.chain.then(() => persistNow()).catch(() => {});
+    } else {
+      setMessage(`Slot '${p.slotName}' is empty`);
+    }
+    updatePersistUi();
+    return { slot, restored: false, empty: true, error };
+  }
+  try {
+    const t0 = performance.now();
+    const stats = await stageRecord(rec);
+    await applyStats(stats);
+    await sampleMemory();
+    p.restoreMs = performance.now() - t0;
+    p.suppress = false;
+    state.lastMs = 0;
+    p.state = "restored";
+    p.bytes = rec.bytes;
+    p.savedAt = rec.savedAt || "";
+    p.undo = stats.restored ? stats.restored.undo : stats.undo;
+    p.redo = stats.restored ? stats.restored.redo : stats.redo;
+    p.droppedUndo = stats.restored ? stats.restored.droppedUndo : 0;
+    p.droppedRedo = stats.restored ? stats.restored.droppedRedo : 0;
+    p.grid = [stats.width, stats.height];
+    p.error = "";
+    p.encoding = rec.parts
+      ? { current: rec.parts.current.byteLength, undo: rec.parts.undo.map((b) => b.byteLength), redo: rec.parts.redo.map((b) => b.byteLength) }
+      : null;
+    try { await setActiveSlot(slot); } catch (err) {}
+    await refreshSlots();
+    setMessage(`Loaded slot '${p.slotName}': ${stats.width}×${stats.height}, ${p.undo} undo / ${p.redo} redo (${rec.bytes.toLocaleString("en-US")} bytes) in ${p.restoreMs.toFixed(0)} ms`);
+    return { slot, restored: true };
+  } catch (err) {
+    p.suppress = false;
+    const msg = String((err && err.message) || err);
+    // Keep the current terrain; the bad slot record is left untouched so the
+    // user can clear or overwrite it deliberately.
+    p.state = "error";
+    p.error = msg;
+    updatePersistUi();
+    setMessage(`Slot '${p.slotName}' could not be restored: ${msg}`, true);
+    return { slot, restored: false, error: msg };
   }
 }
 
@@ -995,78 +1172,63 @@ async function switchSlot(slot) {
     try { await p.chain; } catch (err) {}
   }
   const prev = p.slot;
-  p.suppress = true;
-  p.slot = slot;
-  p.state = "loading";
-  updatePersistUi();
-  try { await setActiveSlot(slot); } catch (err) {}
-  let rec = null;
-  let error = "";
-  try { rec = await loadStoredSession(slot); } catch (err) { error = String((err && err.message) || err); }
-  if (!rec || error) {
-    p.suppress = false;
-    p.state = "idle";
-    p.bytes = 0;
-    p.undo = 0;
-    p.redo = 0;
-    p.droppedUndo = 0;
-    p.droppedRedo = 0;
-    p.grid = null;
-    p.savedAt = "";
-    p.timer = null;
-    await refreshSlots();
-    if (error) {
-      p.state = "error";
-      p.error = error;
-      setMessage(`Could not read slot ${slot}: ${error}`, true);
-    } else {
-      setMessage(`Slot ${slot} is empty (was slot ${prev}); the current terrain will be saved there`);
-      // Save the current terrain into the empty slot.
-      p.chain = p.chain.then(() => persistNow()).catch(() => {});
-    }
-    updatePersistUi();
-    return { slot, restored: false, empty: true, error };
-  }
+  const prevName = p.slotName;
+  return applySlot(slot, { saveIfEmpty: true, prev, prevName });
+}
+
+async function renameActiveSlot() {
+  const p = state.persist;
+  if (!p.supported) return null;
+  const inp = $("slot-name");
   try {
-    const t0 = performance.now();
-    const stats = await state.engine.sessionLoad(rec.bytes);
-    await applyStats(stats);
-    await sampleMemory();
-    p.restoreMs = performance.now() - t0;
-    p.suppress = false;
-    state.lastMs = 0;
-    p.state = "restored";
-    p.bytes = rec.bytes.length;
-    p.savedAt = rec.savedAt || "";
-    p.undo = stats.restored ? stats.restored.undo : stats.undo;
-    p.redo = stats.restored ? stats.restored.redo : stats.redo;
-    p.droppedUndo = stats.restored ? stats.restored.droppedUndo : 0;
-    p.droppedRedo = stats.restored ? stats.restored.droppedRedo : 0;
-    p.grid = [stats.width, stats.height];
-    p.error = "";
+    const res = await renameSlot(p.slot, inp ? inp.value : "");
+    p.slotName = res.name;
+    if (inp) inp.value = res.name;
     await refreshSlots();
-    setMessage(`Loaded slot ${slot}: ${stats.width}×${stats.height}, ${p.undo} undo / ${p.redo} redo (${rec.bytes.length.toLocaleString("en-US")} bytes) in ${p.restoreMs.toFixed(0)} ms`);
-    return { slot, restored: true };
+    setMessage(`Slot ${p.slot} renamed to '${res.name}'`);
+    return res;
   } catch (err) {
-    p.suppress = false;
     const msg = String((err && err.message) || err);
-    // Keep the current terrain; the bad slot record is left untouched so the
-    // user can clear or overwrite it deliberately.
-    p.state = "error";
-    p.error = msg;
-    updatePersistUi();
-    setMessage(`Slot ${slot} could not be restored: ${msg}`, true);
-    return { slot, restored: false, error: msg };
+    setMessage(`Rename failed: ${msg}`, true);
+    return null;
   }
 }
 
-async function clearLocalSave() {
+async function saveAsNewSlot() {
   const p = state.persist;
-  if (!p.supported) return;
+  if (!p.supported || !state.ready) return null;
+  const inp = $("slot-name");
+  try {
+    const created = await createSlot(inp ? inp.value : "");
+    // Flush the current terrain into the old slot first so no edit is lost.
+    if (p.timer) { clearTimeout(p.timer); p.timer = null; }
+    try { await p.chain; if (state.ready && !state.busy) await persistNow(); } catch (e) {}
+    p.slot = created.slot;
+    p.slotName = created.name;
+    try { await setActiveSlot(p.slot); } catch (e) {}
+    p.state = "saving";
+    updatePersistUi();
+    await persistNow();
+    await refreshSlots();
+    updatePersistUi();
+    setMessage(`Saved current terrain as new slot '${created.name}' (slot ${created.slot})`);
+    return created;
+  } catch (err) {
+    const msg = String((err && err.message) || err);
+    setMessage(`New slot failed: ${msg}`, true);
+    return null;
+  }
+}
+
+async function deleteActiveSlot() {
+  const p = state.persist;
+  if (!p.supported) return null;
+  const slot = p.slot;
+  const name = p.slotName;
   if (p.timer) { clearTimeout(p.timer); p.timer = null; }
   try {
     await p.chain;
-    await clearStoredSession(p.slot);
+    const res = await deleteSlot(slot);
     p.state = "cleared";
     p.bytes = 0;
     p.undo = 0;
@@ -1075,13 +1237,24 @@ async function clearLocalSave() {
     p.droppedRedo = 0;
     p.savedAt = "";
     p.error = "";
-    setMessage(`Slot ${p.slot} cleared; the terrain stays open until reload`);
+    p.encoding = null;
+    p.grid = null;
+    await refreshSlots();
+    if (res.removed) {
+      setMessage(`Slot '${name}' deleted`);
+      const nextSlot = (p.slots.find((s) => !s.empty) || p.slots.find((s) => s.slot === 1) || { slot: 1 }).slot;
+      return await applySlot(nextSlot, { saveIfEmpty: false });
+    }
+    setMessage(`Slot '${name}' cleared; the terrain stays open until reload`);
+    updatePersistUi();
+    return { slot, cleared: true };
   } catch (err) {
     p.state = "error";
     p.error = String((err && err.message) || err);
-    setMessage(`Could not clear the local save: ${p.error}`, true);
+    setMessage(`Could not delete the slot: ${p.error}`, true);
+    updatePersistUi();
+    return null;
   }
-  await refreshSlots();
 }
 
 async function exportSession() {
@@ -1170,7 +1343,7 @@ function updateStatus() {
   if (s) {
     $("status-grid").innerHTML = `grid <b>${s.width}×${s.height}</b> (${Number(s.cells).toLocaleString("en-US")} cells)`;
     $("status-backend").innerHTML = `renderer <b>${esc(state.backend)}</b>`;
-    $("status-limits").innerHTML = `limits: grid 64–2048 (4096 refused by the memory plan) · hydraulic + thermal erosion only (hydraulic waves report real progress) · core calls run in a Web Worker · undo ${s.undoLimit} steps · 3 local save slots in IndexedDB (128 MiB cap each) + session export/import · no masks, splat, materials, objects, node graph or extended processes in the browser`;
+    $("status-limits").innerHTML = `limits: grid 64–2048 (4096 refused by the memory plan) · hydraulic + thermal erosion only (hydraulic waves report real progress) · core calls run in a Web Worker · undo ${s.undoLimit} steps · named local save slots in IndexedDB (512 MiB budget each, separate snapshots) + .tses export/import (128 MiB) · no masks, splat, materials, objects, node graph or extended processes in the browser`;
   } else {
     $("status-grid").textContent = "grid —";
     $("status-backend").innerHTML = `renderer <b>${esc(state.backend)}</b>`;
@@ -1362,6 +1535,7 @@ async function paintAtPoint(p, begin) {
     });
     state.lastMs = performance.now() - t0;
     state.lastBrush = stats.brush;
+    state.editSeq = (state.editSeq || 0) + 1;
     state.stats = stats;
     state.height = await state.engine.height();
     rebuildGeometry();
@@ -1700,24 +1874,32 @@ function renderPanel() {
       </div>
       <div class="tw-section">
         <div class="tw-section-title"><span data-icon="file-binary"></span> Local save</div>
-        <p class="tw-section-note">The current terrain and its undo/redo history are saved in this browser's IndexedDB after each edit and restored on reload. Three slots keep separate terrains; the active slot is saved. At most 128 MiB per slot; older undo snapshots are dropped when a grid does not fit.</p>
+        <p class="tw-section-note">The current terrain and its undo/redo history are saved in this browser's IndexedDB after each edit and restored on reload. Slots have names: pick one by name, rename it, save the current terrain as a new slot, or delete it. Snapshots are stored separately, within a 512 MiB budget per slot (a session above the budget is refused before encoding, keeping the last save).</p>
         <div class="tw-row">
-          <div class="tw-row-head"><label for="persist-slot">Save slot</label><span class="tw-row-hint">1–${SLOT_COUNT}</span></div>
+          <div class="tw-row-head"><label for="persist-slot">Save slot</label><span class="tw-row-hint">pick by name</span></div>
           <div class="tw-row-inputs single"><select class="form-select form-select-sm tw-select" id="persist-slot"></select></div>
+        </div>
+        <div class="tw-row">
+          <div class="tw-row-head"><label for="slot-name">Slot name</label><span class="tw-row-hint">rename or name a new slot</span></div>
+          <div class="tw-row-inputs single"><input class="form-control input-sm tw-slot-name" id="slot-name" type="text" maxlength="64" placeholder="e.g. Alpine ridge" autocomplete="off" spellcheck="false"></div>
+        </div>
+        <div class="tw-btn-row">
+          <button class="btn btn-sm" id="btn-rename-slot" type="button">Rename slot</button>
+          <button class="btn btn-sm" id="btn-save-as-slot" type="button">Save as new slot</button>
+          <button class="btn btn-sm" id="btn-delete-slot" type="button"><span data-icon="trash"></span> Delete slot</button>
         </div>
         <div class="tw-info-box" id="persist-info">Local save: —</div>
         <div class="tw-info-box" id="persist-slots">Slots: —</div>
         <div class="tw-info-box" id="persist-memory">Wasm memory: —</div>
         <div class="tw-btn-row">
-          <button class="btn btn-sm" id="btn-clear-local" type="button"><span data-icon="trash"></span> Clear this slot</button>
-        </div>
-        <div class="tw-btn-row">
           <button class="btn btn-sm" id="btn-export-session" type="button"><span data-icon="download"></span> Export session</button>
           <button class="btn btn-sm" id="btn-import-session" type="button"><span data-icon="upload"></span> Import session</button>
         </div>
-        <p class="tw-section-note">Export session downloads the active slot's terrain and undo history as a <code>.tses</code> file; Import session validates a <code>.tses</code> file through the worker and restores it into the active slot. Not in the browser build: a full project library or local saves synced between browsers or devices.</p>
+        <p class="tw-section-note">Export session downloads the active slot's terrain and undo history as one <code>.tses</code> file (single-blob cap 128 MiB; a 2048² session with four map-bearing undo snapshots is about 400 MiB and is refused for export, while it still saves to its local slot). Import session validates a <code>.tses</code> file through the worker and restores it into the active slot. Not in the browser build: a full project library or local saves synced between browsers or devices.</p>
       </div>`;
-    $("btn-clear-local").addEventListener("click", () => clearLocalSave());
+    $("btn-rename-slot").addEventListener("click", () => renameActiveSlot());
+    $("btn-save-as-slot").addEventListener("click", () => saveAsNewSlot());
+    $("btn-delete-slot").addEventListener("click", () => deleteActiveSlot());
     $("persist-slot").addEventListener("change", (ev) => switchSlot(Number(ev.target.value)));
     $("btn-export-session").addEventListener("click", () => exportSession());
     $("btn-import-session").addEventListener("click", () => $("file-session").click());
@@ -1874,7 +2056,7 @@ function buildStatusBody() {
       <li><strong>Brush:</strong> raise, lower, smooth and flatten with radius and strength, painted by dragging on the Terrain or Map view; undo and redo.</li>
       <li><strong>Views:</strong> lit 3D terrain mesh, 3D wireframe mesh, and 2D map layers (shaded, height, normal, colour, flow, sediment, erosion, deposition, wetness) in WebGL 2, with a WebGL 1 fallback (<code>?gl=1</code>).</li>
       <li><strong>Export:</strong> PNG map from <code>terrane-core</code>, PNG viewport snapshot, OBJ and binary STL meshes, <code>.terrane</code> project save (schema v2) and open.</li>
-      <li><strong>Local save:</strong> the current terrain and its undo/redo stacks are serialized by the worker (<code>tw_session_save</code>) and stored in IndexedDB in one of three slots (cap 128 MiB per slot, oldest snapshots dropped first), then restored on reload. A session can be exported to a <code>.tses</code> file and imported back through the worker's validator. Quota or read errors are shown, not hidden.</li>
+      <li><strong>Local save:</strong> the current terrain and its undo/redo stacks are encoded snapshot by snapshot by the worker (<code>tw_session_part</code>) and stored as separate IndexedDB records in a named slot (slots 1–3 exist by default; extra named slots can be created, renamed or deleted). Each slot has a 512 MiB budget, priced by <code>tw_session_plan</code> before encoding; a session over budget is refused with a message and the last saved session is kept. A record can be exported to a <code>.tses</code> file (128 MiB single-blob cap) and imported back through the worker's validator. Quota or read errors are shown, not hidden.</li>
       <li><strong>Memory plan and refusal:</strong> grids are planned from the written memory plan (24 bytes/cell with all maps, current terrain plus undo snapshots, plus a 128 MiB session copy); a request above the 1,024 MiB browser budget (4096×4096 needs about 2,048 MiB) is refused before any wasm allocation. The Local save panel shows the measured peak wasm memory.</li>
     </ul>
     <h3>Missing against the desktop app</h3>
@@ -1884,7 +2066,7 @@ function buildStatusBody() {
       <li>Extended erosion processes (fluvial, coastal, wind, glacial, snow, debris), stratification hardness, erosion protection and WASM plugins.</li>
       <li>EXR, TIFF, GeoTIFF, RAW and glTF/GLB scene export; OBJ/STL/glTF import; native file dialogs.</li>
       <li>8192 grid: the browser build caps the grid at 2048 (memory plan in <code>web/README.md</code>; 4096×4096 is refused by the plan with a clear message under the 1,024 MiB budget). One Web Worker runs the core, with no shared-memory threads.</li>
-      <li>Project library, named slots or local saves synced between browsers or devices (three numbered slots plus <code>.tses</code> export/import exist; importing a bad file shows an error and keeps the current terrain).</li>
+      <li>Full project library or local saves synced between browsers or devices (named slots plus <code>.tses</code> export/import exist; importing a bad file shows an error and keeps the current terrain). Slots stay in one browser profile.</li>
     </ul>
     <h3>Not tested</h3>
     <ul>
@@ -2053,6 +2235,8 @@ window.__terrane = {
       supported: state.persist.supported,
       state: state.persist.state,
       slot: state.persist.slot,
+      slotName: state.persist.slotName,
+      encoding: state.persist.encoding ? { current: state.persist.encoding.current, undo: state.persist.encoding.undo.slice(), redo: state.persist.encoding.redo.slice() } : null,
       slots: (state.persist.slots || []).map((x) => ({ ...x })),
       bytes: state.persist.bytes,
       savedAt: state.persist.savedAt,

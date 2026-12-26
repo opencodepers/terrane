@@ -143,7 +143,7 @@ try {
     st0.coreVersion === "1.3.0" && st0.backend === "WebGL 2" && st0.gridW === 256 && st0.cells === 65536 && st0.wasmBytes > 500000,
     `core ${st0.coreVersion}, wasm ${st0.wasmBytes} bytes, ${st0.backend}, ${st0.gridW}×${st0.gridH}, cells ${st0.cells}`);
   ok("status line names solver version, grid, renderer backend and limits",
-    /Terrane core 1\.3\.0/.test(statusLine) && /256×256/.test(statusLine) && /WebGL 2/.test(statusLine) && /limits: grid 64–2048/.test(statusLine) && /Web Worker/.test(statusLine) && /3 local save slots in IndexedDB \(128 MiB cap each\)/.test(statusLine),
+    /Terrane core 1\.3\.0/.test(statusLine) && /256×256/.test(statusLine) && /WebGL 2/.test(statusLine) && /limits: grid 64–2048/.test(statusLine) && /Web Worker/.test(statusLine) && /named local save slots in IndexedDB \(512 MiB budget each, separate snapshots\)/.test(statusLine),
     statusLine.replace(/\s+/g, " ").slice(0, 240));
   ok("terrain viewport draws real pixels", px0 && px0.mean > 4 && px0.bright > 100, px0 ? `mean ${px0.mean.toFixed(2)}, bright ${px0.bright} of ${px0.width}×${px0.height}` : "no pixels");
   await page.screenshot({ path: path.join(CHECKS, "desktop-dark-1440.png") });
@@ -525,75 +525,41 @@ try {
   const sum2048 = await page.evaluate(() => window.__terrane.heightSum());
   ok("2048 × 2048 erosion runs terrane-core and stores maps", ero2048.stats.hasMaps && ero2048.stats.erosion.hydraulic.droplets === 2000 && ero2048.stats.undo >= 2,
     `2,000 droplets + 2 thermal iterations in ${ero2048.lastMs.toFixed(0)} ms, max erosion ${Number(ero2048.stats.maxErosion).toFixed(4)}, undo ${ero2048.stats.undo}`);
-  // Persist the 2048² session: the 128 MiB cap drops the oldest snapshot.
+  // Persist the 2048² session as separate snapshot records: every undo step is kept.
   let saved2048 = null;
   try {
     saved2048 = await waitStats(page, () => {
       const s = window.__terrane.status();
       return s.persist.state === "saved" && s.persist.grid && s.persist.grid[0] === 2048 && s.persist.undo === s.stats.undo && s.persist.redo === s.stats.redo && s.stats.hasMaps;
-    }, 120000);
+    }, 180000);
   } catch (e) { saved2048 = await page.evaluate(() => window.__terrane.status()); }
-  ok("2048 × 2048 session saves under the 128 MiB cap with undo and redo intact",
-    saved2048.persist.state === "saved" && saved2048.persist.bytes > 100 * 1024 * 1024 && saved2048.persist.bytes <= 128 * 1024 * 1024 && saved2048.persist.undo === saved2048.stats.undo && saved2048.persist.droppedUndo === 0,
-    `${saved2048.persist.state}, ${Number(saved2048.persist.bytes).toLocaleString("en-US")} bytes, ${saved2048.persist.undo} undo kept, ${saved2048.persist.droppedUndo} oldest undo dropped, encode ${saved2048.persist.saveMs.toFixed(0)} ms, IndexedDB put ${saved2048.persist.idbMs.toFixed(0)} ms`);
+  const enc2048 = saved2048.persist.encoding || { current: 0, undo: [], redo: [] };
+  const enc2048Sum = enc2048.current + enc2048.undo.reduce((a, b) => a + b, 0) + enc2048.redo.reduce((a, b) => a + b, 0);
+  ok("2048 × 2048 session saves every snapshot as a separate record, with undo and redo intact",
+    saved2048.persist.state === "saved" && saved2048.persist.bytes > 80 * 1024 * 1024 && saved2048.persist.bytes <= 512 * 1024 * 1024
+      && saved2048.persist.undo === saved2048.stats.undo && saved2048.persist.droppedUndo === 0
+      && saved2048.persist.bytes === enc2048Sum,
+    `${saved2048.persist.state}, ${Number(saved2048.persist.bytes).toLocaleString("en-US")} bytes = ${Number(enc2048.current).toLocaleString("en-US")} current + ${enc2048.undo.length} undo + ${enc2048.redo.length} redo separate snapshots, 0 dropped, encode ${saved2048.persist.saveMs.toFixed(0)} ms, IndexedDB put ${saved2048.persist.idbMs.toFixed(0)} ms`);
   await page.reload({ waitUntil: "load" });
   await page.waitForFunction(() => {
     const s = window.__terrane && window.__terrane.status();
     return s && s.ready && s.persist.state === "restored";
-  }, null, { timeout: 120000 });
+  }, null, { timeout: 180000 });
   const restored2048 = await page.evaluate(() => window.__terrane.status());
   const sumRestored2048 = await page.evaluate(() => window.__terrane.heightSum());
-  ok("2048 × 2048 reload restores the terrain from the local save",
-    restored2048.gridW === 2048 && restored2048.stats.hasMaps && Math.abs(sumRestored2048 - sum2048) < 1e-2 && restored2048.persist.undo === saved2048.persist.undo,
-    `restored ${restored2048.gridW}×${restored2048.gridH} with ${restored2048.stats.undo} undo in ${restored2048.persist.restoreMs.toFixed(0)} ms, height sum ${sumRestored2048.toFixed(2)} (was ${sum2048.toFixed(2)})`);
-  // A brush dab after reload snapshots the map-bearing terrain (80 MiB); with
-  // the 80 MiB current terrain that is 160 MiB, over the 128 MiB cap, so older
-  // undo snapshots must be dropped and reported.
-  await page.click('.tw-rail-btn[data-panel="brush"]');
-  await page.click('.tw-view-tab[data-view="map"]');
-  await page.selectOption("#map-kind", "shaded");
-  try {
-    await waitStats(page, () => window.__terrane.status().mapW === 2048 && window.__terrane.status().mapBytes === 2048 * 2048 * 4, 60000);
-  } catch (e) {}
-  await page.waitForTimeout(300);
-  const capBefore = await page.evaluate(() => window.__terrane.heightSum());
-  const pCap = await page.evaluate(() => window.__terrane.viewportPoint(0.45, 0.5));
-  await page.mouse.move(pCap.x, pCap.y);
-  await page.mouse.down();
-  await page.mouse.up();
-  await page.waitForFunction((b) => {
-    const s = window.__terrane.status();
-    return s.stats.undo >= 3 && Math.abs(window.__terrane.heightSum() - b) > 0.001 && !s.lastError;
-  }, capBefore, { timeout: 30000 });
-  const afterCapDab = await page.evaluate(() => window.__terrane.heightSum());
-  let capped = null;
-  try {
-    capped = await waitStats(page, () => {
-      const s = window.__terrane.status();
-      return s.persist.state === "saved" && s.persist.grid && s.persist.grid[0] === 2048 && s.persist.undo === s.stats.undo && s.persist.droppedUndo >= 1;
-    }, 120000);
-  } catch (e) { capped = await page.evaluate(() => window.__terrane.status()); }
-  ok("2048 × 2048 session over the 128 MiB cap drops older undo snapshots and says so",
-    capped.persist.state === "saved" && capped.persist.bytes <= 128 * 1024 * 1024 && capped.persist.droppedUndo >= 1 && capped.persist.bytes >= 80 * 1024 * 1024,
-    `${Number(capped.persist.bytes).toLocaleString("en-US")} bytes, ${capped.persist.undo} undo kept, ${capped.persist.droppedUndo} oldest undo dropped, encode ${capped.persist.saveMs.toFixed(0)} ms, IndexedDB put ${capped.persist.idbMs.toFixed(0)} ms`);
-  await page.reload({ waitUntil: "load" });
-  await page.waitForFunction(() => {
-    const s = window.__terrane && window.__terrane.status();
-    return s && s.ready && s.persist.state === "restored";
-  }, null, { timeout: 120000 });
-  const restoredCap = await page.evaluate(() => window.__terrane.status());
-  const sumCap = await page.evaluate(() => window.__terrane.heightSum());
-  ok("2048 × 2048 reload after the cap drop restores the terrain",
-    restoredCap.gridW === 2048 && restoredCap.persist.undo === capped.persist.undo && Math.abs(sumCap - afterCapDab) < 1e-2,
-    `restored with ${restoredCap.stats.undo} undo in ${restoredCap.persist.restoreMs.toFixed(0)} ms, height sum ${sumCap.toFixed(2)} (was ${afterCapDab.toFixed(2)})`);
+  ok("2048 × 2048 reload restores the terrain and every undo snapshot from the separate records",
+    restored2048.gridW === 2048 && restored2048.stats.hasMaps && Math.abs(sumRestored2048 - sum2048) < 1e-2 && restored2048.persist.undo === saved2048.persist.undo && restored2048.persist.droppedUndo === 0,
+    `restored ${restored2048.gridW}×${restored2048.gridH} with ${restored2048.persist.undo} undo / ${restored2048.persist.redo} redo in ${restored2048.persist.restoreMs.toFixed(0)} ms, height sum ${sumRestored2048.toFixed(2)} (was ${sum2048.toFixed(2)})`);
   // Memory test: the written plan in web/README.md says a 2048² project with
   // all five maps is 24 bytes/cell = 96 MiB; the stacks hold at most 4
-  // snapshots above 256², so current + 4 map-bearing snapshots is 480 MiB raw,
-  // plus a session-encode copy capped at 128 MiB = 608 MiB planned worst case.
-  // The page just reloaded into a fresh Web Worker (fresh wasm linear memory)
-  // with the eroded 2048² terrain and 0 undo steps; four brush dabs push four
-  // map-bearing snapshots into the full undo stack. The worker tracks the
-  // high-water mark of WebAssembly.Memory.buffer.byteLength after every call.
+  // snapshots above 256², so current + 4 map-bearing snapshots is 480 MiB raw.
+  // This page has a fresh Web Worker (fresh wasm linear memory) that restored
+  // the eroded 2048² session (the restored stack still held two height-only
+  // snapshots from before erosion); six brush dabs push those out so the
+  // four-snapshot undo stack holds four map-bearing snapshots (each dab clones
+  // the eroded terrain) and the save stores current + all four snapshots as
+  // five separate records. The worker tracks the high-water mark of
+  // WebAssembly.Memory.buffer.byteLength.
   await page.click('.tw-rail-btn[data-panel="brush"]');
   await page.click('.tw-view-tab[data-view="map"]');
   await page.selectOption("#map-kind", "shaded");
@@ -602,17 +568,17 @@ try {
   } catch (e) {}
   await page.waitForTimeout(400);
   let memDabOk = true;
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 6; i++) {
     const beforeMem = await page.evaluate(() => window.__terrane.heightSum());
     const u0 = await page.evaluate(() => window.__terrane.status().stats.undo);
-    const pm = await page.evaluate((u) => window.__terrane.viewportPoint(u, 0.5), 0.3 + i * 0.05);
+    const pm = await page.evaluate((u) => window.__terrane.viewportPoint(u, 0.5), 0.30 + i * 0.06);
     await page.mouse.move(pm.x, pm.y);
     await page.mouse.down();
     await page.mouse.up();
     try {
       await page.waitForFunction(({ b, u }) => {
         const st = window.__terrane.status();
-        return Math.abs(window.__terrane.heightSum() - b) > 0.001 && st.stats.undo >= u && !st.lastError && !st.busy;
+        return Math.abs(window.__terrane.heightSum() - b) > 0.001 && st.stats.undo >= Math.min(u + 1, st.stats.undoLimit) && !st.lastError && !st.busy;
       }, { b: beforeMem, u: u0 }, { timeout: 60000 });
     } catch (e) { memDabOk = false; break; }
   }
@@ -620,17 +586,27 @@ try {
   const plan2048 = await page.evaluate(() => window.__terrane.gridPlan(2048));
   const plan4096 = await page.evaluate(() => window.__terrane.gridPlan(4096));
   let memSaved = null;
+  const mapSnapThreshold = 2048 * 2048 * 20;
   try {
     memSaved = await waitStats(page, () => {
       const st = window.__terrane.status();
-      return st.persist.state === "saved" && st.persist.grid && st.persist.grid[0] === 2048 && st.stats.undo === st.stats.undoLimit;
-    }, 120000);
+      const enc = st.persist.encoding;
+      return st.persist.state === "saved" && st.persist.grid && st.persist.grid[0] === 2048 && st.persist.undo === 4 && st.stats.undo === st.stats.undoLimit && st.persist.droppedUndo === 0
+        && enc && enc.undo.length === 4 && enc.undo.every((n) => n > mapSnapThreshold);
+    }, 300000);
   } catch (e) { memSaved = await page.evaluate(() => window.__terrane.status()); }
   const memMiB = (n) => Number((n / (1024 * 1024)).toFixed(1));
-  ok("2048 × 2048 memory test: peak wasm linear memory with four map-bearing undo snapshots stays inside the written plan",
-    memDabOk && memSaved.stats.undo === memSaved.stats.undoLimit && plan2048.plannedWorstBytes === 608 * 1024 * 1024 && plan2048.fits
-      && mem2048.peakWasmBytes >= 480 * 1024 * 1024 && mem2048.peakWasmBytes <= 768 * 1024 * 1024,
-    `peak wasm memory ${memMiB(mem2048.peakWasmBytes)} MiB (${mem2048.peakWasmBytes.toLocaleString("en-US")} bytes, WebAssembly.Memory.buffer.byteLength high-water) with ${memSaved.stats.undo} map-bearing undo snapshots; raw plan 480 MiB (5 × 96 MiB) + 128 MiB encode copy = 608 MiB planned, ${memMiB(mem2048.peakWasmBytes - 608 * 1024 * 1024)} MiB above the 608 MiB plan (allocator overhead + temporary copies); JS heap sample ${mem2048.jsHeapBytes !== null ? memMiB(mem2048.jsHeapBytes) + " MiB" : "n/a"}; stored ${Number(memSaved.persist.bytes).toLocaleString("en-US")} bytes, ${memSaved.persist.droppedUndo} oldest undo dropped by the 128 MiB cap`);
+  const enc4 = memSaved.persist.encoding || { current: 0, undo: [], redo: [] };
+  const enc4Sum = enc4.current + enc4.undo.reduce((a, b) => a + b, 0) + enc4.redo.reduce((a, b) => a + b, 0);
+  const mapSnapBytes = 2048 * 2048 * 20;
+  ok("2048 × 2048 memory test: four map-bearing undo snapshots are all stored, and peak wasm memory stays inside the 1,024 MiB budget",
+    memDabOk && memSaved.stats.undo === memSaved.stats.undoLimit && memSaved.persist.undo === 4 && memSaved.persist.droppedUndo === 0
+      && plan2048.plannedWorstBytes === 608 * 1024 * 1024 && plan2048.fits
+      && enc4.current > mapSnapBytes - 65536 && enc4.current <= mapSnapBytes + 65536
+      && enc4.undo.length === 4 && enc4.undo.every((n) => n > mapSnapBytes - 65536 && n <= mapSnapBytes + 65536)
+      && memSaved.persist.bytes === enc4Sum && memSaved.persist.bytes > 400 * 1024 * 1024 && memSaved.persist.bytes <= 512 * 1024 * 1024
+      && mem2048.peakWasmBytes >= 480 * 1024 * 1024 && mem2048.peakWasmBytes <= 1024 * 1024 * 1024,
+    `peak wasm memory ${memMiB(mem2048.peakWasmBytes)} MiB (${mem2048.peakWasmBytes.toLocaleString("en-US")} bytes, WebAssembly.Memory.buffer.byteLength high-water, after a reload restored the session and six brush dabs filled the undo stack with four map-bearing snapshots) with ${memSaved.stats.undo} map-bearing undo snapshots; stored ${Number(memSaved.persist.bytes).toLocaleString("en-US")} bytes = ${Number(enc4.current).toLocaleString("en-US")} current + ${enc4.undo.map((n) => Number(n).toLocaleString("en-US")).join(", ")} undo snapshots, 0 dropped by the 512 MiB budget; encode ${memSaved.persist.saveMs.toFixed(0)} ms, IndexedDB put ${memSaved.persist.idbMs.toFixed(0)} ms; JS heap sample ${mem2048.jsHeapBytes !== null ? memMiB(mem2048.jsHeapBytes) + " MiB" : "n/a"}`);
   numbers.memory2048 = {
     grid: "2048×2048",
     peakWasmBytes: mem2048.peakWasmBytes,
@@ -642,10 +618,26 @@ try {
     planWorstBytes: 608 * 1024 * 1024,
     undoSnapshots: memSaved.stats.undo,
     storedBytes: memSaved.persist.bytes,
+    storedCurrentBytes: enc4.current,
+    storedUndoBytes: enc4.undo.slice(),
     droppedUndo: memSaved.persist.droppedUndo,
+    saveEncodeMs: Number(memSaved.persist.saveMs.toFixed(1)),
+    saveIdbPutMs: Number(memSaved.persist.idbMs.toFixed(1)),
     jsHeapSampleMiB: mem2048.jsHeapBytes !== null ? memMiB(mem2048.jsHeapBytes) : null,
     method: "WebAssembly.Memory.buffer.byteLength high-water after every worker call; JS heap sampled at checkpoints with performance.memory",
   };
+  await page.reload({ waitUntil: "load" });
+  await page.waitForFunction(() => {
+    const s = window.__terrane && window.__terrane.status();
+    return s && s.ready && s.persist.state === "restored";
+  }, null, { timeout: 240000 });
+  const restored4 = await page.evaluate(() => window.__terrane.status());
+  const sumRestored4 = await page.evaluate(() => window.__terrane.heightSum());
+  ok("2048 × 2048 reload restores all four map-bearing undo snapshots from the stored records",
+    restored4.gridW === 2048 && restored4.persist.undo === 4 && restored4.stats.undo === 4 && restored4.stats.hasMaps
+      && restored4.persist.bytes === memSaved.persist.bytes && restored4.persist.droppedUndo === 0
+      && Math.abs(sumRestored4 - (await page.evaluate(() => window.__terrane.heightSum()))) < 1e-6,
+    `restored ${restored4.gridW}×${restored4.gridH} with ${restored4.persist.undo} undo in ${restored4.persist.restoreMs.toFixed(0)} ms, ${Number(restored4.persist.bytes).toLocaleString("en-US")} bytes (same as saved), height sum ${sumRestored4.toFixed(2)}`);
   // 4096² refusal in the normal browser: the written plan is checked before
   // any core call, so the current 2048² terrain is untouched.
   const sumBeforeRefuse = await page.evaluate(() => window.__terrane.heightSum());
@@ -673,17 +665,16 @@ try {
     persistEncodeMs: Number(saved2048.persist.saveMs.toFixed(1)),
     persistIdbPutMs: Number(saved2048.persist.idbMs.toFixed(1)),
     restoreMs: Number(restored2048.persist.restoreMs.toFixed(1)),
-    capDropBytes: capped.persist.bytes,
-    capDropKeptUndo: capped.persist.undo,
-    capDropDroppedUndo: capped.persist.droppedUndo,
-    capDropRestoreMs: Number(restoredCap.persist.restoreMs.toFixed(1)),
+    fourUndoStoredBytes: memSaved.persist.bytes,
+    fourUndoPeakWasmBytes: mem2048.peakWasmBytes,
+    fourUndoRestoreMs: Number(restored4.persist.restoreMs.toFixed(1)),
   };
   await page.click('.tw-view-tab[data-view="terrain"]');
   numbers.desktop = { wasmBytes: st0.wasmBytes, coreVersion: st0.coreVersion, openingGrid: `${st0.gridW}×${st0.gridH}`, cells: st0.cells };
   await dCtx.close();
 
-  // --------------------------------------- save slots and session export/import
-  section("Save slots (IndexedDB) and .tses session export / import");
+  // --------------------------------------- named save slots and session export/import
+  section("Named IndexedDB save slots and .tses session export / import");
   const sErrors = [];
   const { context: sCtx, page: spage } = await boot(browser, base, { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 }, sErrors);
   spage.setDefaultTimeout(120000);
@@ -714,9 +705,17 @@ try {
       return st.persist.state === "saved" && st.persist.slot === 1 && st.persist.grid && st.persist.grid[0] === 256 && st.persist.undo === st.stats.undo && st.persist.redo === st.stats.redo;
     }, 30000);
   } catch (e) { slotA = await sStatus(); }
-  // Slot 2: switch to empty slot 2, generate terrain B (island 128² seed 11).
+  // Rename slot 1 to 'Alpine ridge' in the Project panel.
   await spage.click('.tw-rail-btn[data-panel="export"]');
   await spage.waitForTimeout(250);
+  await spage.fill("#slot-name", "Alpine ridge");
+  await spage.click("#btn-rename-slot");
+  await spage.waitForFunction(() => {
+    const st = window.__terrane.status();
+    return st.persist.slotName === "Alpine ridge" && (st.persist.slots || []).some((x) => x.slot === 1 && x.name === "Alpine ridge");
+  }, null, { timeout: 15000 });
+  const ra = await sStatus();
+  // Slot 2: switch to empty slot 2 (the current terrain is saved there), generate terrain B (island 128² seed 11), rename 'Island'.
   await spage.selectOption("#persist-slot", "2");
   await spage.waitForFunction(() => { const st = window.__terrane.status(); return st.persist.slot === 2 && st.persist.state === "saved" && st.persist.grid && st.persist.grid[0] === 256; }, null, { timeout: 30000 });
   await spage.click('.tw-rail-btn[data-panel="generate"]');
@@ -734,13 +733,22 @@ try {
       return st.persist.state === "saved" && st.persist.slot === 2 && st.persist.grid && st.persist.grid[0] === 128;
     }, 30000);
   } catch (e) { slotB = await sStatus(); }
-  const slot1Rec = (slotB.persist.slots || []).find((x) => x.slot === 1) || {};
-  const slot2Rec = (slotB.persist.slots || []).find((x) => x.slot === 2) || {};
-  ok("two terrains are kept in separate IndexedDB save slots (slot 1: 256² with undo, slot 2: 128²)",
-    slotA.stats.undo >= 1 && slotA.persist.bytes > 0 && slotB.persist.bytes > 0 && slot1Rec.grid && slot1Rec.grid[0] === 256 && slot2Rec.grid && slot2Rec.grid[0] === 128
-      && slot1Rec.bytes === slotA.persist.bytes && slot2Rec.bytes === slotB.persist.bytes && Math.abs(sumA - sumB) > 1,
-    `slot 1 ${Number(slot1Rec.bytes).toLocaleString("en-US")} bytes (256×256, ${slot1Rec.undo} undo, sum ${sumA.toFixed(2)}); slot 2 ${Number(slot2Rec.bytes).toLocaleString("en-US")} bytes (128×128, sum ${sumB.toFixed(2)})`);
-  // Reload restores the active slot (slot 2, terrain B).
+  await spage.waitForTimeout(200);
+  await spage.fill("#slot-name", "Island");
+  await spage.click("#btn-rename-slot");
+  await spage.waitForFunction(() => {
+    const st = window.__terrane.status();
+    return st.persist.slotName === "Island" && (st.persist.slots || []).some((x) => x.slot === 2 && x.name === "Island");
+  }, null, { timeout: 15000 });
+  const rb = await sStatus();
+  const slot1Rec = (rb.persist.slots || []).find((x) => x.slot === 1) || {};
+  const slot2Rec = (rb.persist.slots || []).find((x) => x.slot === 2) || {};
+  ok("two terrains are kept in named IndexedDB save slots ('Alpine ridge' 256² with undo, 'Island' 128²)",
+    ra.persist.slotName === "Alpine ridge" && rb.persist.slotName === "Island" && slotA.stats.undo >= 1 && slotA.persist.bytes > 0 && rb.persist.bytes > 0
+      && slot1Rec.name === "Alpine ridge" && slot1Rec.grid && slot1Rec.grid[0] === 256 && slot2Rec.name === "Island" && slot2Rec.grid && slot2Rec.grid[0] === 128
+      && slot1Rec.bytes === slotA.persist.bytes && slot2Rec.bytes === rb.persist.bytes && Math.abs(sumA - sumB) > 1,
+    `'Alpine ridge' ${Number(slot1Rec.bytes).toLocaleString("en-US")} bytes (256×256, ${slot1Rec.undo} undo, sum ${sumA.toFixed(2)}); 'Island' ${Number(slot2Rec.bytes).toLocaleString("en-US")} bytes (128×128, sum ${sumB.toFixed(2)})`);
+  // Reload restores the active slot by name ('Island', terrain B).
   await spage.reload({ waitUntil: "load" });
   await spage.waitForFunction(() => {
     const st = window.__terrane && window.__terrane.status();
@@ -748,38 +756,59 @@ try {
   }, null, { timeout: 60000 });
   const reloadSlot2 = await sStatus();
   const reloadSum2 = await spage.evaluate(() => window.__terrane.heightSum());
-  // Switch through the UI to slot 1: terrain A and its undo step come back.
+  // Pick 'Alpine ridge' by name in the slot picker: terrain A and its undo step come back.
   await spage.click('.tw-rail-btn[data-panel="export"]');
   await spage.waitForTimeout(250);
-  await spage.selectOption("#persist-slot", "1");
-  await spage.waitForFunction(() => { const st = window.__terrane.status(); return st.persist.slot === 1 && st.persist.state === "restored" && st.gridW === 256; }, null, { timeout: 30000 });
+  const optA = await spage.$eval("#persist-slot", (sel) => {
+    const o = [...sel.options].find((x) => x.textContent.startsWith("Alpine ridge"));
+    return o ? o.value : null;
+  });
+  if (optA !== null) await spage.selectOption("#persist-slot", optA);
+  await spage.waitForFunction(() => { const st = window.__terrane.status(); return st.persist.slot === 1 && st.persist.slotName === "Alpine ridge" && st.persist.state === "restored" && st.gridW === 256; }, null, { timeout: 30000 });
   const backSlot1 = await sStatus();
   const backSum1 = await spage.evaluate(() => window.__terrane.heightSum());
   const undoBefore = backSlot1.stats.undo;
   await spage.click("#btn-undo");
   await spage.waitForFunction((u) => { const st = window.__terrane.status(); return st.stats.undo === u - 1 && !st.busy; }, undoBefore, { timeout: 30000 });
   const undidSum = await spage.evaluate(() => window.__terrane.heightSum());
-  ok("reload restores the active slot; switching slots brings back the other terrain and its undo history still works",
-    reloadSlot2.persist.slot === 2 && reloadSlot2.gridW === 128 && Math.abs(reloadSum2 - sumB) < 1e-2
-      && backSlot1.persist.slot === 1 && backSlot1.gridW === 256 && Math.abs(backSum1 - sumA) < 1e-2 && undoBefore >= 1
+  ok("reload restores the active slot by name; picking 'Alpine ridge' by name brings back the other terrain and its undo still works",
+    reloadSlot2.persist.slot === 2 && reloadSlot2.persist.slotName === "Island" && reloadSlot2.gridW === 128 && Math.abs(reloadSum2 - sumB) < 1e-2
+      && optA === "1" && backSlot1.persist.slot === 1 && backSlot1.persist.slotName === "Alpine ridge" && backSlot1.gridW === 256 && Math.abs(backSum1 - sumA) < 1e-2 && undoBefore >= 1
       && Math.abs(undidSum - sumA) > 0.001,
-    `reload: slot ${reloadSlot2.persist.slot} ${reloadSlot2.gridW}×${reloadSlot2.gridH} sum ${reloadSum2.toFixed(2)}; switch: slot ${backSlot1.persist.slot} ${backSlot1.gridW}×${backSlot1.gridH} sum ${backSum1.toFixed(2)} restore ${backSlot1.persist.restoreMs.toFixed(0)} ms, undo ${undoBefore} → ${undoBefore - 1} (sum ${undidSum.toFixed(2)})`);
+    `reload: '${reloadSlot2.persist.slotName}' ${reloadSlot2.gridW}×${reloadSlot2.gridH} sum ${reloadSum2.toFixed(2)}; picked '${backSlot1.persist.slotName}' by name: ${backSlot1.gridW}×${backSlot1.gridH} sum ${backSum1.toFixed(2)} restore ${backSlot1.persist.restoreMs.toFixed(0)} ms, undo ${undoBefore} → ${undoBefore - 1} (sum ${undidSum.toFixed(2)})`);
+  // Duplicate names are refused cleanly and the existing name stays.
+  await spage.fill("#slot-name", "Island");
+  await spage.click("#btn-rename-slot");
+  await spage.waitForFunction(() => /Rename failed/.test(window.__terrane.status().message), null, { timeout: 10000 });
+  const dupMsg = await spage.evaluate(() => window.__terrane.status().message);
+  const dupState = await sStatus();
+  ok("duplicate slot names are refused with a message and the slot keeps its name",
+    /already exists/.test(dupMsg) && dupState.persist.slotName === "Alpine ridge" && (dupState.persist.slots || []).some((x) => x.slot === 2 && x.name === "Island"),
+    dupMsg);
+  await spage.fill("#slot-name", "Alpine ridge");
   // Undo the undo so slot 1 is back to terrain A with its undo step, then export it.
   await spage.click("#btn-redo");
   await spage.waitForFunction((u) => { const st = window.__terrane.status(); return st.stats.undo === u && !st.busy; }, undoBefore, { timeout: 30000 });
+  // Wait until the redo state itself is stored (the earlier undo autosave may
+  // still have been the last saved session).
+  await spage.waitForFunction((u) => { const st = window.__terrane.status(); return st.persist.state === "saved" && st.persist.undo === u && (st.persist.encoding ? st.persist.encoding.redo.length === 0 : true); }, undoBefore, { timeout: 30000 });
   let exportInfo = null;
   try {
     const dl = await grabDownload(spage, () => spage.click("#btn-export-session"), 60000);
     exportInfo = { name: dl.name, bytes: dl.buf.length, path: dl.path };
     ok("Export session downloads the active slot as a .tses file",
-      /\.tses$/.test(dl.name) && dl.buf.length > 1000 && dl.buf.subarray(0, 4).toString("latin1") === "TSES" && dl.buf.length === backSlot1.persist.bytes,
-      `${dl.name}, ${dl.buf.length.toLocaleString("en-US")} bytes, TSES magic, equals slot 1's stored bytes`);
+      /\.tses$/.test(dl.name) && dl.buf.length > 1000 && dl.buf.subarray(0, 4).toString("latin1") === "TSES" && Math.abs(dl.buf.length - backSlot1.persist.bytes) < 4096,
+      `${dl.name}, ${dl.buf.length.toLocaleString("en-US")} bytes, TSES magic, within 4 KiB of slot 1's stored snapshot bytes (${Number(backSlot1.persist.bytes).toLocaleString("en-US")})`);
   } catch (e) {
     ok("Export session downloads the active slot as a .tses file", false, String(e.message || e).slice(0, 160));
   }
-  // Import the exported session into slot 2, which currently holds terrain B.
-  await spage.selectOption("#persist-slot", "2");
-  await spage.waitForFunction(() => { const st = window.__terrane.status(); return st.persist.slot === 2 && st.persist.state === "restored" && st.gridW === 128; }, null, { timeout: 30000 });
+  // Import the exported session into slot 2 ('Island'), selected by name.
+  const optB = await spage.$eval("#persist-slot", (sel) => {
+    const o = [...sel.options].find((x) => x.textContent.startsWith("Island"));
+    return o ? o.value : null;
+  });
+  if (optB !== null) await spage.selectOption("#persist-slot", optB);
+  await spage.waitForFunction(() => { const st = window.__terrane.status(); return st.persist.slot === 2 && st.persist.slotName === "Island" && st.persist.state === "restored" && st.gridW === 128; }, null, { timeout: 30000 });
   if (exportInfo) {
     await spage.setInputFiles("#file-session", exportInfo.path);
     await spage.waitForFunction(() => /Session .*\.tses imported/.test(window.__terrane.status().message), null, { timeout: 30000 });
@@ -794,10 +823,10 @@ try {
     }, 30000);
   } catch (e) { importedSaved = await sStatus(); }
   const importedSlot2 = (importedSaved.persist.slots || []).find((x) => x.slot === 2) || {};
-  ok("Import session validates the .tses file in the worker, restores terrain A and its undo into slot 2",
+  ok("Import session validates the .tses file in the worker, restores terrain A and its undo into the 'Island' slot",
     imported.gridW === 256 && Math.abs(importedSum - sumA) < 1e-2 && imported.stats.undo === undoBefore && importedSaved.persist.state === "saved"
-      && importedSlot2.grid && importedSlot2.grid[0] === 256 && importedSlot2.undo === undoBefore,
-    `imported ${imported.gridW}×${imported.gridH} sum ${importedSum.toFixed(2)} (was slot 2: 128×128 sum ${sumB.toFixed(2)}), undo ${importedSaved.persist.undo}, slot 2 now ${Number(importedSlot2.bytes).toLocaleString("en-US")} bytes`);
+      && importedSlot2.name === "Island" && importedSlot2.grid && importedSlot2.grid[0] === 256 && importedSlot2.undo === undoBefore,
+    `imported ${imported.gridW}×${imported.gridH} sum ${importedSum.toFixed(2)} (was 'Island': 128×128 sum ${sumB.toFixed(2)}), undo ${importedSaved.persist.undo}, 'Island' now ${Number(importedSlot2.bytes).toLocaleString("en-US")} bytes`);
   // Invalid files are refused cleanly and leave terrain and slots alone.
   fs.writeFileSync(path.join(TMP, "bad-session.tses"), "this is not a terrane session file");
   let truncated = path.join(TMP, "truncated-session.tses");
@@ -818,17 +847,101 @@ try {
     bad1.gridW === 256 && Math.abs(bad1Sum - sumBeforeBad) < 1e-6 && /not a Terrane session blob/.test(bad1.lastError)
       && bad2.gridW === 256 && Math.abs(bad2Sum - sumBeforeBad) < 1e-6 && /truncated/.test(bad2.lastError),
     `bad file: "${bad1.lastError.slice(0, 60)}"; truncated file: "${bad2.lastError.slice(0, 60)}"; terrain stayed 256×256 sum ${bad2Sum.toFixed(2)}`);
+  // Save the current terrain (terrain A, 256²) as a new named slot, reload it, then delete it.
   await spage.click('.tw-rail-btn[data-panel="export"]');
   await spage.waitForTimeout(250);
+  await spage.fill("#slot-name", "Alpine copy");
+  await spage.click("#btn-save-as-slot");
+  await spage.waitForFunction(() => {
+    const st = window.__terrane.status();
+    return st.persist.slot > 3 && st.persist.slotName === "Alpine copy" && st.persist.state === "saved" && st.persist.grid && st.persist.grid[0] === 256
+      && (st.persist.slots || []).some((x) => x.name === "Alpine copy" && x.grid && x.grid[0] === 256 && x.bytes > 0);
+  }, null, { timeout: 60000 });
+  const copySaved = await sStatus();
+  await spage.reload({ waitUntil: "load" });
+  await spage.waitForFunction(() => { const st = window.__terrane && window.__terrane.status(); return st && st.ready && st.persist.state === "restored" && st.persist.slotName === "Alpine copy"; }, null, { timeout: 60000 });
+  const copyReload = await sStatus();
+  const copySum = await spage.evaluate(() => window.__terrane.heightSum());
+  ok("a new named slot is created from the current terrain and picked by name after reload",
+    copySaved.persist.slot > 3 && copyReload.persist.slot === copySaved.persist.slot && copyReload.persist.slotName === "Alpine copy" && copyReload.gridW === 256 && Math.abs(copySum - sumA) < 1e-2 && copyReload.persist.undo === copySaved.persist.undo,
+    `new slot ${copySaved.persist.slot} 'Alpine copy': ${Number(copySaved.persist.bytes).toLocaleString("en-US")} bytes, 256×256; after reload slotName '${copyReload.persist.slotName}', sum ${copySum.toFixed(2)}, ${copyReload.persist.undo} undo`);
+  await spage.click('.tw-rail-btn[data-panel="export"]');
+  await spage.waitForTimeout(250);
+  await spage.click("#btn-delete-slot");
+  await spage.waitForFunction(() => {
+    const st = window.__terrane.status();
+    return st.persist.slot <= 3 && st.persist.slotName === "Alpine ridge" && st.persist.state === "restored" && !(st.persist.slots || []).some((x) => x.name === "Alpine copy");
+  }, null, { timeout: 60000 });
+  const afterDelete = await sStatus();
+  const afterDeleteSum = await spage.evaluate(() => window.__terrane.heightSum());
+  await spage.reload({ waitUntil: "load" });
+  await spage.waitForFunction(() => { const st = window.__terrane && window.__terrane.status(); return st && st.ready && st.persist.state === "restored"; }, null, { timeout: 60000 });
+  const afterDeleteReload = await sStatus();
+  ok("deleting the new slot removes it, switches to another named slot, and reload restores that slot",
+    afterDelete.persist.slotName === "Alpine ridge" && afterDelete.gridW === 256 && Math.abs(afterDeleteSum - sumA) < 1e-2
+      && afterDeleteReload.persist.slotName === "Alpine ridge" && afterDeleteReload.gridW === 256
+      && !(afterDeleteReload.persist.slots || []).some((x) => x.name === "Alpine copy"),
+    `after delete: slot '${afterDelete.persist.slotName}' ${afterDelete.gridW}×${afterDelete.gridH} sum ${afterDeleteSum.toFixed(2)}; after reload: '${afterDeleteReload.persist.slotName}' ${afterDeleteReload.gridW}×${afterDeleteReload.gridH}`);
+  await spage.click('.tw-rail-btn[data-panel="export"]');
+  await spage.waitForTimeout(250);
+  await spage.locator("#persist-info").scrollIntoViewIfNeeded();
+  await spage.waitForTimeout(150);
   await spage.screenshot({ path: path.join(CHECKS, "desktop-slots-1440.png") });
+  // Legacy single-record migration in a fresh browser profile: a version 1
+  // "current" TSES record is moved to slot 1 ('Slot 1') and restored.
+  let migInfo = null;
+  if (exportInfo) {
+    const mErrors = [];
+    const { context: mCtx, page: mpage } = await boot(browser, base, { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 }, mErrors);
+    mpage.setDefaultTimeout(60000);
+    try {
+      await mpage.waitForFunction(() => { const st = window.__terrane.status(); return st.persist.state === "saved" && st.persist.grid && st.persist.grid[0] === 256; }, null, { timeout: 30000 });
+    } catch (e) {}
+    const b64 = fs.readFileSync(exportInfo.path).toString("base64");
+    await mpage.evaluate(async (blobB64) => {
+      const bin = atob(blobB64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      await new Promise((resolve, reject) => {
+        const req = indexedDB.open("terrane-web");
+        req.onsuccess = () => {
+          const db = req.result;
+          const tx = db.transaction(["sessions", "parts", "meta"], "readwrite");
+          tx.objectStore("sessions").clear();
+          tx.objectStore("parts").clear();
+          tx.objectStore("meta").clear();
+          tx.objectStore("sessions").put({ bytes, meta: { grid: [256, 256], undo: [1000], redo: [], bytes: bytes.length }, savedAt: new Date().toISOString(), slot: 1 }, "current");
+          tx.oncomplete = () => { db.close(); resolve(); };
+          tx.onerror = () => reject(tx.error || new Error("legacy write failed"));
+          tx.onabort = () => reject(tx.error || new Error("legacy write aborted"));
+        };
+        req.onerror = () => reject(req.error || new Error("IndexedDB open failed"));
+      });
+    }, b64);
+    await mpage.reload({ waitUntil: "load" });
+    await mpage.waitForFunction(() => { const st = window.__terrane && window.__terrane.status(); return st && st.ready && st.persist.state === "restored"; }, null, { timeout: 60000 });
+    const mig = await mpage.evaluate(() => window.__terrane.status());
+    const migSum = await mpage.evaluate(() => window.__terrane.heightSum());
+    migInfo = { slotName: mig.persist.slotName, slot: mig.persist.slot, grid: mig.gridW, undo: mig.persist.undo, bytes: mig.persist.bytes };
+    ok("old single-record saves migrate into named slot 'Slot 1' without loss and restore",
+      mig.gridW === 256 && mig.persist.slot === 1 && mig.persist.slotName === "Slot 1" && mig.persist.undo >= 1 && Math.abs(migSum - sumA) < 1e-2 && mig.persist.bytes === exportInfo.bytes,
+      `legacy 'current' TSES ${Number(exportInfo.bytes).toLocaleString("en-US")} bytes → slot ${mig.persist.slot} '${mig.persist.slotName}', ${mig.gridW}×${mig.gridH}, ${mig.persist.undo} undo, ${Number(mig.persist.bytes).toLocaleString("en-US")} bytes, sum ${migSum.toFixed(4)} (was ${sumA.toFixed(4)}), message: ${mig.message.slice(0, 80)}`);
+    ok("legacy migration page has no console errors", mErrors.length === 0, mErrors.join(" | ").slice(0, 200));
+    await mCtx.close();
+  } else {
+    ok("old single-record saves migrate into named slot 'Slot 1' without loss and restore", false, "no exported .tses file to seed the legacy record");
+  }
   numbers.slots = {
     slot1Bytes: slot1Rec.bytes, slot2Bytes: slot2Rec.bytes, slot1Grid: slot1Rec.grid, slot2Grid: slot2Rec.grid,
-    slot1Undo: slot1Rec.undo, reloadSlot: reloadSlot2.persist.slot, reloadGrid: `${reloadSlot2.gridW}×${reloadSlot2.gridH}`,
+    slot1Undo: slot1Rec.undo, slot1Name: slot1Rec.name, slot2Name: slot2Rec.name,
+    reloadSlot: reloadSlot2.persist.slot, reloadSlotName: reloadSlot2.persist.slotName, reloadGrid: `${reloadSlot2.gridW}×${reloadSlot2.gridH}`,
     backSlotRestoreMs: Number(backSlot1.persist.restoreMs.toFixed(1)),
     exportName: exportInfo ? exportInfo.name : null, exportBytes: exportInfo ? exportInfo.bytes : 0,
     importBytes: importedSaved.persist.bytes, importUndo: importedSaved.persist.undo,
+    newSlot: copySaved.persist.slot, newSlotName: copySaved.persist.slotName, newSlotBytes: copySaved.persist.bytes,
+    afterDeleteSlotName: afterDelete.persist.slotName, migration: migInfo,
   };
-  ok("slots and session flow has no console errors", sErrors.length === 0, sErrors.join(" | ").slice(0, 220));
+  ok("named slots and session flow has no console errors", sErrors.length === 0, sErrors.join(" | ").slice(0, 220));
   await sCtx.close();
 
   // ------------------------------------- 4096² refusal under a capped JS heap

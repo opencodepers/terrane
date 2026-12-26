@@ -17,10 +17,22 @@ use terrane_core::{erosion, maps, presets, Project};
 const MIN_GRID: usize = 64;
 const MAX_GRID: usize = 2048;
 const MAX_UNDO: usize = 8;
-/// Largest local session blob (header + project snapshots) the browser stores.
+/// Largest single `.tses` export/import blob (header + project snapshots).
 const MAX_SESSION_BYTES: usize = 128 << 20;
+/// Per-slot budget for local snapshots stored separately by the page: current
+/// terrain plus the undo and redo snapshots, priced before encoding.
+const SESSION_BUDGET_BYTES: usize = 512 << 20;
 const SESSION_MAGIC: &[u8; 4] = b"TSES";
 const SESSION_VERSION: u32 = 1;
+
+/// Snapshots staged by the page for a part-by-part local restore.
+#[derive(Default)]
+struct SessionStage {
+    current: Option<Project>,
+    undo: Vec<Project>,
+    redo: Vec<Project>,
+    bytes: usize,
+}
 
 struct State {
     project: Project,
@@ -36,6 +48,8 @@ struct State {
     erosion_run: Option<erosion::HydraulicErosion>,
     erosion_thermal: Option<erosion::ThermalParams>,
     erosion_reports: serde_json::Map<String, Value>,
+    stage: Option<SessionStage>,
+    stage_target: Option<(String, usize)>,
 }
 
 impl State {
@@ -56,6 +70,8 @@ impl State {
             erosion_run: None,
             erosion_thermal: None,
             erosion_reports: serde_json::Map::new(),
+            stage: None,
+            stage_target: None,
         }
     }
 
@@ -832,7 +848,7 @@ fn encode_session(state: &State) -> Result<(Vec<u8>, Value), String> {
         encode_project(&state.project).map_err(|e| format!("session save failed: {e}"))?;
     if current.len() > MAX_SESSION_BYTES {
         return Err(format!(
-            "session save failed: the current terrain needs {} bytes, above the {} MiB local save cap",
+            "session save failed: the current terrain needs {} bytes, above the {} MiB .tses session blob cap",
             current.len(),
             MAX_SESSION_BYTES >> 20
         ));
@@ -843,7 +859,7 @@ fn encode_session(state: &State) -> Result<(Vec<u8>, Value), String> {
     let mut total = current.len();
     if total > budget {
         return Err(format!(
-            "session save failed: the current terrain needs {} bytes, above the {} MiB local save cap",
+            "session save failed: the current terrain needs {} bytes, above the {} MiB .tses session blob cap",
             current.len(),
             MAX_SESSION_BYTES >> 20
         ));
@@ -933,7 +949,7 @@ fn decode_session(
 ) -> Result<(Project, Vec<Project>, Vec<Project>, Value), String> {
     if bytes.len() > MAX_SESSION_BYTES {
         return Err(format!(
-            "saved session is {} bytes, above the {} MiB local save cap",
+            "saved session is {} bytes, above the {} MiB .tses session blob cap",
             bytes.len(),
             MAX_SESSION_BYTES >> 20
         ));
@@ -1030,9 +1046,306 @@ fn decode_session(
     Ok((current, undo, redo, restored))
 }
 
-/// Serialize the worker's current terrain and undo/redo stacks for local
-/// storage. Binary output; the JSON header inside the blob reports the counts
-/// and bytes kept.
+/// Price the current session for separate local storage before encoding any
+/// snapshot. Returns the per-part estimates, the total and the 512 MiB budget.
+fn session_plan_value(
+    grid: (usize, usize),
+    current: usize,
+    undo: Vec<usize>,
+    redo: Vec<usize>,
+) -> Value {
+    let total: usize = current + undo.iter().sum::<usize>() + redo.iter().sum::<usize>();
+    let fits = total <= SESSION_BUDGET_BYTES;
+    json!({
+        "grid": [grid.0, grid.1],
+        "currentBytes": current,
+        "undoBytes": undo,
+        "redoBytes": redo,
+        "undo": undo.len(),
+        "redo": redo.len(),
+        "totalBytes": total,
+        "budgetBytes": SESSION_BUDGET_BYTES,
+        "fits": fits,
+    })
+}
+
+fn session_plan(state: &State) -> Value {
+    let current = snapshot_estimate(&state.project.heightfield);
+    let undo = state
+        .undo
+        .iter()
+        .map(|p| snapshot_estimate(&p.heightfield))
+        .collect();
+    let redo = state
+        .redo
+        .iter()
+        .map(|p| snapshot_estimate(&p.heightfield))
+        .collect();
+    let grid = (state.height().width, state.height().height);
+    session_plan_value(grid, current, undo, redo)
+}
+
+/// Price the current local session against the 512 MiB per-slot budget.
+#[no_mangle]
+pub extern "C" fn tw_session_plan() -> u32 {
+    let r = with_state(|s| {
+        if !s.ready {
+            return Err("no terrain yet: generate one first".to_string());
+        }
+        Ok(session_plan(s))
+    });
+    finish_json(r)
+}
+
+/// Encode one snapshot of the session (current terrain, undo[i] or redo[i])
+/// as a project blob. Input JSON: `{"kind":"current"|"undo"|"redo",
+/// "index":N}`. The page stores each part separately so a 2048x2048 session
+/// with four map-bearing undo snapshots does not need one combined copy.
+#[no_mangle]
+pub extern "C" fn tw_session_part() -> u32 {
+    let r = with_state(|s| {
+        if !s.ready {
+            return Err("no terrain yet: generate one first".to_string());
+        }
+        let input = read_input(s)?;
+        let kind = input
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let index = input.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+        let project = match kind.as_str() {
+            "current" => {
+                if index != 0 {
+                    return Err("current snapshot index must be 0".to_string());
+                }
+                &s.project
+            }
+            "undo" => s.undo.get(index).ok_or_else(|| {
+                format!(
+                    "undo snapshot index {index} is out of range (0..{})",
+                    s.undo.len()
+                )
+            })?,
+            "redo" => s.redo.get(index).ok_or_else(|| {
+                format!(
+                    "redo snapshot index {index} is out of range (0..{})",
+                    s.redo.len()
+                )
+            })?,
+            _ => return Err(format!("unknown session part kind '{kind}'")),
+        };
+        let bytes = encode_project(project).map_err(|e| format!("session save failed: {e}"))?;
+        s.message = format!("Session part {kind}[{index}] ({} bytes)", bytes.len());
+        s.output = bytes;
+        Ok(())
+    });
+    match r {
+        Some(()) => 0,
+        None => 1,
+    }
+}
+
+/// Start staging a part-by-part local restore. Existing state stays untouched
+/// until `tw_session_commit` succeeds.
+#[no_mangle]
+pub extern "C" fn tw_session_stage_begin() -> u32 {
+    let r = with_state(|s| {
+        s.stage = Some(SessionStage::default());
+        s.stage_target = None;
+        Ok(json!({"ok": true, "message": "Session staging started"}))
+    });
+    finish_json(r)
+}
+
+/// Choose which snapshot the next `tw_session_stage_part` call stages.
+/// Input JSON: `{"kind":"current"|"undo"|"redo", "index":N}`.
+#[no_mangle]
+pub extern "C" fn tw_session_stage_target() -> u32 {
+    let r = with_state(|s| {
+        if s.stage.is_none() {
+            return Err("no session load in progress; call session stage begin first".to_string());
+        }
+        let input = read_input(s)?;
+        let kind = input
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let index = input.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+        match kind.as_str() {
+            "current" if index == 0 => {}
+            "current" => return Err("current snapshot index must be 0".to_string()),
+            "undo" | "redo" => {
+                if index >= MAX_UNDO {
+                    return Err(format!(
+                        "{kind} snapshot index {index} is above the browser limit of {MAX_UNDO} snapshots"
+                    ));
+                }
+            }
+            _ => return Err(format!("unknown session part kind '{kind}'")),
+        }
+        s.stage_target = Some((kind.clone(), index));
+        Ok(json!({"ok": true, "kind": kind, "index": index}))
+    });
+    finish_json(r)
+}
+
+/// Stage one project blob for the target set by `tw_session_stage_target`.
+/// The blob is validated by the core project reader before it is kept.
+#[no_mangle]
+pub extern "C" fn tw_session_stage_part() -> u32 {
+    let r = with_state(|s| {
+        let Some((kind, index)) = s.stage_target.clone() else {
+            return Err("no session part target set; call session stage target first".to_string());
+        };
+        if s.stage.is_none() {
+            return Err("no session load in progress; call session stage begin first".to_string());
+        }
+        let project = terrane_core::format::parse_project(&s.input)
+            .map_err(|e| format!("saved session snapshot is invalid: {e}"))?;
+        let hf = &project.heightfield;
+        if !(MIN_GRID..=MAX_GRID).contains(&hf.width) || hf.width != hf.height {
+            return Err(format!(
+                "saved session snapshot grid {}x{} is outside the browser build limit ({MIN_GRID}..={MAX_GRID})",
+                hf.width, hf.height
+            ));
+        }
+        let (w, h) = (hf.width, hf.height);
+        let blob_len = s.input.len();
+        let stage = s
+            .stage
+            .as_mut()
+            .ok_or_else(|| "no session load in progress".to_string())?;
+        match kind.as_str() {
+            "current" => {
+                if index != 0 {
+                    return Err("current snapshot index must be 0".to_string());
+                }
+                if stage.current.is_some() {
+                    return Err("current snapshot is already staged".to_string());
+                }
+                stage.current = Some(project);
+            }
+            "undo" | "redo" => {
+                if let Some(cur) = &stage.current {
+                    let c = &cur.heightfield;
+                    if c.width != w || c.height != h {
+                        return Err(format!(
+                            "saved session {kind} snapshot grid {w}x{h} does not match the current snapshot grid {}x{}",
+                            c.width, c.height
+                        ));
+                    }
+                }
+                let stack = if kind == "undo" {
+                    &mut stage.undo
+                } else {
+                    &mut stage.redo
+                };
+                if index != stack.len() {
+                    return Err(format!(
+                        "{kind} snapshots must be staged in order: expected index {}, got {index}",
+                        stack.len()
+                    ));
+                }
+                stack.push(project);
+            }
+            _ => return Err(format!("unknown session part kind '{kind}'")),
+        }
+        stage.bytes += blob_len;
+        let undo_n = stage.undo.len();
+        let redo_n = stage.redo.len();
+        Ok(json!({
+            "ok": true,
+            "kind": kind,
+            "index": index,
+            "grid": [w, h],
+            "undo": undo_n,
+            "redo": redo_n
+        }))
+    });
+    finish_json(r)
+}
+
+/// Validate every staged snapshot and replace the worker's terrain and undo/
+/// redo stacks. On error the previous state stays untouched.
+#[no_mangle]
+pub extern "C" fn tw_session_commit() -> u32 {
+    let r = with_state(|s| {
+        s.stage_target = None;
+        let Some(stage) = s.stage.take() else {
+            return Err("no session load in progress; call session stage begin first".to_string());
+        };
+        let Some(project) = stage.current else {
+            return Err("session load has no current snapshot".to_string());
+        };
+        let (w, h) = (project.heightfield.width, project.heightfield.height);
+        for (i, p) in stage.undo.iter().enumerate() {
+            let hf = &p.heightfield;
+            if hf.width != w || hf.height != h {
+                return Err(format!(
+                    "saved session undo[{i}] grid {}x{} does not match the current snapshot grid {w}x{h}",
+                    hf.width, hf.height
+                ));
+            }
+        }
+        for (i, p) in stage.redo.iter().enumerate() {
+            let hf = &p.heightfield;
+            if hf.width != w || hf.height != h {
+                return Err(format!(
+                    "saved session redo[{i}] grid {}x{} does not match the current snapshot grid {w}x{h}",
+                    hf.width, hf.height
+                ));
+            }
+        }
+        let limit = if project.heightfield.cells() > 256 * 256 {
+            MAX_UNDO / 2
+        } else {
+            MAX_UNDO
+        };
+        let mut undo = stage.undo;
+        let mut redo = stage.redo;
+        if undo.len() > limit {
+            undo.drain(..undo.len() - limit);
+        }
+        if redo.len() > limit {
+            redo.drain(..redo.len() - limit);
+        }
+        s.project = project;
+        s.undo = undo;
+        s.redo = redo;
+        s.erosion_run = None;
+        s.erosion_thermal = None;
+        s.erosion_reports = serde_json::Map::new();
+        s.ready = true;
+        s.message = format!(
+            "Restored local save: {w}x{h}, {} undo, {} redo ({} bytes)",
+            s.undo.len(),
+            s.redo.len(),
+            stage.bytes
+        );
+        let mut out = s.stats();
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert(
+                "restored".to_string(),
+                json!({
+                    "bytes": stage.bytes,
+                    "undo": s.undo.len(),
+                    "redo": s.redo.len(),
+                    "droppedUndo": 0,
+                    "droppedRedo": 0,
+                    "format": 3
+                }),
+            );
+        }
+        Ok(out)
+    });
+    finish_json(r)
+}
+
+/// Serialize the worker's current terrain and undo/redo stacks for `.tses`
+/// export/import and old stored records. Binary output; the JSON header inside
+/// the blob reports the counts and bytes kept.
 #[no_mangle]
 pub extern "C" fn tw_session_save() -> u32 {
     let r = with_state(|s| {
@@ -1301,6 +1614,111 @@ mod tests {
     fn numbers_only(header: &Value) {
         assert!(header["bytes"].as_u64().unwrap() > 4096);
         assert_eq!(header["grid"][0], 64);
+    }
+
+    fn part_blob(kind: &str, index: usize) -> Vec<u8> {
+        send(&json!({"kind": kind, "index": index}).to_string());
+        assert_eq!(tw_session_part(), 0);
+        with_state(|s| Ok(s.output.clone())).unwrap()
+    }
+
+    fn stage_part(kind: &str, index: usize, blob: &[u8]) -> u32 {
+        send(&json!({"kind": kind, "index": index}).to_string());
+        assert_eq!(tw_session_stage_target(), 0);
+        with_state(|s| {
+            s.input = blob.to_vec();
+            Ok(())
+        });
+        tw_session_stage_part()
+    }
+
+    fn message() -> String {
+        with_state(|s| Ok(s.message.clone())).unwrap()
+    }
+
+    #[test]
+    fn session_parts_roundtrip_price_and_refusals() {
+        let _guard = lock_tests();
+        send(r#"{"preset":"alpine","size":64,"seed":7,"name":"Parts"}"#);
+        assert_eq!(tw_new(), 0);
+        send(r#"{"tool":"raise","x":0.4,"y":0.5,"radius":0.2,"strength":0.7}"#);
+        assert_eq!(tw_brush(), 0);
+        send(r#"{"tool":"lower","x":0.6,"y":0.5,"radius":0.2,"strength":0.5}"#);
+        assert_eq!(tw_brush(), 0);
+        assert_eq!(tw_undo(), 0);
+        let heights = with_state(|s| Ok(s.height().data.clone())).unwrap();
+        assert_eq!(
+            with_state(|s| Ok((s.undo.len(), s.redo.len()))).unwrap(),
+            (1, 1)
+        );
+
+        // Price before encoding: 64x64 session fits the 512 MiB budget.
+        assert_eq!(tw_session_plan(), 0);
+        let plan = out();
+        assert_eq!(plan["fits"], true);
+        assert_eq!(plan["budgetBytes"].as_u64().unwrap(), 512u64 << 20);
+        assert_eq!(plan["undo"], 1);
+        assert_eq!(plan["redo"], 1);
+
+        let current_blob = part_blob("current", 0);
+        let undo_blob = part_blob("undo", 0);
+        let redo_blob = part_blob("redo", 0);
+        let total = current_blob.len() + undo_blob.len() + redo_blob.len();
+        assert!(plan["totalBytes"].as_u64().unwrap() as usize >= total);
+        send(r#"{"kind":"undo","index":5}"#);
+        assert_eq!(tw_session_part(), 1);
+        assert!(message().contains("out of range"));
+
+        // A 128 snapshot cannot be staged under a 64 current snapshot.
+        send(r#"{"preset":"island","size":128,"seed":3,"name":"Other"}"#);
+        assert_eq!(tw_new(), 0);
+        let other_blob = part_blob("current", 0);
+        assert_eq!(tw_session_stage_begin(), 0);
+        assert_eq!(stage_part("undo", 1, &undo_blob), 1);
+        assert!(message().contains("must be staged in order"));
+        assert_eq!(stage_part("current", 0, &other_blob), 0);
+        assert_eq!(stage_part("undo", 0, &undo_blob), 1);
+        assert!(message().contains("does not match the current snapshot grid"));
+        assert_eq!(tw_session_stage_begin(), 0);
+        assert_eq!(stage_part("current", 0, b"not a project"), 1);
+        assert!(message().contains("invalid"));
+        assert_eq!(out_name(), "Other");
+        // Commit refuses a stack whose grid differs from the staged current.
+        assert_eq!(tw_session_stage_begin(), 0);
+        assert_eq!(stage_part("undo", 0, &undo_blob), 0);
+        assert_eq!(stage_part("current", 0, &other_blob), 0);
+        assert_eq!(tw_session_commit(), 1);
+        assert!(message().contains("does not match the current snapshot grid"));
+        assert_eq!(out_name(), "Other");
+
+        // Stage the 64 blobs in order and commit over the 128 terrain.
+        assert_eq!(tw_session_stage_begin(), 0);
+        assert_eq!(stage_part("current", 0, &current_blob), 0);
+        assert_eq!(stage_part("undo", 0, &undo_blob), 0);
+        assert_eq!(stage_part("redo", 0, &redo_blob), 0);
+        assert_eq!(tw_session_commit(), 0);
+        let st = out();
+        assert_eq!(st["name"], "Parts");
+        assert_eq!(st["width"], 64);
+        assert_eq!(st["undo"], 1);
+        assert_eq!(st["redo"], 1);
+        assert_eq!(st["restored"]["bytes"].as_u64().unwrap() as usize, total);
+        assert_eq!(st["restored"]["format"], 3);
+        let restored = with_state(|s| Ok(s.height().data.clone())).unwrap();
+        assert_eq!(restored, heights);
+        assert_eq!(tw_undo(), 0);
+        assert_eq!(tw_redo(), 0);
+
+        // Budget arithmetic at 2048x2048: five map-bearing projects (400 MiB)
+        // fit; four undo plus four redo (720 MiB) are refused before encoding.
+        let est = 2048 * 2048 * 20 + 4096;
+        let fits = session_plan_value((2048, 2048), est, vec![est; 4], vec![]);
+        assert_eq!(fits["fits"], true);
+        assert!(fits["totalBytes"].as_u64().unwrap() < 512u64 << 20);
+        let over = session_plan_value((2048, 2048), est, vec![est; 4], vec![est; 4]);
+        assert_eq!(over["fits"], false);
+        assert!(over["totalBytes"].as_u64().unwrap() > 700u64 << 20);
+        assert!(over["totalBytes"].as_u64().unwrap() <= 721u64 << 20);
     }
 
     fn out_name() -> String {

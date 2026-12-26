@@ -58,6 +58,12 @@ export async function createEngine(workerUrl = new URL("./engine-worker.js", imp
     loadProject: (buf) => call("loadProject", buf),
     sessionSave: () => call("sessionSave"),
     sessionLoad: (buf) => call("sessionLoad", buf),
+    sessionPlan: () => call("sessionPlan"),
+    sessionPart: (kind, index = 0) => call("sessionPart", kind, index),
+    sessionStageBegin: () => call("sessionStageBegin"),
+    sessionStageTarget: (kind, index = 0) => call("sessionStageTarget", kind, index),
+    sessionStagePart: (buf) => call("sessionStagePart", buf),
+    sessionCommit: () => call("sessionCommit"),
     terminate: () => worker.terminate(),
   };
 }
