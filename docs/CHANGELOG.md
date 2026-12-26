@@ -39,7 +39,8 @@ crate versions and the `.terrane` format are unchanged.
   after drop). New screenshots `desktop-2048-1440.png` and refreshed others.
 - Local release wasm: 1,243,053 bytes, SHA-256
   `76232e105f3789024ae800979d5e60e19b65d019b03edafde977221458e6840d`.
-  The live Pages build size is recorded after deploy.
+  The live Pages build is 1,369,947 bytes, SHA-256
+  `1b7524606e49d003a23ba4e011bbb5441347b1621a0fec4383b26b4a60f8089f`.
 
 ### Measured in the check (512² worker run, unchanged erosion code)
 

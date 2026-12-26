@@ -64,7 +64,8 @@ snapshots and reports it (83,886,474 bytes measured).
 
 - Local release wasm: **1,243,053 bytes** (1,214 KB), SHA-256
   `76232e105f3789024ae800979d5e60e19b65d019b03edafde977221458e6840d`.
-  Live Pages build size: recorded after deploy.
+  Live Pages build: 1,369,947 bytes, SHA-256
+  `1b7524606e49d003a23ba4e011bbb5441347b1621a0fec4383b26b4a60f8089f`.
 - 256² persistence (alpine seed 7, erosion + brush, 2 undo snapshots):
   2,884,438 bytes stored; encode 10.2 ms, IndexedDB put 14.6 ms; reload restore
   59.3 ms; undo after reload restored the erosion state (height sum 32,245.90

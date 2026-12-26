@@ -13,9 +13,10 @@ No install, no account, no server: a static site that runs the repository's own
   ABI (`tw_new`, `tw_erode`, `tw_brush`, `tw_map`, `tw_export`, `tw_save`,
   `tw_load`, `tw_erode_begin`/`tw_erode_step`/`tw_erode_finish`,
   `tw_session_save`/`tw_session_load`, …) and needs no wasm-bindgen. The local
-  release build is 1,243,053 bytes (1,214 KB); the live Pages build size is
-  updated after deploy (the previous live build, 1.3.0-web.3, was 1,338,028
-  bytes).
+  release build is 1,243,053 bytes (1,214 KB); the live Pages build is
+  1,369,947 bytes (SHA-256
+  `1b7524606e49d003a23ba4e011bbb5441347b1621a0fec4383b26b4a60f8089f`; the
+  previous live build, 1.3.0-web.3, was 1,338,028 bytes).
 - **Worker:** `web/src/engine-worker.js` owns the wasm module and runs every
   `terrane-core` call off the main thread; `web/src/engine-client.js` is the
   Promise-based client the page awaits. The page keeps rendering and taking
@@ -209,7 +210,7 @@ Numbers from the check run on this machine (headless Chromium, SwiftShader
 software GL):
 
 - Core `terrane-core` 1.3.0 in WebAssembly, local release 1,243,053 bytes;
-  live Pages build size recorded after deploy (previous live build
+  live Pages build 1,369,947 bytes (previous live build 1.3.0-web.3,
   1,338,028 bytes); opening grid 256×256 (65,536 cells), WebGL 2 (WebGL 1
   fallback passes too).
 - Hydraulic erosion: 4,000 droplets; thermal erosion: 4 iterations; 108.3 ms.
