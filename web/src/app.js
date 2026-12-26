@@ -121,6 +121,8 @@ const SESSION_COPY_BYTES = 128 * 1024 * 1024;
 const GRID_MIN = 64;
 const GRID_MAX = 2048;
 const MB = 1024 * 1024;
+const MAX_UNDO_STEPS = 8;
+const SINGLE_BLOB_CAP_BYTES = 128 * 1024 * 1024;
 
 function undoLimitFor(size) {
   return size * size > 256 * 256 ? 4 : 8;
@@ -1262,18 +1264,48 @@ async function exportSession() {
   if (!state.ready) { setMessage("Generate terrain first", true); return null; }
   try {
     if (p.timer) { clearTimeout(p.timer); p.timer = null; }
-    setBusy("Encoding session file…");
-    await new Promise((r) => setTimeout(r, 20));
     const t0 = performance.now();
-    const res = await state.engine.sessionSave();
-    const ms = performance.now() - t0;
-    if (!res || !(res.bytes instanceof Uint8Array)) throw new Error("the worker returned no session blob");
-    const grid = res.meta && res.meta.grid ? `${res.meta.grid[0]}x${res.meta.grid[1]}` : `${state.gridW}x${state.gridH}`;
+    setBusy("Pricing session export…");
+    await new Promise((r) => setTimeout(r, 20));
+    // Price first, against the same 512 MiB budget as the local slots. Over
+    // budget is refused here, before any snapshot is encoded.
+    const plan = await state.engine.sessionPlan();
+    if (!plan || !plan.fits) {
+      const need = `${Number((Number(plan ? plan.totalBytes : 0) / MB).toFixed(1)).toLocaleString("en-US")} MiB`;
+      const err = `Session export refused before encoding: ${need} needed for ${plan ? plan.undo : 0} undo and ${plan ? plan.redo : 0} redo snapshots, above the ${SLOT_BUDGET_BYTES >> 20} MiB .tses export budget; nothing was downloaded`;
+      setMessage(err, true);
+      return { ok: false, refused: true, error: err };
+    }
+    setBusy("Encoding session file part by part…");
+    await new Promise((r) => setTimeout(r, 20));
+    const seq0 = state.editSeq;
+    const lens = { current: 0, undo: [], redo: [] };
+    const parts = [];
+    let encodeMs = 0;
+    const fetchPart = async (kind, index) => {
+      const tf = performance.now();
+      const blob = await state.engine.sessionPart(kind, index);
+      encodeMs += performance.now() - tf;
+      if (state.editSeq !== seq0) throw new Error("session changed while it was being exported; try again");
+      if (kind === "current") lens.current = blob.byteLength;
+      else lens[kind][index] = blob.byteLength;
+      parts.push(blob);
+    };
+    // One snapshot at a time, like the local slot store: no combined copy in
+    // the worker. The file is a version 2 container: prefix + JSON header
+    // listing the part byte lengths, then current, undo[0..], redo[0..].
+    await fetchPart("current", 0);
+    for (let i = 0; i < plan.undo; i++) await fetchPart("undo", i);
+    for (let i = 0; i < plan.redo; i++) await fetchPart("redo", i);
+    const header = await state.engine.sessionHeader({ current: lens.current, undo: lens.undo, redo: lens.redo });
+    const total = header.byteLength + lens.current + lens.undo.reduce((a, b) => a + b, 0) + lens.redo.reduce((a, b) => a + b, 0);
+    const grid = `${plan.grid[0]}x${plan.grid[1]}`;
     const name = `terrane-session-slot${p.slot}-${grid}.tses`;
-    download(name, new Blob([res.bytes], { type: "application/octet-stream" }));
+    download(name, new Blob([header, ...parts], { type: "application/octet-stream" }));
+    const ms = performance.now() - t0;
     await sampleMemory();
-    setMessage(`Session exported: ${name}, ${res.bytes.length.toLocaleString("en-US")} bytes (${res.meta ? res.meta.undo.length + res.meta.redo.length : 0} undo/redo snapshots) in ${ms.toFixed(0)} ms`);
-    return { name, bytes: res.bytes.length };
+    setMessage(`Session exported: ${name}, ${total.toLocaleString("en-US")} bytes (${lens.undo.length + lens.redo.length} undo/redo snapshots, part-based TSES v2) in ${ms.toFixed(0)} ms`);
+    return { name, bytes: total, encodingMs: encodeMs, headerBytes: header.byteLength, partBytes: lens, undo: lens.undo.length, redo: lens.redo.length };
   } catch (err) {
     setMessage(`Session export failed: ${err.message || err}`, true);
     return null;
@@ -1288,16 +1320,75 @@ async function importSession(file) {
   setBusy("Importing session…");
   await new Promise((r) => setTimeout(r, 20));
   try {
-    const bytes = new Uint8Array(await file.arrayBuffer());
     const t0 = performance.now();
-    const stats = await state.engine.sessionLoad(bytes);
+    let stats;
+    let format = "single";
+    const byteLen = file.size;
+    if (byteLen < 12) throw new Error("saved session is not a Terrane session blob");
+    const pre = new Uint8Array(await file.slice(0, 12).arrayBuffer());
+    if (String.fromCharCode(pre[0], pre[1], pre[2], pre[3]) !== "TSES") throw new Error("saved session is not a Terrane session blob");
+    const view = new DataView(pre.buffer, pre.byteOffset, 12);
+    const version = view.getUint32(4, true);
+    if (version === 1) {
+      // Old single-blob file: validated and restored by tw_session_load.
+      if (byteLen > SINGLE_BLOB_CAP_BYTES) throw new Error(`saved session is ${byteLen.toLocaleString("en-US")} bytes, above the 128 MiB .tses session blob cap`);
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      stats = await state.engine.sessionLoad(bytes);
+    } else if (version === 2) {
+      // Part-based container: prefix + JSON header + snapshot parts. Check
+      // the header and the budget before reading any snapshot part, then
+      // stage each part in the worker one at a time.
+      format = "parts";
+      const headerLen = view.getUint32(8, true);
+      if (!headerLen || 12 + headerLen > byteLen) throw new Error("saved session header is truncated");
+      const headerBytes = new Uint8Array(await file.slice(12, 12 + headerLen).arrayBuffer());
+      let header;
+      try { header = JSON.parse(new TextDecoder().decode(headerBytes)); } catch (e) { throw new Error(`saved session header is invalid: ${e.message}`); }
+      if (!header || typeof header !== "object" || Array.isArray(header)) throw new Error("saved session header is invalid");
+      if (header.version !== 2) throw new Error("saved session header version does not match the file");
+      const lensOf = (key) => {
+        const arr = header[key];
+        if (!Array.isArray(arr)) throw new Error(`saved session header has no '${key}' list`);
+        return arr.map((n) => {
+          if (!Number.isInteger(n) || n <= 0) throw new Error(`saved session '${key}' length is not a valid byte count`);
+          return n;
+        });
+      };
+      const currentLen = header.current;
+      if (!Number.isInteger(currentLen) || currentLen <= 0) throw new Error("saved session header has no current snapshot");
+      const undoLens = lensOf("undo");
+      const redoLens = lensOf("redo");
+      if (undoLens.length > MAX_UNDO_STEPS || redoLens.length > MAX_UNDO_STEPS) throw new Error("saved session has more undo steps than the browser limit");
+      if ((header.droppedUndo || 0) !== 0 || (header.droppedRedo || 0) !== 0) throw new Error("saved session is marked as having dropped snapshots; refusing it");
+      const total = currentLen + undoLens.reduce((a, b) => a + b, 0) + redoLens.reduce((a, b) => a + b, 0);
+      const full = 12 + headerLen + total;
+      if (full > SLOT_BUDGET_BYTES) throw new Error(`saved session needs ${full.toLocaleString("en-US")} bytes, above the ${SLOT_BUDGET_BYTES >> 20} MiB .tses export budget; nothing was loaded`);
+      if (full > byteLen) throw new Error("saved session file is truncated: the header lists more snapshot bytes than the file holds");
+      if (full < byteLen) throw new Error("saved session has trailing bytes");
+      if (header.bytes !== undefined && header.bytes !== byteLen) throw new Error(`saved session header says ${header.bytes} bytes but the file is ${byteLen} bytes`);
+      let off = 12 + headerLen;
+      const stageOne = async (kind, index, len) => {
+        const part = new Uint8Array(await file.slice(off, off + len).arrayBuffer());
+        if (part.byteLength !== len) throw new Error(`saved session ${kind}[${index}] snapshot is truncated`);
+        off += len;
+        await state.engine.sessionStageTarget(kind, index);
+        await state.engine.sessionStagePart(part);
+      };
+      await state.engine.sessionStageBegin();
+      await stageOne("current", 0, currentLen);
+      for (let i = 0; i < undoLens.length; i++) await stageOne("undo", i, undoLens[i]);
+      for (let i = 0; i < redoLens.length; i++) await stageOne("redo", i, redoLens[i]);
+      stats = await state.engine.sessionCommit();
+    } else {
+      throw new Error(`unsupported session version ${version}`);
+    }
     p.suppress = true;
     await applyStats(stats);
     await sampleMemory();
     p.suppress = false;
     state.lastMs = 0;
     p.state = "restored";
-    p.bytes = bytes.length;
+    p.bytes = byteLen;
     p.savedAt = "";
     p.undo = stats.restored ? stats.restored.undo : stats.undo;
     p.redo = stats.restored ? stats.restored.redo : stats.redo;
@@ -1309,11 +1400,13 @@ async function importSession(file) {
     // Save the imported terrain into the active slot so a reload keeps it.
     setBusy(null);
     await persistNow();
-    setMessage(`Session ${file.name} imported: ${stats.width}×${stats.height}, ${p.undo} undo / ${p.redo} redo (${bytes.length.toLocaleString("en-US")} bytes) in ${ms.toFixed(0)} ms`);
-    return { ok: true, width: stats.width, height: stats.height, undo: p.undo, redo: p.redo, bytes: bytes.length };
+    setMessage(`Session ${file.name} imported: ${stats.width}×${stats.height}, ${p.undo} undo / ${p.redo} redo (${byteLen.toLocaleString("en-US")} bytes, ${format === "parts" ? "part-based TSES v2" : "old single-blob TSES v1"}) in ${ms.toFixed(0)} ms`);
+    return { ok: true, width: stats.width, height: stats.height, undo: p.undo, redo: p.redo, bytes: byteLen, format, loadMs: ms };
   } catch (err) {
     p.suppress = false;
-    // Invalid files leave the current terrain and slot untouched.
+    // Invalid files leave the current terrain and slot untouched; drop any
+    // staged snapshots so their memory is released.
+    try { await state.engine.sessionStageBegin(); } catch (e) {}
     const msg = String((err && err.message) || err);
     setMessage(`Session import failed: ${msg}`, true);
     return { ok: false, error: msg };
@@ -1343,7 +1436,7 @@ function updateStatus() {
   if (s) {
     $("status-grid").innerHTML = `grid <b>${s.width}×${s.height}</b> (${Number(s.cells).toLocaleString("en-US")} cells)`;
     $("status-backend").innerHTML = `renderer <b>${esc(state.backend)}</b>`;
-    $("status-limits").innerHTML = `limits: grid 64–2048 (4096 refused by the memory plan) · hydraulic + thermal erosion only (hydraulic waves report real progress) · core calls run in a Web Worker · undo ${s.undoLimit} steps · named local save slots in IndexedDB (512 MiB budget each, separate snapshots) + .tses export/import (128 MiB) · no masks, splat, materials, objects, node graph or extended processes in the browser`;
+    $("status-limits").innerHTML = `limits: grid 64–2048 (4096 refused by the memory plan) · hydraulic + thermal erosion only (hydraulic waves report real progress) · core calls run in a Web Worker · undo ${s.undoLimit} steps · named local save slots in IndexedDB (512 MiB budget each, separate snapshots) + part-based .tses export/import (v2, 512 MiB budget; reads old v1 files) · no masks, splat, materials, objects, node graph or extended processes in the browser`;
   } else {
     $("status-grid").textContent = "grid —";
     $("status-backend").innerHTML = `renderer <b>${esc(state.backend)}</b>`;
@@ -1895,7 +1988,7 @@ function renderPanel() {
           <button class="btn btn-sm" id="btn-export-session" type="button"><span data-icon="download"></span> Export session</button>
           <button class="btn btn-sm" id="btn-import-session" type="button"><span data-icon="upload"></span> Import session</button>
         </div>
-        <p class="tw-section-note">Export session downloads the active slot's terrain and undo history as one <code>.tses</code> file (single-blob cap 128 MiB; a 2048² session with four map-bearing undo snapshots is about 400 MiB and is refused for export, while it still saves to its local slot). Import session validates a <code>.tses</code> file through the worker and restores it into the active slot. Not in the browser build: a full project library or local saves synced between browsers or devices.</p>
+        <p class="tw-section-note">Export session downloads the active slot's terrain and undo history as a part-based <code>.tses</code> file (format version 2: a JSON header plus the current, undo and redo snapshots encoded and written one at a time; same 512 MiB budget as the local slots, priced before encoding, so an over-budget session is refused with a message and nothing is downloaded). A 2048² session with four map-bearing undo snapshots (about 400 MiB) exports and imports. Import session reads both version 2 part-based files (each snapshot staged through the worker validator) and old version 1 single-blob <code>.tses</code> files (128 MiB cap), and restores the result into the active slot; bad or truncated files are refused with the current terrain intact. Not in the browser build: a full project library or local saves synced between browsers or devices.</p>
       </div>`;
     $("btn-rename-slot").addEventListener("click", () => renameActiveSlot());
     $("btn-save-as-slot").addEventListener("click", () => saveAsNewSlot());
@@ -2056,7 +2149,7 @@ function buildStatusBody() {
       <li><strong>Brush:</strong> raise, lower, smooth and flatten with radius and strength, painted by dragging on the Terrain or Map view; undo and redo.</li>
       <li><strong>Views:</strong> lit 3D terrain mesh, 3D wireframe mesh, and 2D map layers (shaded, height, normal, colour, flow, sediment, erosion, deposition, wetness) in WebGL 2, with a WebGL 1 fallback (<code>?gl=1</code>).</li>
       <li><strong>Export:</strong> PNG map from <code>terrane-core</code>, PNG viewport snapshot, OBJ and binary STL meshes, <code>.terrane</code> project save (schema v2) and open.</li>
-      <li><strong>Local save:</strong> the current terrain and its undo/redo stacks are encoded snapshot by snapshot by the worker (<code>tw_session_part</code>) and stored as separate IndexedDB records in a named slot (slots 1–3 exist by default; extra named slots can be created, renamed or deleted). Each slot has a 512 MiB budget, priced by <code>tw_session_plan</code> before encoding; a session over budget is refused with a message and the last saved session is kept. A record can be exported to a <code>.tses</code> file (128 MiB single-blob cap) and imported back through the worker's validator. Quota or read errors are shown, not hidden.</li>
+      <li><strong>Local save:</strong> the current terrain and its undo/redo stacks are encoded snapshot by snapshot by the worker (<code>tw_session_part</code>) and stored as separate IndexedDB records in a named slot (slots 1–3 exist by default; extra named slots can be created, renamed or deleted). Each slot has a 512 MiB budget, priced by <code>tw_session_plan</code> before encoding; a session over budget is refused with a message and the last saved session is kept. A session can be exported to a part-based <code>.tses</code> file (format version 2: a header plus separate snapshot parts, same 512 MiB budget, part-by-part encode and restore) and imported back; old single-blob version 1 <code>.tses</code> files (128 MiB cap) still import. Quota or read errors are shown, not hidden.</li>
       <li><strong>Memory plan and refusal:</strong> grids are planned from the written memory plan (24 bytes/cell with all maps, current terrain plus undo snapshots, plus a 128 MiB session copy); a request above the 1,024 MiB browser budget (4096×4096 needs about 2,048 MiB) is refused before any wasm allocation. The Local save panel shows the measured peak wasm memory.</li>
     </ul>
     <h3>Missing against the desktop app</h3>
@@ -2263,6 +2356,7 @@ window.__terrane = {
   },
   requestGrid: (size, seed) => requestGenerate(size, seed),
   gridPlan: (size) => gridPlan(Number(size)),
+  sessionHeader: (sizes) => state.engine.sessionHeader(sizes),
   benchErode: async (params) => {
     const t0 = performance.now();
     const stats = await state.engine.erode(params);

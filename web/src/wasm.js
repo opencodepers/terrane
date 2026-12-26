@@ -146,6 +146,13 @@ export async function loadEngine(url) {
       call(ex.tw_session_part());
       return outputBytes();
     },
+    // Prefix + JSON header of a part-based .tses export (format version 2).
+    // Input: { current: bytes, undo: [bytes], redo: [bytes] }.
+    sessionHeader(sizes) {
+      writeInput(JSON.stringify(sizes));
+      call(ex.tw_session_container_header());
+      return outputBytes();
+    },
     sessionStageBegin() {
       return jsonCall(ex.tw_session_stage_begin);
     },

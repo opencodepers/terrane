@@ -638,6 +638,72 @@ try {
       && restored4.persist.bytes === memSaved.persist.bytes && restored4.persist.droppedUndo === 0
       && Math.abs(sumRestored4 - (await page.evaluate(() => window.__terrane.heightSum()))) < 1e-6,
     `restored ${restored4.gridW}×${restored4.gridH} with ${restored4.persist.undo} undo in ${restored4.persist.restoreMs.toFixed(0)} ms, ${Number(restored4.persist.bytes).toLocaleString("en-US")} bytes (same as saved), height sum ${sumRestored4.toFixed(2)}`);
+  // Export the 2048² session with four map-bearing undo snapshots as a
+  // part-based .tses file (format version 2), then import it back.
+  let exp2048 = null;
+  try {
+    await page.click('.tw-rail-btn[data-panel="export"]');
+    await page.waitForTimeout(250);
+    const tExp = Date.now();
+    const dl = await grabDownload(page, () => page.click("#btn-export-session"), 300000);
+    const expMs = Date.now() - tExp;
+    const size = fs.statSync(dl.path).size;
+    const fd = fs.openSync(dl.path, "r");
+    const pre = Buffer.alloc(12); fs.readSync(fd, pre, 0, 12, 0);
+    const magic = pre.subarray(0, 4).toString("latin1");
+    const version = pre.readUInt32LE(4);
+    const headerLen = pre.readUInt32LE(8);
+    const hbuf = Buffer.alloc(headerLen); fs.readSync(fd, hbuf, 0, headerLen, 12); fs.closeSync(fd);
+    const header = JSON.parse(hbuf.toString("utf8"));
+    const stExp = await page.evaluate(() => window.__terrane.status());
+    const encExp = restored4.persist.encoding || { current: 0, undo: [] };
+    const totalParts = header.current + header.undo.reduce((a, b) => a + b, 0) + header.redo.reduce((a, b) => a + b, 0);
+    exp2048 = { name: dl.name, path: dl.path, size, magic, version, headerLen, header, ms: expMs, message: stExp.message, peakWasmBytes: stExp.memory.peakWasmBytes };
+    ok("2048 × 2048 session with four map-bearing undo snapshots exports as a part-based .tses file (version 2)",
+      magic === "TSES" && version === 2 && header.version === 2 && header.bytes === size && size === dl.buf.length
+        && header.droppedUndo === 0 && header.droppedRedo === 0 && header.undo.length === 4 && header.redo.length === 0
+        && header.current > mapSnapThreshold && header.undo.every((n) => n > mapSnapThreshold) && header.current === encExp.current
+        && header.undo.every((n, i) => n === encExp.undo[i])
+        && size === 12 + headerLen + totalParts && size > 400 * 1024 * 1024 && size <= 512 * 1024 * 1024
+        && /part-based TSES v2/.test(stExp.message) && /in \d+ ms/.test(stExp.message),
+      `${dl.name}, ${size.toLocaleString("en-US")} bytes = header ${headerLen} B + ${Number(header.current).toLocaleString("en-US")} current + ${header.undo.map((n) => Number(n).toLocaleString("en-US")).join(", ")} undo parts (0 dropped); export ${expMs} ms (page: "${stExp.message.slice(stExp.message.indexOf(" in ") + 1)}"), peak wasm ${memMiB(stExp.memory.peakWasmBytes)} MiB`);
+  } catch (e) {
+    ok("2048 × 2048 session with four map-bearing undo snapshots exports as a part-based .tses file (version 2)", false, String(e.message || e).slice(0, 200));
+  }
+  let imp2048 = null;
+  if (exp2048) {
+    // Step back one undo so the import has a different session to replace.
+    await page.click("#btn-undo");
+    await page.waitForFunction(() => { const st = window.__terrane.status(); return st.stats.undo === 3 && !st.busy; }, null, { timeout: 120000 });
+    try {
+      await page.waitForFunction(() => { const st = window.__terrane.status(); return st.persist.state === "saved" && st.persist.undo === 3 && !st.busy; }, null, { timeout: 300000 });
+    } catch (e) {}
+    const sumBeforeImport = await page.evaluate(() => window.__terrane.heightSum());
+    const tImp = Date.now();
+    await page.setInputFiles("#file-session", exp2048.path);
+    await page.waitForFunction(() => /part-based TSES v2/.test(window.__terrane.status().message) && /imported/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 300000 });
+    const impMs = Date.now() - tImp;
+    const stImp = await page.evaluate(() => window.__terrane.status());
+    const sumImp = await page.evaluate(() => window.__terrane.heightSum());
+    const memImp = await page.evaluate(() => window.__terrane.memory());
+    imp2048 = { ms: impMs, peakWasmBytes: memImp.peakWasmBytes, message: stImp.message, sumBeforeImport, sumAfterImport: sumImp, undo: stImp.stats.undo, redo: stImp.stats.redo, persistBytes: stImp.persist.bytes };
+    ok("2048 × 2048 part-based .tses file imports part by part and restores all four map-bearing undo snapshots",
+      stImp.gridW === 2048 && stImp.stats.undo === 4 && stImp.stats.redo === 0 && stImp.stats.hasMaps && Math.abs(sumImp - sumRestored4) < 1e-2
+        && stImp.persist.undo === 4 && stImp.persist.droppedUndo === 0 && /part-based TSES v2/.test(stImp.message),
+      `restored ${stImp.gridW}×${stImp.gridH}, ${stImp.stats.undo} undo / ${stImp.stats.redo} redo, height sum ${sumImp.toFixed(2)} (before import ${sumBeforeImport.toFixed(2)}, saved ${sumRestored4.toFixed(2)}); import+restore+resave ${impMs} ms (page: "${stImp.message.slice(stImp.message.indexOf(" in ") + 1)}"), ${Number(stImp.persist.bytes).toLocaleString("en-US")} bytes stored back; peak wasm ${memMiB(memImp.peakWasmBytes)} MiB`);
+  } else {
+    ok("2048 × 2048 part-based .tses file imports part by part and restores all four map-bearing undo snapshots", false, "no exported 2048² .tses file");
+  }
+  const overHeader = await page.evaluate(async () => {
+    try {
+      await window.__terrane.sessionHeader({ current: 100 * 1024 * 1024, undo: [110 * 1024 * 1024, 110 * 1024 * 1024, 110 * 1024 * 1024, 110 * 1024 * 1024], redo: [] });
+      return { refused: false, message: "accepted" };
+    } catch (e) { return { refused: true, message: String((e && e.message) || e) }; }
+  });
+  ok("part-based .tses export over the 512 MiB budget is refused before any snapshot is encoded",
+    overHeader.refused && /session export refused/.test(overHeader.message) && /512 MiB \.tses export budget/.test(overHeader.message),
+    overHeader.message);
+  numbers.sessionExport2048 = { export: exp2048 ? { name: exp2048.name, bytes: exp2048.size, headerBytes: exp2048.headerLen, currentBytes: exp2048.header.current, undoBytes: exp2048.header.undo, redoBytes: exp2048.header.redo, exportMs: exp2048.ms, peakWasmBytes: exp2048.peakWasmBytes, message: exp2048.message } : null, import: imp2048, overBudgetRefusal: overHeader.message, method: "Date.now() around the UI click/setInputFiles; page message timing is performance.now() around the worker staging; peak wasm = WebAssembly.Memory.buffer.byteLength high-water" };
   // 4096² refusal in the normal browser: the written plan is checked before
   // any core call, so the current 2048² terrain is untouched.
   const sumBeforeRefuse = await page.evaluate(() => window.__terrane.heightSum());
@@ -795,12 +861,27 @@ try {
   let exportInfo = null;
   try {
     const dl = await grabDownload(spage, () => spage.click("#btn-export-session"), 60000);
-    exportInfo = { name: dl.name, bytes: dl.buf.length, path: dl.path };
-    ok("Export session downloads the active slot as a .tses file",
-      /\.tses$/.test(dl.name) && dl.buf.length > 1000 && dl.buf.subarray(0, 4).toString("latin1") === "TSES" && Math.abs(dl.buf.length - backSlot1.persist.bytes) < 4096,
-      `${dl.name}, ${dl.buf.length.toLocaleString("en-US")} bytes, TSES magic, within 4 KiB of slot 1's stored snapshot bytes (${Number(backSlot1.persist.bytes).toLocaleString("en-US")})`);
+    const pre = dl.buf.subarray(0, 12);
+    const version = pre.readUInt32LE(4);
+    const headerLen = pre.readUInt32LE(8);
+    const header = JSON.parse(dl.buf.subarray(12, 12 + headerLen).toString("utf8"));
+    exportInfo = { name: dl.name, bytes: dl.buf.length, path: dl.path, version, headerLen, header };
+    ok("Export session downloads the active slot as a part-based .tses file (format version 2)",
+      /\.tses$/.test(dl.name) && dl.buf.length > 1000 && pre.subarray(0, 4).toString("latin1") === "TSES" && version === 2
+        && header.version === 2 && header.bytes === dl.buf.length && header.droppedUndo === 0 && header.droppedRedo === 0
+        && header.undo.length === backSlot1.persist.encoding.undo.length && header.redo.length === backSlot1.persist.encoding.redo.length
+        && Math.abs(dl.buf.length - backSlot1.persist.bytes) < 4096,
+      `${dl.name}, ${dl.buf.length.toLocaleString("en-US")} bytes, TSES v2 header ${headerLen} bytes: current ${Number(header.current).toLocaleString("en-US")} + ${header.undo.length} undo + ${header.redo.length} redo parts, within 4 KiB of slot 1's stored snapshot bytes (${Number(backSlot1.persist.bytes).toLocaleString("en-US")})`);
+    // Make an old version-1 single-blob copy of the same session for the old-file path.
+    const v1 = Buffer.from(dl.buf);
+    v1.writeUInt32LE(1, 4);
+    const hi = v1.subarray(12, 12 + headerLen).indexOf(Buffer.from('"version":2'));
+    if (hi >= 0) v1.write('"version":1', 12 + hi);
+    const v1Path = path.join(TMP, "old-v1-256.tses");
+    fs.writeFileSync(v1Path, v1);
+    exportInfo.v1Path = v1Path; exportInfo.v1Bytes = v1.length;
   } catch (e) {
-    ok("Export session downloads the active slot as a .tses file", false, String(e.message || e).slice(0, 160));
+    ok("Export session downloads the active slot as a part-based .tses file (format version 2)", false, String(e.message || e).slice(0, 160));
   }
   // Import the exported session into slot 2 ('Island'), selected by name.
   const optB = await spage.$eval("#persist-slot", (sel) => {
@@ -827,6 +908,20 @@ try {
     imported.gridW === 256 && Math.abs(importedSum - sumA) < 1e-2 && imported.stats.undo === undoBefore && importedSaved.persist.state === "saved"
       && importedSlot2.name === "Island" && importedSlot2.grid && importedSlot2.grid[0] === 256 && importedSlot2.undo === undoBefore,
     `imported ${imported.gridW}×${imported.gridH} sum ${importedSum.toFixed(2)} (was 'Island': 128×128 sum ${sumB.toFixed(2)}), undo ${importedSaved.persist.undo}, 'Island' now ${Number(importedSlot2.bytes).toLocaleString("en-US")} bytes`);
+  // Old version 1 single-blob file still imports through tw_session_load.
+  let v1Import = null;
+  if (exportInfo && exportInfo.v1Path) {
+    await spage.setInputFiles("#file-session", exportInfo.v1Path);
+    await spage.waitForFunction(() => /old single-blob TSES v1/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 30000 });
+    const stV1 = await sStatus();
+    const sumV1 = await spage.evaluate(() => window.__terrane.heightSum());
+    v1Import = { bytes: exportInfo.v1Bytes, gridW: stV1.gridW, undo: stV1.persist.undo, sum: sumV1, message: stV1.message };
+    ok("old single-blob version 1 .tses file still imports and restores the terrain and undo",
+      stV1.gridW === 256 && Math.abs(sumV1 - sumA) < 1e-2 && stV1.persist.undo === undoBefore && /old single-blob TSES v1/.test(stV1.message),
+      `v1 file ${Number(exportInfo.v1Bytes).toLocaleString("en-US")} bytes: ${stV1.gridW}×${stV1.gridH}, ${stV1.persist.undo} undo, sum ${sumV1.toFixed(2)}; "${stV1.message.slice(0, 110)}"`);
+  } else {
+    ok("old single-blob version 1 .tses file still imports and restores the terrain and undo", false, "no v1 copy to import");
+  }
   // Invalid files are refused cleanly and leave terrain and slots alone.
   fs.writeFileSync(path.join(TMP, "bad-session.tses"), "this is not a terrane session file");
   let truncated = path.join(TMP, "truncated-session.tses");
@@ -847,6 +942,18 @@ try {
     bad1.gridW === 256 && Math.abs(bad1Sum - sumBeforeBad) < 1e-6 && /not a Terrane session blob/.test(bad1.lastError)
       && bad2.gridW === 256 && Math.abs(bad2Sum - sumBeforeBad) < 1e-6 && /truncated/.test(bad2.lastError),
     `bad file: "${bad1.lastError.slice(0, 60)}"; truncated file: "${bad2.lastError.slice(0, 60)}"; terrain stayed 256×256 sum ${bad2Sum.toFixed(2)}`);
+  // A version 2 header that prices over the 512 MiB export budget is refused
+  // before any snapshot part is read.
+  const obHeader = Buffer.from(JSON.stringify({ version: 2, grid: [2048, 2048], current: 100 * 1024 * 1024, undo: [110 * 1024 * 1024, 110 * 1024 * 1024, 110 * 1024 * 1024, 110 * 1024 * 1024], redo: [], bytes: 540 * 1024 * 1024, droppedUndo: 0, droppedRedo: 0, undoLimit: 4 }));
+  const obPre = Buffer.alloc(12); obPre.write("TSES", 0, "latin1"); obPre.writeUInt32LE(2, 4); obPre.writeUInt32LE(obHeader.length, 8);
+  const obPath = path.join(TMP, "over-budget.tses"); fs.writeFileSync(obPath, Buffer.concat([obPre, obHeader]));
+  await spage.setInputFiles("#file-session", obPath);
+  await spage.waitForFunction(() => /Session import failed/.test(window.__terrane.status().message) && /512 MiB \.tses export budget/.test(window.__terrane.status().message), null, { timeout: 15000 });
+  const bad3 = await sStatus();
+  const bad3Sum = await spage.evaluate(() => window.__terrane.heightSum());
+  ok("part-based .tses file over the 512 MiB budget is refused before any snapshot part is read, terrain intact",
+    bad3.gridW === 256 && Math.abs(bad3Sum - sumBeforeBad) < 1e-6 && /512 MiB \.tses export budget/.test(bad3.lastError),
+    `over-budget header refused: "${bad3.lastError.slice(0, 110)}"; terrain stayed 256×256 sum ${bad3Sum.toFixed(2)}`);
   // Save the current terrain (terrain A, 256²) as a new named slot, reload it, then delete it.
   await spage.click('.tw-rail-btn[data-panel="export"]');
   await spage.waitForTimeout(250);
@@ -897,7 +1004,7 @@ try {
     try {
       await mpage.waitForFunction(() => { const st = window.__terrane.status(); return st.persist.state === "saved" && st.persist.grid && st.persist.grid[0] === 256; }, null, { timeout: 30000 });
     } catch (e) {}
-    const b64 = fs.readFileSync(exportInfo.path).toString("base64");
+    const b64 = fs.readFileSync(exportInfo.v1Path).toString("base64");
     await mpage.evaluate(async (blobB64) => {
       const bin = atob(blobB64);
       const bytes = new Uint8Array(bin.length);
@@ -924,8 +1031,8 @@ try {
     const migSum = await mpage.evaluate(() => window.__terrane.heightSum());
     migInfo = { slotName: mig.persist.slotName, slot: mig.persist.slot, grid: mig.gridW, undo: mig.persist.undo, bytes: mig.persist.bytes };
     ok("old single-record saves migrate into named slot 'Slot 1' without loss and restore",
-      mig.gridW === 256 && mig.persist.slot === 1 && mig.persist.slotName === "Slot 1" && mig.persist.undo >= 1 && Math.abs(migSum - sumA) < 1e-2 && mig.persist.bytes === exportInfo.bytes,
-      `legacy 'current' TSES ${Number(exportInfo.bytes).toLocaleString("en-US")} bytes → slot ${mig.persist.slot} '${mig.persist.slotName}', ${mig.gridW}×${mig.gridH}, ${mig.persist.undo} undo, ${Number(mig.persist.bytes).toLocaleString("en-US")} bytes, sum ${migSum.toFixed(4)} (was ${sumA.toFixed(4)}), message: ${mig.message.slice(0, 80)}`);
+      mig.gridW === 256 && mig.persist.slot === 1 && mig.persist.slotName === "Slot 1" && mig.persist.undo >= 1 && Math.abs(migSum - sumA) < 1e-2 && mig.persist.bytes === exportInfo.v1Bytes,
+      `legacy 'current' v1 TSES ${Number(exportInfo.v1Bytes).toLocaleString("en-US")} bytes → slot ${mig.persist.slot} '${mig.persist.slotName}', ${mig.gridW}×${mig.gridH}, ${mig.persist.undo} undo, ${Number(mig.persist.bytes).toLocaleString("en-US")} bytes, sum ${migSum.toFixed(4)} (was ${sumA.toFixed(4)}), message: ${mig.message.slice(0, 80)}`);
     ok("legacy migration page has no console errors", mErrors.length === 0, mErrors.join(" | ").slice(0, 200));
     await mCtx.close();
   } else {
@@ -937,7 +1044,10 @@ try {
     reloadSlot: reloadSlot2.persist.slot, reloadSlotName: reloadSlot2.persist.slotName, reloadGrid: `${reloadSlot2.gridW}×${reloadSlot2.gridH}`,
     backSlotRestoreMs: Number(backSlot1.persist.restoreMs.toFixed(1)),
     exportName: exportInfo ? exportInfo.name : null, exportBytes: exportInfo ? exportInfo.bytes : 0,
+    exportVersion: exportInfo ? exportInfo.version : 0, exportHeaderBytes: exportInfo ? exportInfo.headerLen : 0,
+    exportPartBytes: exportInfo ? { current: exportInfo.header.current, undo: exportInfo.header.undo, redo: exportInfo.header.redo } : null,
     importBytes: importedSaved.persist.bytes, importUndo: importedSaved.persist.undo,
+    oldV1Import: v1Import, overBudgetImportRefusal: bad3.lastError,
     newSlot: copySaved.persist.slot, newSlotName: copySaved.persist.slotName, newSlotBytes: copySaved.persist.bytes,
     afterDeleteSlotName: afterDelete.persist.slotName, migration: migInfo,
   };

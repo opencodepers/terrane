@@ -13,10 +13,10 @@ No install, no account, no server: a static site that runs the repository's own
   ABI (`tw_new`, `tw_erode`, `tw_brush`, `tw_map`, `tw_export`, `tw_save`,
   `tw_load`, `tw_erode_begin`/`tw_erode_step`/`tw_erode_finish`,
   `tw_session_save`/`tw_session_load`, …) and needs no wasm-bindgen. The local
-  release build is 1,259,385 bytes (1,230 KB), SHA-256
-  `961aff167dc6b68597f65e8a6abe9b171f37af2893b2a292cc5aff2498481fed`; the live Pages build is
-  1,390,404 bytes (SHA-256 `1e08d9e09f88438c5630c18225e181b0730e7b288352a597f65b712cc12c0449`; the CI Pages toolchain builds a larger wasm
-  than this local release build).
+  release build is 1,269,414 bytes (1,240 KB), SHA-256
+  `655d537b7f01afee7b4d8fb28fb8ffaff1b79e6ca28ef7639f4a869b7314701e`; the live Pages build for 1.3.0-web.7 is recorded after
+  deploy (the CI Pages toolchain builds a larger wasm than this local release
+  build; 1.3.0-web.6 live was 1,390,404 bytes).
 - **Worker:** `web/src/engine-worker.js` owns the wasm module and runs every
   `terrane-core` call off the main thread; `web/src/engine-client.js` is the
   Promise-based client the page awaits. The page keeps rendering and taking
@@ -65,9 +65,7 @@ No install, no account, no server: a static site that runs the repository's own
   open project) schedules a save of the worker's session (current terrain plus
   undo/redo snapshots, each encoded and stored separately) to the active named
   IndexedDB slot, and a reload restores it. Slots are picked by name, renamed,
-  created from the current terrain and deleted; a slot can be exported to a
-  `.tses` file and imported back through the worker's validator; see "Local
-  persistence" below.
+  created from the current terrain and deleted; a session can be exported to a part-based `.tses` file (format version 2, same 512 MiB budget) and imported back part by part, and old single-blob version 1 `.tses` files still import; see "Local persistence" below.
 - **Status:** a footer naming the solver version, grid size, renderer backend,
   local save state and limits (including "core calls run in a Web Worker"),
   plus an in-app Status dialog listing what works, what is missing against the
@@ -97,10 +95,13 @@ The layers and bytes are read from `crates/terrane-core/src/heightfield.rs`:
 The project encoder (`encode_project`) writes heights plus four maps
 (erosion, deposition, flow, wetness = 16 bytes/cell); `sediment` is derived on
 load. So one encoded snapshot is **4 bytes/cell** without maps and
-**20 bytes/cell** with maps. Local slots store snapshots one at a time, so the
-largest temporary encode copy is one snapshot (80 MiB at 2048×2048); the grid
-plan keeps a conservative **128 MiB working allowance** (also the single-blob
-cap for `.tses` export/import, `MAX_SESSION_BYTES`).
+**20 bytes/cell** with maps. Local slots and part-based `.tses` export (format version 2) encode and store
+snapshots one at a time, so the largest temporary encode copy is one snapshot
+(80 MiB at 2048×2048); the grid plan keeps a conservative **128 MiB working
+allowance**. The old single-blob `.tses` format (version 1, still read; written
+only by `tw_session_save`) is capped at **128 MiB** (`MAX_SESSION_BYTES`).
+Part-based `.tses` files use the **512 MiB** per-slot budget
+(`SESSION_BUDGET_BYTES`).
 
 **Planned worst case** = current project with all five maps + `undoLimit`
 map-bearing snapshots (raw arrays) + the 128 MiB working allowance:
@@ -108,7 +109,7 @@ map-bearing snapshots (raw arrays) + the 128 MiB working allowance:
 | Grid | Cells | One project with maps (24 B/cell) | Projects in the worst case | Raw snapshots | + 128 MiB encode copy = planned worst case | Measured wasm peak |
 | --- | --- | --- | --- | --- | --- | --- |
 | 1024×1024 | 1,048,576 | 24 MiB | 5 (undo limit 4) | 120 MiB | 248 MiB | not measured |
-| 2048×2048 | 4,194,304 | 96 MiB | 5 (undo limit 4) | 480 MiB | 608 MiB | **675.1 MiB** (707,854,336 bytes) in 1.3.0-web.6; 674.6 MiB in 1.3.0-web.5 |
+| 2048×2048 | 4,194,304 | 96 MiB | 5 (undo limit 4) | 480 MiB | 608 MiB | **675.1 MiB** (707,854,336 bytes) in 1.3.0-web.6 and 1.3.0-web.7; 674.6 MiB in 1.3.0-web.5; `.tses` export/import peaked at 723.3 MiB / 1,044.5 MiB in 1.3.0-web.7 |
 | 4096×4096 | 16,777,216 | 384 MiB | 5 (undo limit 4) | 1,920 MiB | 2,048 MiB | refused before allocation |
 
 (MiB = 1,048,576 bytes.) These are raw array bytes; the wasm allocator and
@@ -130,6 +131,30 @@ heap is sampled at checkpoints with `performance.memory` only (136.6 MiB in
 that sample) and is not a tracked peak; GPU buffers, the browser process and
 non-wasm memory are not counted. (1.3.0-web.5 measured 674.6 MiB, but its
 128 MiB local-slot cap dropped all four snapshots when saving.)
+
+**Measured `.tses` export/import (check run, 1.3.0-web.7):** the same
+2048×2048 session with four map-bearing undo snapshots (current + 4 undo,
+400.0 MiB of snapshots) exported as a part-based version 2 file of
+**419,431,822 bytes** (header 170 bytes + 83,886,328 current +
+4 × 83,886,328 undo parts; 0 dropped). Export took **3,878 ms** wall (the
+page's worker encode timing was 1,650 ms) and the peak wasm linear memory
+after the export was **723.3 MiB (758,382,592 bytes)**. Importing that file
+back over a one-step-undone session staged the parts one at a time, restored
+2048×2048 with **4 undo / 0 redo** and the saved height sum (2,063,462.79),
+and stored 419,431,640 bytes back into the slot in **4,657 ms** wall (page
+staging timing 2,147 ms). After the import the peak wasm high-water mark was
+**1,044.5 MiB (1,095,237,632 bytes)** in the same worker that had already run
+the export and held the 2048² session; that is above the 1,024 MiB grid
+budget and is stated here plainly (the grid budget is a plan check before
+grid allocation, not a hard wasm cap). The 256² session exported as
+**524,846 bytes** (header 134 bytes + 262,350 current + 262,350 undo) and
+imported back with 1 undo (524,700 bytes stored); an old version 1 copy of
+the same 256² session (524,846 bytes) imported through `tw_session_load` in
+63 ms. A part-based header priced at 566,231,040 bytes was refused for export
+before any snapshot was encoded ("session export refused: … above the
+512 MiB .tses export budget"); an import file whose header listed
+566,231,227 bytes was refused before any part was read ("… above the
+512 MiB .tses export budget; nothing was loaded").
 
 **Browser budget and clean refusal:** a grid request is priced with the same
 formula before any core call (24 bytes/cell × cells × (1 + undoLimit) + 128
@@ -200,34 +225,51 @@ refused before encoding and keeps the last saved session (see below).
   surface in the status line, the banner and the Project panel (no silent
   failure). While a save is pending the status line shows "local save (slot
   'name'): pending/saving"; the banner shows "Local save failed: …" on errors.
-- **Export session** downloads the active session as one `TSES` blob
-  `terrane-session-slot<N>-<W>x<H>.tses` (single-blob cap **128 MiB**);
-  **Import session** reads a `.tses` file, validates it through the worker's
-  `tw_session_load` (magic, version, header, snapshot lengths, grid limits,
-  trailing bytes) and restores terrain and undo into the active slot. Invalid
-  or truncated files show an error and leave the current terrain and slots
-  untouched. A 2048×2048 session with four map-bearing undo snapshots (about
-  400 MiB) is refused for `.tses` export with a message while its local slot
-  still stores and restores it.
+- **Export session** downloads the active session as a part-based `TSES`
+  file, `terrane-session-slot<N>-<W>x<H>.tses`, **format version 2**: a
+  12-byte prefix (`TSES`, u32 version 2, u32 header length), a JSON header
+  (grid, current/undo/redo part byte lengths, total bytes, `droppedUndo`/
+  `droppedRedo` = 0, undo limit), then the parts in order: current, undo[0..],
+  redo[0..]. The worker prices the session with `tw_session_plan` first; the
+  whole file must fit the same **512 MiB** budget as the local slots and is
+  refused before any snapshot is encoded when it is over. Snapshots are
+  encoded one at a time (`tw_session_part`) and the header is built by
+  `tw_session_container_header`; no combined copy is made in the worker. The
+  2048×2048 session with four map-bearing undo snapshots (about 400 MiB)
+  exports and imports.
+- **Import session** reads a `.tses` file. A **version 2** file is checked in
+  the page first (magic, version, header, part lengths, total bytes, trailing
+  bytes, budget, no dropped snapshots) before any snapshot part is read, then
+  each part is sliced from the file and staged through
+  `tw_session_stage_begin`/`target`/`part`, and `tw_session_commit` swaps the
+  terrain and stacks; an error leaves the current terrain and slots untouched.
+  An old **version 1** single-blob file (128 MiB cap) still goes through
+  `tw_session_load` exactly as before. Invalid, truncated or over-budget files
+  show an error, release any staged snapshot, and leave the current terrain
+  untouched.
 - Stored snapshot sizes: a 1024² height-only snapshot is 4 MiB and with maps
   20 MiB; a 2048² height-only snapshot is 16 MiB and with maps 80 MiB. A
   2048² terrain after erosion with two height-only undo snapshots stores
   117,441,176 bytes; with four map-bearing undo snapshots it stores
   419,431,640 bytes (400.0 MiB) and drops nothing.
-- Measured in the check (1.3.0-web.6): 'Alpine ridge' (slot 1) held a 256²
+- Measured in the check (1.3.0-web.7): 'Alpine ridge' (slot 1) held a 256²
   terrain A with 1 undo step (524,700 bytes) and 'Island' (slot 2) held a 128²
   island B (65,743 bytes); a reload restored the active slot by name
   ('Island', 128×128); picking 'Alpine ridge' by name restored 256×256 and its
-  undo step in 149 ms and undo worked (sum 31,191.69 → 31,017.94); a duplicate
-  name was refused; export produced `terrane-session-slot1-256x256.tses`
-  (524,846 bytes, `TSES` magic); importing it into 'Island' restored 256×256
-  with 1 undo (524,700 bytes stored); a garbage file and a truncated file
-  were refused with "not a Terrane session blob" and "header is truncated"
-  and the terrain stayed intact; saving the current terrain as new slot 4
-  'Alpine copy' (524,700 bytes) survived a reload, deleting it switched to
-  'Alpine ridge', and a reload restored 'Alpine ridge'; a legacy `current`
-  TSES record (524,846 bytes) migrated to slot 1 'Slot 1' and restored
-  256×256 with 1 undo and the same height sum.
+  undo step in 73.6 ms; a duplicate name was refused; export produced
+  `terrane-session-slot1-256x256.tses` (524,846 bytes, `TSES` version 2 header
+  134 bytes: 262,350 current + 262,350 undo parts); importing it into 'Island'
+  restored 256×256 with 1 undo (524,700 bytes stored); an old single-blob
+  version 1 copy (524,846 bytes) imported through `tw_session_load` in 63 ms;
+  a garbage file and a truncated file were refused with "not a Terrane
+  session blob" and "header is truncated", and an over-budget version 2
+  header was refused before any part was read ("… above the 512 MiB .tses
+  export budget; nothing was loaded"); the terrain stayed intact each time;
+  saving the current terrain as new slot 4 'Alpine copy' (524,700 bytes)
+  survived a reload, deleting it switched to 'Alpine ridge', and a reload
+  restored 'Alpine ridge'; a legacy `current` v1 TSES record (524,846 bytes)
+  migrated to slot 1 'Slot 1' and restored 256×256 with 1 undo and the same
+  height sum.
 
 ## What is missing against the desktop app
 
@@ -258,8 +300,7 @@ named browser-local slots, or local saves synced between browsers or devices
 - Undo history and terrains persist in this browser's IndexedDB in named
   slots (slots 1–3 plus extra named slots; 512 MiB budget each, priced before
   encoding so an over-budget session is refused and the last save kept) and
-  slots can be moved as `.tses` files (single blob, 128 MiB cap). There is no
-  full project library with folders/tags and no sync between browsers or
+  slots can be moved as part-based `.tses` files (format version 2, 512 MiB budget; old single-blob version 1 files still import). There is no full project library with folders/tags and no sync between browsers or
   devices. Undo keeps at most 8 steps (4 above 256×256).
 
 ## Build, serve and check
@@ -304,17 +345,18 @@ wasm linear memory inside the 1,024 MiB budget, that 4096² is refused cleanly
 in the normal browser and under a capped JS heap (`?grid=4096`), and that
 named save slots (two named terrains, pick by name, rename, duplicate-name
 refusal, new slot from the current terrain, delete, legacy migration), `.tses`
-export/import and invalid-file refusal all work: **62/62 checks pass** (about
+export/import (part-based version 2 at 256² and 2048² with four undo snapshots, old version 1 single-blob import, invalid/over-budget refusal) all work: **67/67 checks pass** (about
 5 minutes on the check machine). Screenshots and `report.json` are in
 [checks/](checks/report.json).
 
 Numbers from the check run on this machine (headless Chromium, SwiftShader
 software GL):
 
-- Core `terrane-core` 1.3.0 in WebAssembly, local release 1,259,385 bytes,
-  SHA-256 `961aff167dc6b68597f65e8a6abe9b171f37af2893b2a292cc5aff2498481fed`;
-  live Pages build 1,390,404 bytes (SHA-256 `1e08d9e09f88438c5630c18225e181b0730e7b288352a597f65b712cc12c0449`, CI toolchain); opening
-  grid 256×256 (65,536 cells), WebGL 2 (WebGL 1 fallback passes too).
+- Core `terrane-core` 1.3.0 in WebAssembly, local release 1,269,414 bytes,
+  SHA-256 `655d537b7f01afee7b4d8fb28fb8ffaff1b79e6ca28ef7639f4a869b7314701e`;
+  live Pages build for 1.3.0-web.7 is recorded after deploy (CI Pages
+  toolchain; 1.3.0-web.6 live was 1,390,404 bytes); opening grid 256×256
+  (65,536 cells), WebGL 2 (WebGL 1 fallback passes too).
 - Hydraulic erosion: 4,000 droplets; thermal erosion: 4 iterations; 108.3 ms.
 - 1.3.0-web.6 final check run (this machine, headless Chromium SwiftShader):
   2048×2048 generation 4,535 ms; one brush dab 2,717 ms; 2,000 droplets + 2
@@ -342,11 +384,33 @@ software GL):
   bytes (400.0 MiB) as five separate snapshot records, 0 dropped; reload
   restored all four undo snapshots in 2,177 ms. (1.3.0-web.5 measured
   674.6 MiB but dropped the snapshots under its 128 MiB cap.)
-- 512² worker run, same settings: 808 ms wall, 41 progress updates, 57
-  animation frames, 332 ms longest main-thread gap; one blocking worker call
-  758 ms. Erosion code is unchanged from 1.3.0-web.4 (683 ms in that run;
-  683–808 ms across runs is run-to-run variation). Worker result: the freeze is
+- 2048² memory test (1.3.0-web.7, same procedure): peak wasm linear memory
+  675.1 MiB (707,854,336 bytes) with current terrain + 4 map-bearing undo
+  snapshots; stored 419,431,640 bytes (400.0 MiB), 0 dropped; snapshot encode
+  1,303.7 ms, IndexedDB writes 4,789.8 ms, reload restored all four undo
+  snapshots in 2,421.3 ms; JS heap checkpoint sample 268.1 MiB (not a tracked
+  peak).
+- 2048² `.tses` part-based export/import (1.3.0-web.7): exported
+  419,431,822 bytes = header 170 bytes + 83,886,328 current + 4 × 83,886,328
+  undo parts (0 dropped); export 3,878 ms wall (page worker encode 1,650 ms),
+  peak wasm after export 723.3 MiB (758,382,592 bytes). Import restored
+  2048×2048 with 4 undo / 0 redo in 4,657 ms wall (page staging 2,147 ms) and
+  stored 419,431,640 bytes back; peak wasm after import 1,044.5 MiB
+  (1,095,237,632 bytes) in the same worker that had already run the export
+  and held the 2048² session — above the 1,024 MiB grid budget, stated
+  plainly. 256² `.tses` export 524,846 bytes (header 134 bytes + 262,350
+  current + 262,350 undo); old version 1 single-blob copy imported in 63 ms;
+  over-budget export header (566,231,040 bytes) refused before encoding;
+  over-budget import header (566,231,227 bytes) refused before any part was
+  read; bad and truncated files refused with the terrain intact.
+- 512² worker run, same settings (1.3.0-web.7): 678.6 ms wall, 41 progress
+  updates, 46 animation frames, 70.3 ms longest main-thread gap; one blocking
+  worker call 598.2 ms. Erosion code is unchanged since 1.3.0-web.4, so the
+  spread across runs is run-to-run variation. Worker result: the freeze is
   gone, wall time unchanged.
+- 512² worker run, same settings (1.3.0-web.6): 808 ms wall, 41 progress
+  updates, 57 animation frames, 332 ms longest main-thread gap; one blocking
+  worker call 758 ms. Worker result: the freeze is gone, wall time unchanged.
 - 1.3.0-web.4 (same 512×512 alpine grid, seed 7, 20,000 droplets, 64 max
   steps, wave 512, brush radius 3, thermal 12): 683 ms worker wall with 41
   core progress updates, 43 animation frames and a 113 ms longest
@@ -414,8 +478,9 @@ Not tested: a hardware GPU, Firefox, Safari, iOS or a physical phone.
 - Named save slots in IndexedDB (slots 1–3 by default plus extra named slots;
   512 MiB budget each, priced before encoding so an over-budget session is
   refused and the last save kept; snapshots stored separately), active slot
-  kept, plus `.tses` session export/import (single blob, 128 MiB cap); undo
-  keeps 8 steps (4 above 256×256). No full project library with folders/tags
+  kept, plus part-based `.tses` session export/import (format version 2,
+  512 MiB budget; old single-blob version 1 files still import); undo keeps
+  8 steps (4 above 256×256). No full project library with folders/tags
   and no shared/synced saves between browsers or devices.
 - Project files hold the heightfield and erosion maps; materials, masks,
   splat, graph, rivers, roads and objects are desktop only.

@@ -5,6 +5,106 @@ All notable changes to Terrane are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 Terrane uses [Semantic Versioning](https://semver.org/).
 
+## [1.3.0-web.7] - 2026-12-26
+
+**Terrane Web: part-based `.tses` export/import (format version 2), so a
+2048×2048 session with four map-bearing undo snapshots exports and imports
+instead of being refused by the old 128 MiB single-blob cap** at
+<https://opencodepers.github.io/terrane/> (tag `web-v1.3.0-web.7`).
+`terrane-core` stays 1.3.0 and the `.terrane` project format is unchanged.
+
+### Added
+
+- **Part-based `.tses` format, version 2:** `TSES` magic + u32 version 2 +
+  u32 header length + JSON header (grid, current/undo/redo part byte lengths,
+  total bytes, 0 dropped, undo limit) + snapshot parts in order (current,
+  undo[0..], redo[0..]). Parts are encoded one at a time with
+  `tw_session_part` and written in the page as a Blob; no combined 400 MiB
+  copy is built in the worker. New ABI `tw_session_container_header` builds
+  the prefix and JSON header from the part byte lengths.
+- **Same 512 MiB budget, priced before start:** export calls
+  `tw_session_plan` first; a session priced over 512 MiB is refused before any
+  snapshot is encoded ("session export refused: … above the 512 MiB .tses
+  export budget"), nothing is downloaded, and `tw_session_container_header`
+  enforces the same limit. Import checks the version 2 header first (magic,
+  version, header, part lengths, trailing bytes, byte count, 0 dropped) and
+  refuses an over-budget file before reading any part ("saved session needs …
+  bytes, above the 512 MiB .tses export budget; nothing was loaded").
+- **Version 1 single-blob files still read:** old `.tses` files and old stored
+  records go through `tw_session_load` unchanged (128 MiB cap,
+  `MAX_SESSION_BYTES`; `tw_session_save` still writes version 1 for legacy
+  writers and tests). `decode_session` reads both versions.
+- **Import is staged part by part:** for a version 2 file the page slices each
+  snapshot from the file and stages it with `tw_session_stage_begin`/`target`/
+  `part`; `tw_session_commit` swaps terrain and stacks only when every part
+  validates. Staged stacks above the grid's undo limit are refused, not
+  trimmed. Invalid, truncated, over-budget or corrupt files leave the terrain
+  and slots untouched and release staged snapshots.
+- **UI:** Export session downloads `terrane-session-slot<N>-<W>x<H>.tses` in
+  version 2 and reports size, snapshot count and time. Import session accepts
+  version 2 part-based files and old version 1 single-blob files, and reports
+  which format was read. The Project panel and Status dialog say the new
+  limits plainly.
+- **Checks:** browser check **67/67**; `cargo test -p terrane-web` 5 tests
+  (new test covers v2 round-trip, v1 still reading, budget/snapshot-limit
+  refusal and corrupt containers). Browser additions: 2048² four-snapshot
+  export/import, old v1 import, over-budget import refusal before start;
+  256² export/import now use version 2 with a v1 copy for the old path.
+
+### Measured in the check (1.3.0-web.7)
+
+- **2048×2048 `.tses` export:** current + four map-bearing undo snapshots
+  exported as **419,431,822 bytes** = header 170 bytes + 83,886,328 current +
+  4 × 83,886,328 undo parts (400.0 MiB; stored snapshot bytes 419,431,640),
+  0 dropped. Export **3,878 ms** wall (page worker encode timing 1,650 ms);
+  peak wasm linear memory after export **723.3 MiB (758,382,592 bytes)**.
+- **2048×2048 `.tses` import:** over a one-step-undone session (sum
+  2,052,268.49), the file was staged part by part and restored 2048×2048 with
+  **4 undo / 0 redo**, maps and the saved height sum 2,063,462.79; import +
+  restore + resave **4,657 ms** wall (page staging timing 2,147 ms), stored
+  back **419,431,640 bytes**. Peak wasm after import **1,044.5 MiB
+  (1,095,237,632 bytes)** in the same worker that had already run the export
+  and held the 2048² session; this is above the 1,024 MiB grid budget and is
+  stated plainly (that budget is a plan check before grid allocation, not a
+  hard wasm cap).
+- **Refusals:** export header with 566,231,040 bytes priced → "session export
+  refused: 566231040 bytes needed (current + 4 undo + 0 redo snapshots), above
+  the 512 MiB .tses export budget"; import header listing 566,231,227 bytes →
+  "Session import failed: saved session needs 566,231,227 bytes, above the
+  512 MiB .tses export budget; nothing was loaded"; terrain stayed 256×256.
+- **256² `.tses`:** export 524,846 bytes (header 134 bytes + 262,350 current +
+  262,350 undo); import restored 256×256 with 1 undo (524,700 bytes stored);
+  an old version 1 single-blob copy of the same session (524,846 bytes)
+  imported through `tw_session_load` in 63 ms; bad and truncated files were
+  refused with the terrain intact; legacy `current` v1 record migrated to
+  'Slot 1' and restored.
+- **2048² memory test, same procedure:** peak wasm 675.1 MiB (707,854,336
+  bytes) with current + four map-bearing undo snapshots; stored 419,431,640
+  bytes (0 dropped); snapshot encode 1,303.7 ms, IndexedDB writes 4,789.8 ms,
+  reload restored all four undo snapshots in 2,421.3 ms; JS heap checkpoint
+  sample 268.1 MiB (not a tracked peak). Reload restore path is unchanged.
+- **Worker, 512×512, same settings:** 678.6 ms worker wall, 41 progress
+  updates, 46 animation frames, 70.3 ms longest main-thread gap; one blocking
+  worker call 598.2 ms. Erosion code is unchanged since 1.3.0-web.4, so the
+  spread across runs is run-to-run variation. **No thread speedup is claimed.
+  Worker result: the freeze is gone, wall time unchanged.**
+- **Sizes:** local release wasm **1,269,414 bytes** (1,240 KB), SHA-256
+  `655d537b7f01afee7b4d8fb28fb8ffaff1b79e6ca28ef7639f4a869b7314701e`.
+  Live Pages build: recorded after deploy (CI Pages toolchain builds a larger
+  wasm; 1.3.0-web.6 live was 1,390,404 bytes).
+
+### Limits stated plainly
+
+- 4096×4096 and 8192×8192 stay closed (1,024 MiB grid budget).
+- A version 2 `.tses` file is one file; it must fit the 512 MiB per-slot
+  budget as a whole (priced before encoding) and is refused before start if
+  it does not.
+- Peak wasm memory during the `.tses` import measured 1,044.5 MiB in the
+  check worker (above the 1,024 MiB grid budget); it is a measured high-water
+  mark, not a hard cap.
+- Full project library (folders/tags) and sync between browsers/devices are
+  not in the browser build; named slots stay in one browser profile.
+
 ## [1.3.0-web.6] - 2026-12-26
 
 **Terrane Web: named save slots, snapshots stored separately so a 2048×2048

@@ -17,13 +17,21 @@ use terrane_core::{erosion, maps, presets, Project};
 const MIN_GRID: usize = 64;
 const MAX_GRID: usize = 2048;
 const MAX_UNDO: usize = 8;
-/// Largest single `.tses` export/import blob (header + project snapshots).
+/// Largest old version-1 single-blob `.tses` file (header + project
+/// snapshots). Version 2 is part-based and uses `SESSION_BUDGET_BYTES`.
 const MAX_SESSION_BYTES: usize = 128 << 20;
 /// Per-slot budget for local snapshots stored separately by the page: current
-/// terrain plus the undo and redo snapshots, priced before encoding.
+/// terrain plus the undo and redo snapshots, priced before encoding. The same
+/// budget caps a part-based `.tses` export (version 2).
 const SESSION_BUDGET_BYTES: usize = 512 << 20;
 const SESSION_MAGIC: &[u8; 4] = b"TSES";
-const SESSION_VERSION: u32 = 1;
+/// Old single-blob `.tses` format: header + current + undo + redo in one blob,
+/// capped at `MAX_SESSION_BYTES`. Still read for old files and records.
+const SESSION_VERSION_V1: u32 = 1;
+/// Part-based `.tses` format: 12-byte prefix + JSON header listing part byte
+/// lengths, then the snapshot parts one after another. Capped at
+/// `SESSION_BUDGET_BYTES`; the page encodes and stages one part at a time.
+const SESSION_VERSION: u32 = 2;
 
 /// Snapshots staged by the page for a part-by-part local restore.
 #[derive(Default)]
@@ -840,9 +848,78 @@ fn snapshot_estimate(hf: &Heightfield) -> usize {
     cells * if maps { 20 } else { 4 } + 4096
 }
 
+/// Build the prefix and JSON header of a part-based `.tses` file (format
+/// version 2): `TSES` + version 2 + header length + JSON header. The snapshot
+/// parts follow the header in this order: current, undo[0..], redo[0..]. The
+/// whole file must fit `SESSION_BUDGET_BYTES`; nothing is dropped. Refuses
+/// before any part is encoded when the priced total is over budget.
+fn build_session_container_header(
+    grid: (usize, usize),
+    current_len: usize,
+    undo_lens: &[usize],
+    redo_lens: &[usize],
+    undo_limit: usize,
+) -> Result<(Vec<u8>, Value), String> {
+    if current_len == 0 {
+        return Err("session export has no current snapshot".to_string());
+    }
+    if undo_lens.contains(&0) || redo_lens.contains(&0) {
+        return Err("session export snapshot length must be above zero".to_string());
+    }
+    if undo_lens.len() > MAX_UNDO || redo_lens.len() > MAX_UNDO {
+        return Err("session export has more snapshots than the browser limit".to_string());
+    }
+    let total = current_len + undo_lens.iter().sum::<usize>() + redo_lens.iter().sum::<usize>();
+    let budget = SESSION_BUDGET_BYTES;
+    let refuse = |needed: usize| -> String {
+        format!(
+            "session export refused: {} bytes needed (current + {} undo + {} redo snapshots), above the {} MiB .tses export budget",
+            needed,
+            undo_lens.len(),
+            redo_lens.len(),
+            budget >> 20
+        )
+    };
+    if total > budget {
+        return Err(refuse(total));
+    }
+    let mut header = json!({
+        "version": SESSION_VERSION,
+        "grid": [grid.0, grid.1],
+        "current": current_len,
+        "undo": undo_lens,
+        "redo": redo_lens,
+        "bytes": total,
+        "droppedUndo": 0,
+        "droppedRedo": 0,
+        "undoLimit": undo_limit,
+    });
+    let mut header_bytes = Vec::new();
+    for _ in 0..4 {
+        header_bytes = serde_json::to_vec(&header).map_err(|e| e.to_string())?;
+        let full = 12 + header_bytes.len() + total;
+        if header["bytes"].as_u64() == Some(full as u64) {
+            break;
+        }
+        header["bytes"] = json!(full);
+    }
+    let full = 12 + header_bytes.len() + total;
+    if full > budget {
+        return Err(refuse(full));
+    }
+    let mut out = Vec::with_capacity(12 + header_bytes.len());
+    out.extend_from_slice(SESSION_MAGIC);
+    out.extend_from_slice(&SESSION_VERSION.to_le_bytes());
+    out.extend_from_slice(&(header_bytes.len() as u32).to_le_bytes());
+    out.extend_from_slice(&header_bytes);
+    Ok((out, header))
+}
+
 /// Encode the worker's whole session (current terrain plus undo and redo
-/// stacks) into one blob: `TSES` + version + header length + JSON header +
-/// project blobs. Keeps the newest snapshots that fit `MAX_SESSION_BYTES`.
+/// stacks) into one version-1 blob: `TSES` + version 1 + header length + JSON
+/// header + project blobs. Keeps the newest snapshots that fit
+/// `MAX_SESSION_BYTES`. Kept for old stored records and legacy writers; the
+/// page's export uses the part-based version 2 format.
 fn encode_session(state: &State) -> Result<(Vec<u8>, Value), String> {
     let current =
         encode_project(&state.project).map_err(|e| format!("session save failed: {e}"))?;
@@ -907,7 +984,7 @@ fn encode_session(state: &State) -> Result<(Vec<u8>, Value), String> {
     }
     redo_blobs.reverse();
     let mut header = json!({
-        "version": SESSION_VERSION,
+        "version": SESSION_VERSION_V1,
         "grid": [state.height().width, state.height().height],
         "current": current.len(),
         "undo": undo_blobs.iter().map(Vec::len).collect::<Vec<_>>(),
@@ -930,7 +1007,7 @@ fn encode_session(state: &State) -> Result<(Vec<u8>, Value), String> {
     }
     let mut out = Vec::with_capacity(12 + header_bytes.len() + total);
     out.extend_from_slice(SESSION_MAGIC);
-    out.extend_from_slice(&SESSION_VERSION.to_le_bytes());
+    out.extend_from_slice(&SESSION_VERSION_V1.to_le_bytes());
     out.extend_from_slice(&(header_bytes.len() as u32).to_le_bytes());
     out.extend_from_slice(&header_bytes);
     out.extend_from_slice(&current);
@@ -947,19 +1024,26 @@ fn decode_session(
     bytes: &[u8],
     undo_limit: usize,
 ) -> Result<(Project, Vec<Project>, Vec<Project>, Value), String> {
-    if bytes.len() > MAX_SESSION_BYTES {
+    if bytes.len() < 12 || &bytes[..4] != SESSION_MAGIC {
+        return Err("saved session is not a Terrane session blob".to_string());
+    }
+    let version = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+    if version != SESSION_VERSION_V1 && version != SESSION_VERSION {
+        return Err(format!("unsupported session version {version}"));
+    }
+    if version == SESSION_VERSION_V1 && bytes.len() > MAX_SESSION_BYTES {
         return Err(format!(
             "saved session is {} bytes, above the {} MiB .tses session blob cap",
             bytes.len(),
             MAX_SESSION_BYTES >> 20
         ));
     }
-    if bytes.len() < 12 || &bytes[..4] != SESSION_MAGIC {
-        return Err("saved session is not a Terrane session blob".to_string());
-    }
-    let version = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
-    if version != SESSION_VERSION {
-        return Err(format!("unsupported session version {version}"));
+    if version == SESSION_VERSION && bytes.len() > SESSION_BUDGET_BYTES {
+        return Err(format!(
+            "saved session is {} bytes, above the {} MiB .tses export budget",
+            bytes.len(),
+            SESSION_BUDGET_BYTES >> 20
+        ));
     }
     let header_len = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
     if header_len == 0 || 12 + header_len > bytes.len() {
@@ -967,6 +1051,34 @@ fn decode_session(
     }
     let header: Value = serde_json::from_slice(&bytes[12..12 + header_len])
         .map_err(|e| format!("saved session header is invalid: {e}"))?;
+    if version == SESSION_VERSION {
+        if header.get("version").and_then(Value::as_u64) != Some(SESSION_VERSION as u64) {
+            return Err("saved session header version does not match the file".to_string());
+        }
+        if header
+            .get("droppedUndo")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            != 0
+            || header
+                .get("droppedRedo")
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+                != 0
+        {
+            return Err(
+                "saved session is marked as having dropped snapshots; refusing it".to_string(),
+            );
+        }
+        if let Some(b) = header.get("bytes").and_then(Value::as_u64) {
+            if b as usize != bytes.len() {
+                return Err(format!(
+                    "saved session header says {b} bytes but the file is {} bytes",
+                    bytes.len()
+                ));
+            }
+        }
+    }
     let lens = |key: &str| -> Result<Vec<usize>, String> {
         header
             .get(key)
@@ -1011,6 +1123,22 @@ fn decode_session(
     };
     let current = take(current_len, "current")?;
     let (w, h) = (current.heightfield.width, current.heightfield.height);
+    if version == SESSION_VERSION {
+        // Part-based files never drop snapshots: refuse a file that holds
+        // more than this grid's undo limit instead of trimming it silently.
+        let limit = if w * h > 256 * 256 {
+            MAX_UNDO / 2
+        } else {
+            MAX_UNDO
+        };
+        if undo_lens.len() > limit || redo_lens.len() > limit {
+            return Err(format!(
+                "saved session has {} undo and {} redo snapshots, above the limit of {limit} per stack for a {w}x{h} grid",
+                undo_lens.len(),
+                redo_lens.len()
+            ));
+        }
+    }
     let mut undo = Vec::with_capacity(undo_lens.len());
     for (i, &len) in undo_lens.iter().enumerate() {
         let p = take(len, &format!("undo[{i}]"))?;
@@ -1030,11 +1158,13 @@ fn decode_session(
     if cursor != end {
         return Err("saved session has trailing bytes".to_string());
     }
-    if undo.len() > undo_limit {
-        undo.drain(..undo.len() - undo_limit);
-    }
-    if redo.len() > undo_limit {
-        redo.drain(..redo.len() - undo_limit);
+    if version == SESSION_VERSION_V1 {
+        if undo.len() > undo_limit {
+            undo.drain(..undo.len() - undo_limit);
+        }
+        if redo.len() > undo_limit {
+            redo.drain(..redo.len() - undo_limit);
+        }
     }
     let restored = json!({
         "bytes": bytes.len(),
@@ -1042,6 +1172,8 @@ fn decode_session(
         "redo": redo.len(),
         "droppedUndo": header.get("droppedUndo").and_then(Value::as_u64).unwrap_or(0),
         "droppedRedo": header.get("droppedRedo").and_then(Value::as_u64).unwrap_or(0),
+        "version": version,
+        "container": if version == SESSION_VERSION { "parts" } else { "single" },
     });
     Ok((current, undo, redo, restored))
 }
@@ -1137,6 +1269,57 @@ pub extern "C" fn tw_session_part() -> u32 {
         };
         let bytes = encode_project(project).map_err(|e| format!("session save failed: {e}"))?;
         s.message = format!("Session part {kind}[{index}] ({} bytes)", bytes.len());
+        s.output = bytes;
+        Ok(())
+    });
+    match r {
+        Some(()) => 0,
+        None => 1,
+    }
+}
+
+/// Build the 12-byte prefix and JSON header of a part-based `.tses` export
+/// (format version 2). Input JSON: `{"current":N,"undo":[..],"redo":[..]}`
+/// with snapshot byte lengths; the page appends the encoded snapshots in that
+/// order. The whole file is priced against the 512 MiB per-slot budget and
+/// refused before any snapshot is encoded when it is over.
+#[no_mangle]
+pub extern "C" fn tw_session_container_header() -> u32 {
+    let r = with_state(|s| {
+        if !s.ready {
+            return Err("no terrain yet: generate one first".to_string());
+        }
+        let input = read_input(s)?;
+        let cur = input
+            .get("current")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| "session export header needs a 'current' byte length".to_string())?
+            as usize;
+        let lens = |key: &str| -> Result<Vec<usize>, String> {
+            let arr = input
+                .get(key)
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            arr.iter()
+                .map(|v| {
+                    v.as_u64()
+                        .map(|n| n as usize)
+                        .ok_or_else(|| format!("session export '{key}' length is not a number"))
+                })
+                .collect()
+        };
+        let undo = lens("undo")?;
+        let redo = lens("redo")?;
+        let limit = s.undo_limit();
+        if undo.len() > limit || redo.len() > limit {
+            return Err(format!(
+                "session export has more snapshots than the browser limit of {limit} per stack for this grid"
+            ));
+        }
+        let grid = (s.height().width, s.height().height);
+        let (bytes, _) = build_session_container_header(grid, cur, &undo, &redo, limit)?;
+        s.message = format!("Session export header ({} bytes)", bytes.len());
         s.output = bytes;
         Ok(())
     });
@@ -1303,13 +1486,14 @@ pub extern "C" fn tw_session_commit() -> u32 {
         } else {
             MAX_UNDO
         };
-        let mut undo = stage.undo;
-        let mut redo = stage.redo;
-        if undo.len() > limit {
-            undo.drain(..undo.len() - limit);
-        }
-        if redo.len() > limit {
-            redo.drain(..redo.len() - limit);
+        let undo = stage.undo;
+        let redo = stage.redo;
+        if undo.len() > limit || redo.len() > limit {
+            return Err(format!(
+                "saved session has {} undo and {} redo snapshots, above the limit of {limit} per stack for a {w}x{h} grid",
+                undo.len(),
+                redo.len()
+            ));
         }
         s.project = project;
         s.undo = undo;
@@ -1733,5 +1917,201 @@ mod tests {
         assert!(with_state(|s| Ok(s.message.clone()))
             .unwrap()
             .contains("64..=2048"));
+    }
+
+    fn container_header(sizes: &Value) -> Vec<u8> {
+        send(&sizes.to_string());
+        assert_eq!(tw_session_container_header(), 0, "{}", message());
+        with_state(|s| Ok(s.output.clone())).unwrap()
+    }
+
+    #[test]
+    fn session_v2_container_roundtrip_old_v1_reads_and_refusals() {
+        let _guard = lock_tests();
+        send(r#"{"preset":"alpine","size":64,"seed":7,"name":"Container"}"#);
+        assert_eq!(tw_new(), 0);
+        send(r#"{"tool":"raise","x":0.4,"y":0.5,"radius":0.2,"strength":0.7}"#);
+        assert_eq!(tw_brush(), 0);
+        send(r#"{"tool":"lower","x":0.6,"y":0.5,"radius":0.2,"strength":0.5}"#);
+        assert_eq!(tw_brush(), 0);
+        assert_eq!(tw_undo(), 0);
+        let heights = with_state(|s| Ok(s.height().data.clone())).unwrap();
+        assert_eq!(
+            with_state(|s| Ok((s.undo.len(), s.redo.len()))).unwrap(),
+            (1, 1)
+        );
+
+        // Part-based version 2: header from the worker, parts encoded one at a time.
+        let current_blob = part_blob("current", 0);
+        let undo_blob = part_blob("undo", 0);
+        let redo_blob = part_blob("redo", 0);
+        let header = container_header(&json!({
+            "current": current_blob.len(),
+            "undo": [undo_blob.len()],
+            "redo": [redo_blob.len()],
+        }));
+        assert_eq!(&header[..4], b"TSES");
+        assert_eq!(
+            u32::from_le_bytes([header[4], header[5], header[6], header[7]]),
+            SESSION_VERSION
+        );
+        let hlen = u32::from_le_bytes([header[8], header[9], header[10], header[11]]) as usize;
+        let hj: Value = serde_json::from_slice(&header[12..12 + hlen]).unwrap();
+        let total = current_blob.len() + undo_blob.len() + redo_blob.len();
+        assert_eq!(hj["version"], 2);
+        assert_eq!(hj["bytes"].as_u64().unwrap() as usize, header.len() + total);
+        assert_eq!(hj["undo"].as_array().unwrap().len(), 1);
+        assert_eq!(hj["redo"].as_array().unwrap().len(), 1);
+        assert_eq!(hj["droppedUndo"], 0);
+        assert_eq!(hj["droppedRedo"], 0);
+        let mut blob = header.clone();
+        blob.extend_from_slice(&current_blob);
+        blob.extend_from_slice(&undo_blob);
+        blob.extend_from_slice(&redo_blob);
+
+        // Change the live state, then restore the v2 container over it.
+        send(r#"{"preset":"island","size":128,"seed":3,"name":"Other"}"#);
+        assert_eq!(tw_new(), 0);
+        with_state(|s| {
+            s.input = blob.clone();
+            Ok(())
+        });
+        assert_eq!(tw_session_load(), 0, "{}", message());
+        let st = out();
+        assert_eq!(st["name"], "Container");
+        assert_eq!(st["width"], 64);
+        assert_eq!(st["undo"], 1);
+        assert_eq!(st["redo"], 1);
+        assert_eq!(st["restored"]["version"], 2);
+        assert_eq!(st["restored"]["container"], "parts");
+        assert_eq!(
+            st["restored"]["bytes"].as_u64().unwrap() as usize,
+            blob.len()
+        );
+        assert_eq!(
+            with_state(|s| Ok(s.height().data.clone())).unwrap(),
+            heights
+        );
+        assert_eq!(tw_undo(), 0);
+        assert_eq!(tw_redo(), 0);
+
+        // Old version 1 single-blob writer still produces a v1 file that loads.
+        assert_eq!(tw_session_save(), 0);
+        let v1 = with_state(|s| Ok(s.output.clone())).unwrap();
+        assert_eq!(&v1[..4], b"TSES");
+        assert_eq!(u32::from_le_bytes([v1[4], v1[5], v1[6], v1[7]]), 1);
+        let v1len = u32::from_le_bytes([v1[8], v1[9], v1[10], v1[11]]) as usize;
+        let v1h: Value = serde_json::from_slice(&v1[12..12 + v1len]).unwrap();
+        assert_eq!(v1h["version"], 1);
+        send(r#"{"preset":"island","size":128,"seed":3,"name":"Other"}"#);
+        assert_eq!(tw_new(), 0);
+        with_state(|s| {
+            s.input = v1.clone();
+            Ok(())
+        });
+        assert_eq!(tw_session_load(), 0, "{}", message());
+        let st1 = out();
+        assert_eq!(st1["name"], "Container");
+        assert_eq!(st1["undo"], 1);
+        assert_eq!(st1["redo"], 1);
+        assert_eq!(st1["restored"]["container"], "single");
+        assert_eq!(st1["restored"]["version"], 1);
+
+        // Budget refusal before encoding: 2048² current + four map-bearing
+        // snapshots (about 400 MiB) fits; another snapshot (about 500 MiB)
+        // still fits; over 512 MiB is refused with a clear message.
+        let snap = 90usize << 20;
+        let fits = container_header(&json!({
+            "current": snap,
+            "undo": [snap, snap, snap, snap],
+            "redo": [],
+        }));
+        assert_eq!(&fits[..4], b"TSES");
+        let over_msg = {
+            send(
+                &json!({
+                    "current": 100usize << 20,
+                    "undo": [110usize << 20, 110usize << 20, 110usize << 20, 110usize << 20],
+                    "redo": [],
+                })
+                .to_string(),
+            );
+            assert_eq!(tw_session_container_header(), 1);
+            message()
+        };
+        assert!(
+            over_msg.contains("session export refused")
+                && over_msg.contains("512 MiB .tses export budget"),
+            "{over_msg}"
+        );
+        // Over the per-stack snapshot limit for this grid is refused too.
+        send(
+            &json!({
+                "current": snap,
+                "undo": vec![snap; 9],
+                "redo": [],
+            })
+            .to_string(),
+        );
+        assert_eq!(tw_session_container_header(), 1);
+        assert!(message().contains("more snapshots than the browser limit"));
+        // A zero-length part is refused.
+        send(&json!({"current": 0, "undo": [], "redo": []}).to_string());
+        assert_eq!(tw_session_container_header(), 1);
+        assert!(message().contains("no current snapshot"));
+
+        // Corrupt v2 containers are refused without replacing the state.
+        let mut truncated = blob.clone();
+        truncated.truncate(blob.len() - 8);
+        with_state(|s| {
+            s.input = truncated;
+            Ok(())
+        });
+        assert_eq!(tw_session_load(), 1);
+        assert!(
+            message().contains("header says") && message().contains("49908"),
+            "{}",
+            message()
+        );
+        let mut trailing = blob.clone();
+        trailing.push(0);
+        with_state(|s| {
+            s.input = trailing;
+            Ok(())
+        });
+        assert_eq!(tw_session_load(), 1);
+        assert_eq!(
+            message(),
+            "saved session header says 49916 bytes but the file is 49917 bytes"
+        );
+        // A v2 header marked as having dropped snapshots is refused.
+        let text = String::from_utf8_lossy(&blob[12..12 + hlen]).to_string();
+        let patched = text.replace("\"droppedUndo\":0", "\"droppedUndo\":1");
+        assert_ne!(patched, text);
+        assert_eq!(patched.len(), text.len());
+        let mut dropped = blob.clone();
+        dropped[12..12 + hlen].copy_from_slice(patched.as_bytes());
+        with_state(|s| {
+            s.input = dropped;
+            Ok(())
+        });
+        assert_eq!(tw_session_load(), 1);
+        assert!(message().contains("dropped snapshots"), "{}", message());
+        // Header byte count that does not match the file is refused.
+        let bad_bytes = text.replace(
+            &format!("\"bytes\":{}", blob.len()),
+            &format!("\"bytes\":{}", blob.len() - 1),
+        );
+        assert_eq!(bad_bytes.len(), text.len());
+        let mut mismatch = blob.clone();
+        mismatch[12..12 + hlen].copy_from_slice(bad_bytes.as_bytes());
+        with_state(|s| {
+            s.input = mismatch;
+            Ok(())
+        });
+        assert_eq!(tw_session_load(), 1);
+        assert!(message().contains("header says"), "{}", message());
+        // The previous state was kept through every refusal.
+        assert_eq!(out_name(), "Container");
     }
 }
