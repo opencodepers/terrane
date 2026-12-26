@@ -92,7 +92,7 @@ unchanged.
 
 - Local release wasm: 1,259,385 bytes, SHA-256
   `961aff167dc6b68597f65e8a6abe9b171f37af2893b2a292cc5aff2498481fed`.
-- Live Pages build: recorded after deploy.
+- Live Pages build: 1,390,404 bytes, SHA-256 `1e08d9e09f88438c5630c18225e181b0730e7b288352a597f65b712cc12c0449` (CI Pages toolchain).
 ## [1.3.0-web.5] - 2026-12-26
 
 **Terrane Web: 2048² memory peak measured, 4096² refused by the written memory

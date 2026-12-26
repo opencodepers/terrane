@@ -130,8 +130,9 @@ frame-rate claim is made.
 
 - Local release wasm: **1,259,385 bytes** (1,230 KB), SHA-256
   `961aff167dc6b68597f65e8a6abe9b171f37af2893b2a292cc5aff2498481fed`.
-- Live Pages build for 1.3.0-web.6: **recorded after deploy** in
-  `web/README.md` (the previous live build, 1.3.0-web.5, was 1,369,947 bytes).
+- Live Pages build for 1.3.0-web.6: **1,390,404 bytes**, SHA-256
+  `1e08d9e09f88438c5630c18225e181b0730e7b288352a597f65b712cc12c0449` (CI Pages toolchain; it builds a larger wasm than the local release
+  build above).
 
 ## Limits
 

@@ -14,9 +14,9 @@ No install, no account, no server: a static site that runs the repository's own
   `tw_load`, `tw_erode_begin`/`tw_erode_step`/`tw_erode_finish`,
   `tw_session_save`/`tw_session_load`, …) and needs no wasm-bindgen. The local
   release build is 1,259,385 bytes (1,230 KB), SHA-256
-  `961aff167dc6b68597f65e8a6abe9b171f37af2893b2a292cc5aff2498481fed`; the live
-  Pages build for 1.3.0-web.6 is recorded after deploy (the previous live
-  build, 1.3.0-web.5, was 1,369,947 bytes).
+  `961aff167dc6b68597f65e8a6abe9b171f37af2893b2a292cc5aff2498481fed`; the live Pages build is
+  1,390,404 bytes (SHA-256 `1e08d9e09f88438c5630c18225e181b0730e7b288352a597f65b712cc12c0449`; the CI Pages toolchain builds a larger wasm
+  than this local release build).
 - **Worker:** `web/src/engine-worker.js` owns the wasm module and runs every
   `terrane-core` call off the main thread; `web/src/engine-client.js` is the
   Promise-based client the page awaits. The page keeps rendering and taking
@@ -313,9 +313,8 @@ software GL):
 
 - Core `terrane-core` 1.3.0 in WebAssembly, local release 1,259,385 bytes,
   SHA-256 `961aff167dc6b68597f65e8a6abe9b171f37af2893b2a292cc5aff2498481fed`;
-  live Pages build for 1.3.0-web.6 is recorded after deploy (previous live
-  build, 1.3.0-web.5, was 1,369,947 bytes); opening grid 256×256 (65,536
-  cells), WebGL 2 (WebGL 1 fallback passes too).
+  live Pages build 1,390,404 bytes (SHA-256 `1e08d9e09f88438c5630c18225e181b0730e7b288352a597f65b712cc12c0449`, CI toolchain); opening
+  grid 256×256 (65,536 cells), WebGL 2 (WebGL 1 fallback passes too).
 - Hydraulic erosion: 4,000 droplets; thermal erosion: 4 iterations; 108.3 ms.
 - 1.3.0-web.6 final check run (this machine, headless Chromium SwiftShader):
   2048×2048 generation 4,535 ms; one brush dab 2,717 ms; 2,000 droplets + 2
