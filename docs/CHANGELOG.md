@@ -5,6 +5,102 @@ All notable changes to Terrane are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 Terrane uses [Semantic Versioning](https://semver.org/).
 
+## [1.3.0-web.10] - 2026-12-26
+
+**Terrane Web: deliberate worker recycle after large session operations** at
+<https://opencodepers.github.io/terrane/> (tag `web-v1.3.0-web.10`).
+`terrane-core` stays 1.3.0; the `.tses` version 2 format and the wasm are
+unchanged. The 512 MiB per-slot budget, the pre-flight refusals, the 1,024 MiB
+grid budget and the closed 4096²/8192² limits are unchanged.
+
+### Changed
+
+- **Worker recycle:** when a large session operation (export session or
+  import session) finishes and the engine is idle, the page drops the Web
+  Worker, starts a new one (fresh wasm linear memory) and re-imports the
+  current terrain and undo/redo stacks through the same part-based path as
+  `.tses` import (`tw_session_plan` / `tw_session_part` / `sessionStagePart` /
+  `sessionCommit`). After an export the parts already fetched for the file
+  are reused, so no snapshot is encoded twice; after an import the old worker
+  encodes the parts again. Undo/redo counts, the current slot record and the
+  page state survive; a pending autosave is flushed first. The page now
+  reports the whole-session peak and the current worker's peak separately and
+  shows the recycle count in the Wasm memory line. The status dialog names
+  the recycle.
+- **Quoted numbers:** the **import figure** stays the fresh-worker peak,
+  **579.6 MiB (607,715,328 bytes)**. The **honest same-session figure** is the
+  recycled worker's import peak, **996.3 MiB (1,044,709,376 bytes)** (import
+  then recycle then import). Recycling does **not** lower the import peak: the
+  live 514.7 MiB session stays resident while the incoming 419 MiB session is
+  staged. It lowers idle memory afterwards: after an export 594.8 → 514.7 MiB
+  (80.1 MiB), after an import 996.3 → 514.7 MiB (481.6 MiB), at a cost of
+  about 1.8–3.5 s per 2048² large operation.
+- **Plainly about cost:** the import recycle is worth its cost when more work
+  follows in the same tab (it returns 481.6 MiB of headroom); the export
+  recycle returns only 80.1 MiB for 1.8–3.2 s and is marginal; if the tab is
+  closed right after the operation, the recycle is not worth its cost at all.
+  It is kept after both operations because one deterministic rule covers both,
+  and it never changes the terrain, undo/redo, slot records or the quoted
+  import figure.
+- **Checks:** browser check **72/72**. The 2048² `.tses` block now checks all
+  four cases: worker recycles after export (new worker, terrain sum
+  2,063,462.79, 4 undo / 0 redo, slot record 419,431,640 bytes unchanged,
+  memory 594.8 → 514.7 MiB); export then import on the recycled worker;
+  worker recycles after import (996.3 → 514.7 MiB, 4 undo kept); import then
+  recycle then import (honest same-session 996.3 MiB figure); fresh-worker
+  import remains the quoted import figure (579.6 MiB).
+- **Sizes:** local release wasm **1,270,518 bytes** (1,241 KB), SHA-256
+  `b71986451903d460b915856162d922e137df72fedafb3f5abbef36fcd38be645`
+  (unchanged, no Rust change). Live Pages build: recorded after deploy (CI
+  Pages toolchain builds a larger wasm than the local release build).
+
+### Measured in the check (1.3.0-web.10)
+
+All peak wasm figures are the high-water mark of
+`WebAssembly.Memory.buffer.byteLength`, sampled after every worker call in
+headless Chromium with SwiftShader (software GL). The VM was under parallel
+load during this run, so wall times are higher than on an idle VM; an earlier
+run in this release measured export recycle 1,776.5 ms and import recycle
+1,887.9 ms for the same memory drops.
+
+- **2048² `.tses` export:** 419,431,822 bytes (header 170 bytes +
+  83,886,328 current + 4 × 83,886,328 undo parts, 0 dropped); export
+  8,569 ms wall (page worker encode 1,089 ms); peak **594.8 MiB
+  (623,640,576 bytes)**.
+- **Export recycle:** 3,186.6 ms (parts reused, stage+commit 3,183 ms);
+  worker memory **594.8 → 514.7 MiB (623,640,576 → 539,688,960 bytes)**;
+  terrain sum 2,063,462.79 unchanged, 4 undo / 0 redo kept, slot record
+  419,431,640 bytes unchanged.
+- **2048² `.tses` import, fresh worker (quoted import figure):** new browser
+  context, new worker, empty IndexedDB; restored 2048×2048 with 4 undo / 0
+  redo, height sum 2,063,462.79; 5,920 ms wall (page staging 2,521 ms); stored
+  419,431,640 bytes; peak **579.6 MiB (607,715,328 bytes)**.
+- **2048² `.tses` import, export then import on the recycled worker:** restored
+  4 undo / 0 redo, height sum 2,063,462.79 (before import 2,052,268.49);
+  5,473 ms wall (page staging 2,816 ms); stored 419,431,640 bytes; worker peak
+  **996.3 MiB (1,044,709,376 bytes)**. Import recycle: 3,501.2 ms (encode
+  970.2 ms, stage 2,530.2 ms), **996.3 → 514.7 MiB**.
+- **2048² `.tses` import then recycle then import (honest same-session
+  figure):** second import 2,498 ms, worker peak **996.3 MiB
+  (1,044,709,376 bytes)**; following recycle 3,065.2 ms (encode 1,049.7 ms,
+  stage 2,015.0 ms) to 514.7 MiB; 4 undo / 0 redo, height sum 2,063,462.79.
+- **2048² stored-slot memory test:** peak **610.8 MiB (640,483,328 bytes)**
+  with current + 4 map-bearing undo snapshots; stored 419,431,640 bytes =
+  83,886,328 current + 4 × 83,886,328 undo, 0 dropped; encode 1,460 ms,
+  IndexedDB writes 7,780.6 ms, reload restored 4 undo in 2,001.7 ms; JS heap
+  checkpoint sample 136.7 MiB (not a tracked peak).
+- **256² `.tses`:** export 524,846 bytes (header 134 bytes + 262,350 current +
+  262,350 undo); import 524,700 bytes stored, 1 undo; old version 1
+  single-blob copy (524,846 bytes) imported in 117 ms; bad and truncated files
+  refused with the terrain intact.
+- **512² worker run, same settings:** 1,952.6 ms wall, 41 progress updates,
+  115 animation frames, 157 ms longest main-thread gap; one blocking worker
+  call 1,119.2 ms (VM under parallel load; earlier idle-VM run 625 ms wall,
+  43 frames, 66 ms gap). Erosion code is unchanged since 1.3.0-web.4.
+  **No thread speedup is claimed. Worker result: the freeze is gone, wall time
+  unchanged.**
+- **Rust:** no Rust changed in this release; `cargo fmt --check` passes.
+
 ## [1.3.0-web.9] - 2026-12-26
 
 **Terrane Web: fresh-worker import is the quoted `.tses` import figure** at

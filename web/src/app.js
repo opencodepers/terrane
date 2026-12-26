@@ -97,7 +97,8 @@ const state = {
     chain: Promise.resolve(),
     suppress: false,
   },
-  memory: { peakWasmBytes: 0, memoryBytes: 0, wasmBytes: 0 },
+  memory: { peakWasmBytes: 0, memoryBytes: 0, wasmBytes: 0, workerPeakWasmBytes: 0, workerIndex: 1 },
+  recycle: { count: 0, last: null, lastError: "", timer: null, chain: Promise.resolve() },
   lastRefusal: null,
   message: "",
   lastError: "",
@@ -788,7 +789,15 @@ async function sampleMemory() {
   if (!state.engine || !state.engine.memory) return;
   try {
     const m = await state.engine.memory();
-    if (m && m.peakWasmBytes >= state.memory.peakWasmBytes) state.memory = m;
+    if (!m) return;
+    const mem = state.memory;
+    // peakWasmBytes is the whole-session high-water mark; workerPeakWasmBytes
+    // is the high-water mark of the current worker only (it starts again at
+    // 0 when a worker is recycled).
+    mem.workerPeakWasmBytes = Math.max(Number(mem.workerPeakWasmBytes) || 0, Number(m.peakWasmBytes) || 0);
+    mem.peakWasmBytes = Math.max(Number(mem.peakWasmBytes) || 0, mem.workerPeakWasmBytes);
+    mem.memoryBytes = m.memoryBytes || 0;
+    mem.wasmBytes = m.wasmBytes || 0;
   } catch (err) {
     // Memory sampling must never break a run.
   }
@@ -869,8 +878,9 @@ function updatePersistUi() {
   const memEl = $("persist-memory");
   if (memEl) {
     const m = state.memory || {};
+    const rc = state.recycle || {};
     memEl.textContent = m.peakWasmBytes
-      ? `Wasm memory: ${mibText(m.peakWasmBytes)} peak so far (${m.memoryBytes ? mibText(m.memoryBytes) : "?"} now); measured as WebAssembly.Memory.buffer.byteLength after every worker call.`
+      ? `Wasm memory: ${mibText(m.peakWasmBytes)} peak so far (${m.memoryBytes ? mibText(m.memoryBytes) : "?"} now) · worker ${m.workerIndex || 1}${rc.count ? ` (${rc.count} recycle${rc.count === 1 ? "" : "s"}; this worker peak ${mibText(m.workerPeakWasmBytes)})` : ""}; measured as WebAssembly.Memory.buffer.byteLength after every worker call.`
       : "Wasm memory: —";
   }
   const busy = p.state === "saving" || p.state === "pending" || p.state === "loading";
@@ -1095,6 +1105,7 @@ async function restoreLocalSession() {
 // Load one slot into the page (empty slots leave the current terrain and are
 // saved there when `saveIfEmpty` is true).
 async function applySlot(slot, opts = {}) {
+  await waitIdle();
   const p = state.persist;
   p.suppress = true;
   p.slot = slot;
@@ -1267,9 +1278,153 @@ async function deleteActiveSlot() {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Worker recycle.
+//
+// The wasm linear memory of a Web Worker only grows. After a large session
+// export or import the worker's linear memory stays at its high-water mark for
+// the rest of the page's life, so every later operation pays for it. When a
+// large operation finishes and the engine is idle, the page drops the worker,
+// starts a new one (fresh wasm linear memory) and re-imports the current
+// terrain and undo/redo stacks through the same part-based path as .tses
+// import (tw_session_plan / tw_session_part / sessionStagePart /
+// sessionCommit). After an export the parts already fetched for the file are
+// reused, so no snapshot is encoded twice; for an import they are encoded
+// again by the old worker first. The current slot record, undo/redo counts and
+// page state survive. The page reports the whole-session peak and the current
+// worker's peak separately.
+// ---------------------------------------------------------------------------
+async function waitIdle() {
+  while (state.busy) await new Promise((r) => setTimeout(r, 30));
+}
+
+async function stagePartsInto(engine, parts) {
+  await engine.sessionStageBegin();
+  try {
+    await engine.sessionStageTarget("current", 0);
+    await engine.sessionStagePart(parts.current);
+    parts.current = null;
+    for (let i = 0; i < parts.undo.length; i++) {
+      await engine.sessionStageTarget("undo", i);
+      await engine.sessionStagePart(parts.undo[i]);
+      parts.undo[i] = null;
+    }
+    for (let i = 0; i < parts.redo.length; i++) {
+      await engine.sessionStageTarget("redo", i);
+      await engine.sessionStagePart(parts.redo[i]);
+      parts.redo[i] = null;
+    }
+    return await engine.sessionCommit();
+  } catch (err) {
+    try { await engine.sessionStageBegin(); } catch (e) {}
+    throw err;
+  }
+}
+
+async function recycleEngine(reason = "manual", prefetched = null) {
+  if (!state.engine) return null;
+  if (state.busy || state.persist.state === "loading" || state.persist.state === "saving") {
+    // Only recycle when the engine is idle; try again shortly.
+    scheduleRecycle(reason, 50, prefetched);
+    return null;
+  }
+  const p = state.persist;
+  if (p.timer) {
+    // Flush a pending autosave before the worker is replaced so no edit is lost.
+    clearTimeout(p.timer);
+    p.timer = null;
+    if (!state.busy) { try { await persistNow(); } catch (err) {} }
+  }
+  try { await p.chain; } catch (err) {}
+  if (state.busy || !state.engine || p.state === "loading" || p.state === "saving") {
+    scheduleRecycle(reason, 50, prefetched);
+    return null;
+  }
+  setBusy("Recycling worker…");
+  const t0 = performance.now();
+  const old = state.engine;
+  const seq0 = state.editSeq;
+  let encodeMs = 0;
+  let parts = null;
+  try {
+    const mBefore = await old.memory().catch(() => null);
+    const before = {
+      memoryBytes: mBefore ? mBefore.memoryBytes : 0,
+      workerPeakWasmBytes: mBefore ? mBefore.peakWasmBytes : 0,
+    };
+    if (prefetched && prefetched.seq === seq0) {
+      parts = prefetched.parts;
+      encodeMs = prefetched.encodeMs || 0;
+    } else {
+      // Encode the current session part by part in the old worker.
+      const plan = await old.sessionPlan();
+      if (!plan || !plan.fits) {
+        state.recycle.lastError = "session is over the 512 MiB budget; worker kept";
+        state.recycle.last = { reason, ok: false, skipped: true, error: state.recycle.lastError };
+        return { ok: false, skipped: true, reason: state.recycle.lastError };
+      }
+      const tEnc = performance.now();
+      parts = { current: null, undo: [], redo: [] };
+      parts.current = await old.sessionPart("current", 0);
+      for (let i = 0; i < plan.undo; i++) parts.undo.push(await old.sessionPart("undo", i));
+      for (let i = 0; i < plan.redo; i++) parts.redo.push(await old.sessionPart("redo", i));
+      encodeMs = performance.now() - tEnc;
+      if (state.editSeq !== seq0) throw new Error("terrain changed while it was being prepared for the new worker");
+    }
+    const tStage = performance.now();
+    old.terminate();
+    state.memory.workerPeakWasmBytes = 0;
+    state.memory.workerIndex = (state.memory.workerIndex || 1) + 1;
+    const next = await createEngine();
+    state.engine = next;
+    const stats = await stagePartsInto(next, parts);
+    parts = null;
+    p.suppress = true;
+    await applyStats(stats);
+    p.suppress = false;
+    const mAfter = await next.memory().catch(() => null);
+    const after = {
+      memoryBytes: mAfter ? mAfter.memoryBytes : 0,
+      workerPeakWasmBytes: mAfter ? mAfter.peakWasmBytes : 0,
+    };
+    const ms = performance.now() - t0;
+    const rec = {
+      reason, ok: true, ms: Number(ms.toFixed(1)), encodeMs: Number(encodeMs.toFixed(1)), stageMs: Number((performance.now() - tStage).toFixed(1)),
+      grid: [stats.width, stats.height],
+      undo: stats.restored ? stats.restored.undo : stats.undo,
+      redo: stats.restored ? stats.restored.redo : stats.redo,
+      before, after, workerIndex: state.memory.workerIndex,
+    };
+    state.recycle.count++;
+    state.recycle.last = rec;
+    state.recycle.lastError = "";
+    updatePersistUi();
+    return rec;
+  } catch (err) {
+    p.suppress = false;
+    state.recycle.lastError = String((err && err.message) || err);
+    throw err;
+  } finally {
+    setBusy(null);
+  }
+}
+
+function scheduleRecycle(reason, delay = 0, prefetched = null) {
+  const r = state.recycle;
+  if (r.timer) clearTimeout(r.timer);
+  r.timer = setTimeout(() => {
+    r.timer = null;
+    r.chain = r.chain.then(() => recycleEngine(reason, prefetched)).catch((err) => {
+      r.lastError = String((err && err.message) || err);
+    });
+  }, delay);
+  return r.chain;
+}
+
 async function exportSession() {
   const p = state.persist;
   if (!state.ready) { setMessage("Generate terrain first", true); return null; }
+  await waitIdle();
   try {
     if (p.timer) { clearTimeout(p.timer); p.timer = null; }
     const t0 = performance.now();
@@ -1313,6 +1468,14 @@ async function exportSession() {
     const ms = performance.now() - t0;
     await sampleMemory();
     setMessage(`Session exported: ${name}, ${total.toLocaleString("en-US")} bytes (${lens.undo.length + lens.redo.length} undo/redo snapshots, part-based TSES v2) in ${ms.toFixed(0)} ms`);
+    // The worker usually sits at its highest linear-memory mark after an
+    // export. Recycle it once the page is idle, reusing the parts already
+    // fetched for the file so no snapshot is encoded twice.
+    scheduleRecycle("export", 50, {
+      seq: seq0,
+      encodeMs,
+      parts: { current: parts[0], undo: parts.slice(1, 1 + plan.undo), redo: parts.slice(1 + plan.undo) },
+    });
     return { name, bytes: total, encodingMs: encodeMs, headerBytes: header.byteLength, partBytes: lens, undo: lens.undo.length, redo: lens.redo.length };
   } catch (err) {
     setMessage(`Session export failed: ${err.message || err}`, true);
@@ -1325,6 +1488,7 @@ async function exportSession() {
 async function importSession(file) {
   const p = state.persist;
   if (!p.supported) { setMessage("Session import needs IndexedDB", true); return null; }
+  await waitIdle();
   setBusy("Importing session…");
   await new Promise((r) => setTimeout(r, 20));
   try {
@@ -1415,6 +1579,10 @@ async function importSession(file) {
     setBusy(null);
     await persistNow();
     setMessage(`Session ${file.name} imported: ${stats.width}×${stats.height}, ${p.undo} undo / ${p.redo} redo (${byteLen.toLocaleString("en-US")} bytes, ${format === "parts" ? "part-based TSES v2" : "old single-blob TSES v1"}) in ${ms.toFixed(0)} ms`);
+    // A large import raises the worker's linear memory. Recycle it once the
+    // imported state is saved and the page is idle; the old worker encodes the
+    // parts again for the new worker.
+    scheduleRecycle("import", 50);
     return { ok: true, width: stats.width, height: stats.height, undo: p.undo, redo: p.redo, bytes: byteLen, format, loadMs: ms };
   } catch (err) {
     p.suppress = false;
@@ -1602,6 +1770,7 @@ async function doBrush(params) {
 
 async function doUndo() {
   if (!state.ready) return null;
+  await waitIdle();
   try {
     await state.paintChain;
     await applyStats(await state.engine.undo());
@@ -1611,6 +1780,7 @@ async function doUndo() {
 }
 async function doRedo() {
   if (!state.ready) return null;
+  await waitIdle();
   try {
     await state.paintChain;
     await applyStats(await state.engine.redo());
@@ -2002,7 +2172,7 @@ function renderPanel() {
           <button class="btn btn-sm" id="btn-export-session" type="button"><span data-icon="download"></span> Export session</button>
           <button class="btn btn-sm" id="btn-import-session" type="button"><span data-icon="upload"></span> Import session</button>
         </div>
-        <p class="tw-section-note">Export session downloads the active slot's terrain and undo history as a part-based <code>.tses</code> file (format version 2: a JSON header plus the current, undo and redo snapshots encoded and written one at a time; same 512 MiB budget as the local slots, priced before encoding, so an over-budget session is refused with a message and nothing is downloaded). A 2048² session with four map-bearing undo snapshots (about 400 MiB) exports and imports. Import session reads both version 2 part-based files (each snapshot staged through the worker validator) and old version 1 single-blob <code>.tses</code> files (128 MiB cap), and restores the result into the active slot; bad or truncated files are refused with the current terrain intact. Not in the browser build: a full project library or local saves synced between browsers or devices.</p>
+        <p class="tw-section-note">Export session downloads the active slot's terrain and undo history as a part-based <code>.tses</code> file (format version 2: a JSON header plus the current, undo and redo snapshots encoded and written one at a time; same 512 MiB budget as the local slots, priced before encoding, so an over-budget session is refused with a message and nothing is downloaded). A 2048² session with four map-bearing undo snapshots (about 400 MiB) exports and imports. Import session reads both version 2 part-based files (each snapshot staged through the worker validator) and old version 1 single-blob <code>.tses</code> files (128 MiB cap), and restores the result into the active slot; bad or truncated files are refused with the current terrain intact. After a large export or import finishes and the engine is idle, the page recycles the Web Worker: it drops it, starts a new one and re-imports the current terrain and undo/redo stacks through the same part-based path, so idle wasm memory drops back to the live session footprint (the import peak itself is not lowered). Not in the browser build: a full project library or local saves synced between browsers or devices.</p>
       </div>`;
     $("btn-rename-slot").addEventListener("click", () => renameActiveSlot());
     $("btn-save-as-slot").addEventListener("click", () => saveAsNewSlot());
@@ -2332,12 +2502,19 @@ window.__terrane = {
     progressLog: state.progressLog ? state.progressLog.slice() : [],
     memory: {
       peakWasmBytes: state.memory.peakWasmBytes || 0,
+      workerPeakWasmBytes: state.memory.workerPeakWasmBytes || 0,
+      workerIndex: state.memory.workerIndex || 1,
       memoryBytes: state.memory.memoryBytes || 0,
       wasmBytes: state.memory.wasmBytes || 0,
       jsHeapBytes: (typeof performance !== "undefined" && performance.memory) ? performance.memory.usedJSHeapSize : null,
       jsHeapLimitBytes: (typeof performance !== "undefined" && performance.memory) ? performance.memory.jsHeapSizeLimit : null,
     },
     lastRefusal: state.lastRefusal ? { size: state.lastRefusal.size, message: state.lastRefusal.message, plan: state.lastRefusal.plan } : null,
+    recycle: {
+      count: state.recycle.count,
+      lastError: state.recycle.lastError,
+      last: state.recycle.last ? JSON.parse(JSON.stringify(state.recycle.last)) : null,
+    },
     persist: {
       supported: state.persist.supported,
       state: state.persist.state,
@@ -2370,6 +2547,7 @@ window.__terrane = {
   },
   requestGrid: (size, seed) => requestGenerate(size, seed),
   gridPlan: (size) => gridPlan(Number(size)),
+  recycle: (reason) => recycleEngine(reason || "manual"),
   sessionHeader: (sizes) => state.engine.sessionHeader(sizes),
   benchErode: async (params) => {
     const t0 = performance.now();

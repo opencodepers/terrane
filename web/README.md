@@ -14,13 +14,21 @@ No install, no account, no server: a static site that runs the repository's own
   `tw_load`, `tw_erode_begin`/`tw_erode_step`/`tw_erode_finish`,
   `tw_session_save`/`tw_session_load`, …) and needs no wasm-bindgen. The local
   release build is 1,270,518 bytes (1,241 KB), SHA-256
-  `b71986451903d460b915856162d922e137df72fedafb3f5abbef36fcd38be645`; the live Pages build is 1,399,483 bytes (SHA-256
-  `5f4c081af3db3be59dfd0c2bf67156d594141722a462c640bc9f92237a28f415`; the CI Pages toolchain builds a larger wasm than this local release
+  `b71986451903d460b915856162d922e137df72fedafb3f5abbef36f38be645`; the live Pages build is recorded after deploy (the CI Pages toolchain builds a larger wasm than this local release
   build).
 - **Worker:** `web/src/engine-worker.js` owns the wasm module and runs every
   `terrane-core` call off the main thread; `web/src/engine-client.js` is the
   Promise-based client the page awaits. The page keeps rendering and taking
-  input during long erosion runs.
+  input during long erosion runs. When a large session export or import
+  finishes and the engine is idle, the page recycles the worker: it drops the
+  old worker, starts a new one (fresh wasm linear memory) and re-imports the
+  current terrain and undo/redo stacks through the same part-based path as
+  `.tses` import (`tw_session_plan` / `tw_session_part` / `sessionStagePart` /
+  `sessionCommit`). After an export the parts already fetched for the file are
+  reused (no second encode); after an import the old worker encodes the parts
+  again. Undo/redo counts, the current slot record and the page state survive.
+  The page reports the whole-session peak and the current worker's peak
+  separately.
 - **Renderer:** `web/src/app.js` is plain ES modules. The Terrain view draws a
   lit triangle mesh (solid or wireframe), the Map view draws a textured quad of
   the core's map raster, in WebGL 2, with a WebGL 1 fallback (`?gl=1`, or when
@@ -109,13 +117,13 @@ map-bearing snapshots (raw arrays) + the 128 MiB working allowance:
 | Grid | Cells | One project with maps (24 B/cell) | Projects in the worst case | Raw snapshots | + 128 MiB encode copy = planned worst case | Measured wasm peak |
 | --- | --- | --- | --- | --- | --- | --- |
 | 1024×1024 | 1,048,576 | 24 MiB | 5 (undo limit 4) | 120 MiB | 248 MiB | not measured |
-| 2048×2048 | 4,194,304 | 96 MiB | 5 (undo limit 4) | 480 MiB | 608 MiB | **610.8 MiB** (640,483,328 bytes) stored-slot run in 1.3.0-web.8 and 1.3.0-web.9; 675.1 MiB (707,854,336 bytes) in 1.3.0-web.6 and 1.3.0-web.7; 674.6 MiB in 1.3.0-web.5. `.tses` in 1.3.0-web.9: export 594.8 MiB, **import (fresh worker, quoted import figure) 579.6 MiB** (607,715,328 bytes), same-worker export-then-import stress case 996.3 MiB (1,044,709,376 bytes); in 1.3.0-web.8 the same figures were 594.8 / 579.6 / 996.3 MiB; in 1.3.0-web.7 export 723.3 MiB and same-worker import 1,044.5 MiB |
+| 2048×2048 | 4,194,304 | 96 MiB | 5 (undo limit 4) | 480 MiB | 608 MiB | **610.8 MiB** (640,483,328 bytes) stored-slot run in 1.3.0-web.10 (also 610.8 MiB in 1.3.0-web.8 and 1.3.0-web.9); 675.1 MiB (707,854,336 bytes) in 1.3.0-web.6 and 1.3.0-web.7; 674.6 MiB in 1.3.0-web.5. `.tses` in 1.3.0-web.10: export 594.8 MiB; fresh-worker import (quoted import figure) **579.6 MiB** (607,715,328 bytes); honest same-session import after recycle 996.3 MiB (1,044,709,376 bytes); idle memory after a recycle 514.7 MiB (539,688,960 bytes). 1.3.0-web.9 had the same three `.tses` figures without recycle; 1.3.0-web.7 export 723.3 MiB and same-worker import 1,044.5 MiB |
 | 4096×4096 | 16,777,216 | 384 MiB | 5 (undo limit 4) | 1,920 MiB | 2,048 MiB | refused before allocation |
 
 (MiB = 1,048,576 bytes.) These are raw array bytes; the wasm allocator and
 temporary encode/decode copies add overhead.
 
-**Measured 2048×2048 stored-slot peak (check run, 1.3.0-web.9):** a page
+**Measured 2048×2048 stored-slot peak (check run, 1.3.0-web.10):** a page
 reload gave a fresh Web Worker, whose high-water mark of
 `WebAssembly.Memory.buffer.byteLength` is sampled after every worker call.
 After the reload restored the saved eroded 2048² session (2 undo snapshots),
@@ -124,53 +132,86 @@ six brush dabs pushed the two older height-only snapshots out of the
 linear memory was **610.8 MiB (640,483,328 bytes)**, 2.8 MiB above the 608 MiB
 plan, and below the 1,024 MiB budget. The save stored **419,431,640 bytes =
 83,886,328 current + 4 × 83,886,328 undo** snapshots (400.0 MiB), with **0
-dropped**; snapshot encode took 1,061.1 ms and IndexedDB writes 5,750.4 ms; a
-reload restored all four undo snapshots in 1,259 ms. JS heap is sampled at
-checkpoints with `performance.memory` only (233.4 MiB in that sample) and is
+dropped**; snapshot encode took 1,460 ms and IndexedDB writes 7,780.6 ms; a
+reload restored all four undo snapshots in 2,001.7 ms. JS heap is sampled at
+checkpoints with `performance.memory` only (136.7 MiB in that sample) and is
 not a tracked peak; GPU buffers, the browser process and non-wasm memory are
-not counted. (1.3.0-web.8 measured 610.8 MiB, encode 1,326 ms, IndexedDB
-4,872 ms, restore 1,303 ms; 1.3.0-web.6 and 1.3.0-web.7 measured 675.1 MiB
-with the same procedure; 1.3.0-web.5 measured 674.6 MiB, but its 128 MiB
-local-slot cap dropped all four snapshots when saving.)
+not counted. The VM was under parallel load during this check run, so wall
+times are higher than on an idle VM. (1.3.0-web.9 measured 610.8 MiB, encode
+1,061 ms, IndexedDB 5,750 ms, restore 1,259 ms; 1.3.0-web.8 measured 610.8 MiB,
+encode 1,326 ms, IndexedDB 4,872 ms, restore 1,303 ms; 1.3.0-web.6 and
+1.3.0-web.7 measured 675.1 MiB with the same procedure; 1.3.0-web.5 measured
+674.6 MiB, but its 128 MiB local-slot cap dropped all four snapshots when
+saving.)
 
-**Measured `.tses` export/import (check run, 1.3.0-web.9):** the same
-2048×2048 session with four map-bearing undo snapshots (current + 4 undo,
-400.0 MiB of snapshots) exported as a part-based version 2 file of
+**Measured `.tses` export, recycle and import (check run, 1.3.0-web.10):**
+the same 2048×2048 session with four map-bearing undo snapshots (current + 4
+undo, 400.0 MiB of snapshots) exported as a part-based version 2 file of
 **419,431,822 bytes** (header 170 bytes + 83,886,328 current +
-4 × 83,886,328 undo parts; 0 dropped). Export took **5,851 ms** wall (the
-page's worker encode timing was 1,526 ms) and the peak wasm linear memory
-after the export was **594.8 MiB (623,640,576 bytes)**.
+4 × 83,886,328 undo parts; 0 dropped). Export took **8,569 ms** wall (the
+page's worker encode timing was 1,089 ms; VM under parallel load) and the peak
+wasm linear memory after the export was **594.8 MiB (623,640,576 bytes)**.
 
-**Import figure quoted by this project (fresh worker):** importing that file
-into a fresh worker (new browser context, new worker, empty IndexedDB)
-staged the parts one at a time, restored 2048×2048 with **4 undo / 0 redo**
-and the saved height sum (2,063,462.79), stored **419,431,640 bytes** into
-the slot in **13,024 ms** wall (page staging timing 8,483 ms; 1.3.0-web.8
-measured 5,173 ms for the same step, so this wall time varies with VM load).
-Its peak wasm high-water mark was **579.6 MiB (607,715,328 bytes)**, inside
-the 1,024 MiB grid budget.
+All four cases, same file, same procedure:
 
-**Same-worker export-then-import stress case:** the check also imports that
-file back over a one-step-undone session in the same worker that had just
-run the export. It restored 2048×2048 with **4 undo / 0 redo** and the saved
-height sum (2,063,462.79; before import 2,052,268.49), stored 419,431,640
-bytes back into the slot in **4,574 ms** wall (page staging timing 1,863 ms),
-and peaked at **996.3 MiB (1,044,709,376 bytes)**. That is 27.7 MiB under the
-1,024 MiB grid budget and is a measured high-water mark, not a hard cap (it
-was 1,044.5 MiB / 1,095,237,632 bytes in 1.3.0-web.7).
+| Case | Import peak wasm | Idle wasm after the operation | Wall time |
+| --- | --- | --- | --- |
+| 1. Fresh page import (quoted import figure) | **579.6 MiB (607,715,328 bytes)** | 579.6 MiB (fresh worker) | import + restore + resave 5,920 ms |
+| 2. Export then import | **996.3 MiB (1,044,709,376 bytes)** on the recycled worker | export recycle 594.8 → 514.7 MiB; import recycle 996.3 → 514.7 MiB | export 8,569 ms; export recycle 3,186.6 ms; import 5,473 ms; import recycle 3,501.2 ms |
+| 3. Import then recycle then import (honest same-session figure) | **996.3 MiB (1,044,709,376 bytes)** | recycle 996.3 → 514.7 MiB | first import recycle 3,501.2 ms; second import 2,498 ms; following recycle 3,065.2 ms |
+| 4. Stored-slot test (reload restore + six brush dabs + save) | **610.8 MiB (640,483,328 bytes)** | 610.8 MiB | encode 1,460 ms; IndexedDB 7,780.6 ms; restore 2,001.7 ms |
 
-**Which import number a user sees:** the page creates its engine (Web
-Worker) once when the page loads (`const enginePromise = createEngine()` in
-`web/src/app.js`); it does not recycle the worker during normal use. A user
-who opens or reloads the page and then uses Import session gets a new worker
-with empty wasm memory, so they see the **fresh-worker** figure (579.6 MiB in
-this run). A user who exports a `.tses` file and then imports it in the same
-tab without reloading reuses the worker that ran the export and held the old
-2048² session, so that path can reach the **same-worker** figure (996.3 MiB),
-which is the stress case the check runs. The numbers differ because wasm
-linear memory only grows (it is never given back to the browser), so the
-same worker keeps the high-water mark left by the export and the old session
-while it stages the new one, while a fresh worker starts empty.
+- **Import figure quoted by this project (fresh worker): 579.6 MiB
+  (607,715,328 bytes).** New browser context, new worker, empty IndexedDB; it
+  restored 2048×2048 with **4 undo / 0 redo** and height sum 2,063,462.79,
+  stored **419,431,640 bytes** into the slot, in 5,920 ms wall (page staging
+  timing 2,521 ms; VM under parallel load).
+- **Honest same-session figure (recycled worker, import then recycle then
+  import): 996.3 MiB (1,044,709,376 bytes).** The second import ran on the
+  worker created by the preceding recycle (which held only the live
+  514.7 MiB session) and still peaked at 996.3 MiB, the same as the export
+  then import case and the old no-recycle stress case. Recycling does **not**
+  lower the import peak: the live session (current + four map-bearing undo
+  snapshots = 514.7 MiB) stays resident while the incoming 419 MiB session is
+  staged, so the peak is about 480 MiB live + 480 MiB staged. Only a fresh
+  worker with no live session sees 579.6 MiB.
+- **What recycling does change is idle memory:** after the export, the
+  recycle (parts reused, no second encode) took **3,186.6 ms** (stage+commit
+  3,183 ms) and dropped the worker's memory from **594.8 MiB to 514.7 MiB
+  (623,640,576 → 539,688,960 bytes)**, keeping the terrain sum (2,063,462.79),
+  **4 undo / 0 redo**, and the 419,431,640-byte slot record. After an import,
+  the recycle (old worker encodes the parts again, then the new worker stages
+  them) took **3,501.2 ms** (encode 970.2 ms, stage 2,530.2 ms) and dropped it
+  from **996.3 MiB to 514.7 MiB (1,044,709,376 → 539,688,960 bytes)**, again
+  with 4 undo / 0 redo and the same terrain sum. An earlier run in this
+  release on an idle VM measured export recycle 1,776.5 ms and import recycle
+  1,887.9 ms for the same drops.
+- **Is recycling worth its cost?** Plainly: **it does not lower the import
+  peak** (still 996.3 MiB), and it costs about **1.8–3.5 s** per 2048² large
+  operation. It returns **481.6 MiB** of idle memory after an import
+  (996.3 → 514.7 MiB), which is worth it when more work follows in the same
+  tab because it keeps the worker at the live session footprint instead of the
+  import high-water mark. After an export it returns only **80.1 MiB**
+  (594.8 → 514.7 MiB) for about 1.8–3.2 s, which is marginal; if the tab is
+  closed right after the operation, the recycle is not worth its cost at all.
+  It is kept after both operations because one deterministic rule ("recycle
+  the worker when a session export or import finishes and the engine is
+  idle") covers both, and it never changes the terrain, undo/redo, slot
+  records or the quoted import figure.
+
+**Why the import peak is lower than 996.3 MiB only on a fresh worker:** every
+staged part is released as it is staged. In the worker,
+`tw_session_stage_begin` drops any input/output buffers left from the export
+or a local save; `tw_session_stage_target` and `tw_session_stage_part` take
+the input buffer (`std::mem::take`) so each part's encoded copy is freed as
+soon as it is parsed; a staged snapshot also releases its derived sediment
+map while it waits, and `tw_session_commit` swaps the old terrain and stacks
+out before rebuilding that map from erosion/deposition/flow. `tw_session_part`
+drops the previous encoded part before encoding the next one, and
+`tw_session_load` takes its input instead of cloning it. In the page, every
+snapshot part is handed to the worker by transfer (`sessionStagePart`) instead
+of being cloned, and the page drops its reference as soon as the part is
+staged.
 
 The 256² session exported as **524,846 bytes** (header 134 bytes + 262,350
 current + 262,350 undo) and imported back with 1 undo (524,700 bytes stored);
@@ -386,11 +427,14 @@ snapshot records (256² and 2048², with all four map-bearing undo snapshots at
 2048² stored and 0 dropped), that the 2048² memory test peaks at 610.8 MiB
 wasm linear memory inside the 1,024 MiB budget, that the quoted `.tses` import
 figure is the fresh-worker peak (579.6 MiB, below the 996.3 MiB same-worker
-export-then-import stress case), that 4096² is refused cleanly
+export-then-import case), that the worker recycles after a large export and
+after a large import (new worker, terrain, undo/redo and slot record kept,
+linear memory back to 514.7 MiB), that import on the recycled worker gives the
+honest same-session 996.3 MiB figure, that 4096² is refused cleanly
 in the normal browser and under a capped JS heap (`?grid=4096`), and that
 named save slots (two named terrains, pick by name, rename, duplicate-name
 refusal, new slot from the current terrain, delete, legacy migration), `.tses`
-export/import (part-based version 2 at 256² and 2048² with four undo snapshots, old version 1 single-blob import, invalid/over-budget refusal) all work, and that the fresh-worker import is the quoted `.tses` import figure: **69/69 checks pass** (about
+export/import (part-based version 2 at 256² and 2048² with four undo snapshots, old version 1 single-blob import, invalid/over-budget refusal) all work, and that the fresh-worker import is the quoted `.tses` import figure: **72/72 checks pass** (about
 5 minutes on the check machine). Screenshots and `report.json` are in
 [checks/](checks/report.json).
 
@@ -399,7 +443,7 @@ software GL):
 
 - Core `terrane-core` 1.3.0 in WebAssembly, local release 1,270,518 bytes,
   SHA-256 `b71986451903d460b915856162d922e137df72fedafb3f5abbef36fcd38be645`;
-  live Pages build 1,399,483 bytes (SHA-256 `5f4c081af3db3be59dfd0c2bf67156d594141722a462c640bc9f92237a28f415`, CI toolchain);
+  live Pages build recorded after deploy (CI toolchain);
   opening grid 256×256 (65,536 cells), WebGL 2
   (WebGL 1 fallback passes too).
 - Hydraulic erosion: 4,000 droplets; thermal erosion: 4 iterations; 108.3 ms.
@@ -429,6 +473,31 @@ software GL):
   bytes (400.0 MiB) as five separate snapshot records, 0 dropped; reload
   restored all four undo snapshots in 2,177 ms. (1.3.0-web.5 measured
   674.6 MiB but dropped the snapshots under its 128 MiB cap.)
+- 2048² `.tses` part-based export/import (1.3.0-web.10, VM under parallel
+  load, quoted import number is the fresh-worker peak): exported
+  419,431,822 bytes = header 170 bytes + 83,886,328 current + 4 × 83,886,328
+  undo parts (0 dropped); export 8,569 ms wall (page worker encode 1,089 ms),
+  peak wasm after export 594.8 MiB (623,640,576 bytes). Export recycle:
+  3,186.6 ms (parts reused), 594.8 → 514.7 MiB idle, 4 undo / 0 redo kept.
+  Fresh-worker import (quoted import figure): restored 4 undo / 0 redo (height
+  sum 2,063,462.79), stored 419,431,640 bytes in 5,920 ms wall, peak wasm
+  **579.6 MiB (607,715,328 bytes)**. Export then import on the recycled worker:
+  5,473 ms, peak **996.3 MiB (1,044,709,376 bytes)**; import recycle
+  3,501.2 ms to 514.7 MiB. Import then recycle then import: import 2,498 ms,
+  peak **996.3 MiB (1,044,709,376 bytes)** (honest same-session figure),
+  recycle 3,065.2 ms to 514.7 MiB. Check 72/72, adding the recycle and
+  recycled-import checks.
+- 2048² stored-slot memory test (1.3.0-web.10, same procedure): peak wasm
+  linear memory **610.8 MiB (640,483,328 bytes)**; stored 419,431,640 bytes
+  (0 dropped); snapshot encode 1,460 ms, IndexedDB writes 7,780.6 ms, reload
+  restored all four undo snapshots in 2,001.7 ms; JS heap checkpoint sample
+  136.7 MiB (not a tracked peak).
+- 512² worker run, same settings (1.3.0-web.10, VM under parallel load):
+  1,952.6 ms wall, 41 progress updates, 115 animation frames, 157 ms longest
+  main-thread gap; one blocking worker call 1,119.2 ms (an earlier run on this
+  release on an idle VM measured 625 ms wall, 43 frames and a 66 ms gap). The
+  erosion code is unchanged since 1.3.0-web.4, so the spread is run-to-run
+  variation. Worker result: the freeze is gone, wall time unchanged.
 - 2048² `.tses` part-based export/import (1.3.0-web.9, quoted import number is
   the fresh-worker peak): exported 419,431,822 bytes = header 170 bytes +
   83,886,328 current + 4 × 83,886,328 undo parts (0 dropped); export 5,851 ms
@@ -585,7 +654,7 @@ Not tested: a hardware GPU, Firefox, Safari, iOS or a physical phone.
 
 - `index.html` — the single-screen workspace.
 - `src/app.js` — Primer workspace, panels, WebGL views, brush, undo/redo,
-  exports and the `window.__terrane` test hook.
+  exports, the idle worker recycle and the `window.__terrane` test hook.
 - `src/wasm.js` — loader for `terrane_web.wasm` and the `tw_*` C ABI
   (including `erodeBegin`/`erodeStep`/`erodeFinish`).
 - `src/engine-worker.js`, `src/engine-client.js` — worker and Promise client;

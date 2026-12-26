@@ -670,7 +670,27 @@ try {
   } catch (e) {
     ok("2048 × 2048 session with four map-bearing undo snapshots exports as a part-based .tses file (version 2)", false, String(e.message || e).slice(0, 200));
   }
+  let expRecycle = null;
+  if (exp2048) {
+    try {
+      await page.waitForFunction(() => { const st = window.__terrane.status(); return st.recycle.count >= 1 && !st.busy && !st.recycle.lastError; }, null, { timeout: 300000 });
+      const stR = await page.evaluate(() => window.__terrane.status());
+      const memR = await page.evaluate(() => window.__terrane.memory());
+      const sumR = await page.evaluate(() => window.__terrane.heightSum());
+      const rec = stR.recycle.last || {};
+      expRecycle = { count: stR.recycle.count, last: rec, sum: sumR, undo: stR.stats.undo, redo: stR.stats.redo, gridW: stR.gridW, persistBytes: stR.persist.bytes, persistUndo: stR.persist.undo, memoryBytesNow: memR.memoryBytes, sessionPeak: memR.peakWasmBytes, workerPeak: memR.workerPeakWasmBytes };
+      ok("worker recycles after a large export: new worker, terrain and all four undo snapshots kept, linear memory drops back",
+        rec.ok === true && rec.reason === "export" && stR.recycle.count === 1 && stR.gridW === 2048 && stR.stats.undo === 4 && stR.stats.redo === 0
+          && stR.persist.undo === 4 && stR.persist.bytes === expRecycle.persistBytes && Math.abs(sumR - sumRestored4) < 1e-2
+          && rec.undo === 4 && rec.redo === 0 && rec.after.workerPeakWasmBytes < rec.before.workerPeakWasmBytes && rec.after.memoryBytes < rec.before.memoryBytes,
+        `export recycle: ${rec.ms} ms total (parts reused, encode ${rec.encodeMs} ms, stage+commit ${rec.stageMs} ms); worker 1 peak ${memMiB(rec.before.workerPeakWasmBytes)} MiB → new worker 2 peak ${memMiB(rec.after.workerPeakWasmBytes)} MiB; now ${memMiB(rec.before.memoryBytes)} → ${memMiB(rec.after.memoryBytes)} MiB; terrain sum ${sumR.toFixed(2)} (was ${sumRestored4.toFixed(2)}), ${rec.undo} undo / ${rec.redo} redo kept, slot record ${Number(stR.persist.bytes).toLocaleString("en-US")} bytes`);
+    } catch (e) {
+      ok("worker recycles after a large export: new worker, terrain and all four undo snapshots kept, linear memory drops back", false, String(e.message || e).slice(0, 200));
+    }
+  }
   let imp2048 = null;
+  let impRecycle = null;
+  let impAgain = null;
   if (exp2048) {
     // Step back one undo so the import has a different session to replace.
     await page.click("#btn-undo");
@@ -686,12 +706,43 @@ try {
     const stImp = await page.evaluate(() => window.__terrane.status());
     const sumImp = await page.evaluate(() => window.__terrane.heightSum());
     const memImp = await page.evaluate(() => window.__terrane.memory());
-    imp2048 = { ms: impMs, peakWasmBytes: memImp.peakWasmBytes, message: stImp.message, sumBeforeImport, sumAfterImport: sumImp, undo: stImp.stats.undo, redo: stImp.stats.redo, persistBytes: stImp.persist.bytes };
-    ok("2048 × 2048 part-based .tses file imports part by part, restores all four map-bearing undo snapshots and stays inside the 1,024 MiB budget (export-then-import stress case in the same worker)",
+    imp2048 = { ms: impMs, peakWasmBytes: memImp.peakWasmBytes, workerPeakWasmBytes: memImp.workerPeakWasmBytes, memoryBytes: memImp.memoryBytes, workerIndex: memImp.workerIndex, message: stImp.message, sumBeforeImport, sumAfterImport: sumImp, undo: stImp.stats.undo, redo: stImp.stats.redo, persistBytes: stImp.persist.bytes };
+    ok("2048 × 2048 part-based .tses file imports part by part on the recycled worker, restores all four map-bearing undo snapshots and stays inside the 1,024 MiB budget (export-then-import case)",
       stImp.gridW === 2048 && stImp.stats.undo === 4 && stImp.stats.redo === 0 && stImp.stats.hasMaps && Math.abs(sumImp - sumRestored4) < 1e-2
         && stImp.persist.undo === 4 && stImp.persist.droppedUndo === 0 && /part-based TSES v2/.test(stImp.message)
+        && memImp.workerPeakWasmBytes <= 1024 * 1024 * 1024
         && memImp.peakWasmBytes <= 1024 * 1024 * 1024,
-      `stress case: same worker that ran the export; restored ${stImp.gridW}×${stImp.gridH}, ${stImp.stats.undo} undo / ${stImp.stats.redo} redo, height sum ${sumImp.toFixed(2)} (before import ${sumBeforeImport.toFixed(2)}, saved ${sumRestored4.toFixed(2)}); import+restore+resave ${impMs} ms (page: "${stImp.message.slice(stImp.message.indexOf(" in ") + 1)}"), ${Number(stImp.persist.bytes).toLocaleString("en-US")} bytes stored back; peak wasm ${memMiB(memImp.peakWasmBytes)} MiB (${memImp.peakWasmBytes.toLocaleString("en-US")} bytes)`);
+      `export-then-import (worker ${memImp.workerIndex} after the export recycle): restored ${stImp.gridW}×${stImp.gridH}, ${stImp.stats.undo} undo / ${stImp.stats.redo} redo, height sum ${sumImp.toFixed(2)} (before import ${sumBeforeImport.toFixed(2)}, saved ${sumRestored4.toFixed(2)}); import+restore+resave ${impMs} ms, ${Number(stImp.persist.bytes).toLocaleString("en-US")} bytes stored back; this worker peak ${memMiB(memImp.workerPeakWasmBytes)} MiB (${memImp.workerPeakWasmBytes.toLocaleString("en-US")} bytes), session high-water still ${memMiB(memImp.peakWasmBytes)} MiB; now ${memMiB(memImp.memoryBytes)} MiB`);
+    // The import triggers an automatic idle recycle; wait for it, then import
+    // the same file again on the recycled worker for the honest same-session
+    // import figure.
+    try {
+      await page.waitForFunction(() => { const st = window.__terrane.status(); return st.recycle.count >= 2 && !st.busy && !st.recycle.lastError; }, null, { timeout: 300000 });
+      const stR2 = await page.evaluate(() => window.__terrane.status());
+      const rec2 = stR2.recycle.last || {};
+      impRecycle = { last: rec2, count: stR2.recycle.count };
+      const sumR2 = await page.evaluate(() => window.__terrane.heightSum());
+      ok("worker recycles after a large import: new worker, terrain and undo kept, linear memory drops back",
+        rec2.ok === true && rec2.reason === "import" && rec2.undo === 4 && rec2.redo === 0 && rec2.grid && rec2.grid[0] === 2048
+          && Math.abs(sumR2 - sumRestored4) < 1e-2 && stR2.stats.undo === 4
+          && rec2.after.workerPeakWasmBytes < rec2.before.workerPeakWasmBytes && rec2.after.memoryBytes < rec2.before.memoryBytes,
+        `import recycle: ${rec2.ms} ms total (encode ${rec2.encodeMs} ms, stage+commit ${rec2.stageMs} ms); worker peak ${memMiB(rec2.before.workerPeakWasmBytes)} MiB → ${memMiB(rec2.after.workerPeakWasmBytes)} MiB; now ${memMiB(rec2.before.memoryBytes)} → ${memMiB(rec2.after.memoryBytes)} MiB; sum ${sumR2.toFixed(2)}, ${rec2.undo} undo / ${rec2.redo} redo kept`);
+      const tAgain = Date.now();
+      await page.setInputFiles("#file-session", exp2048.path);
+      await page.waitForFunction(() => /part-based TSES v2/.test(window.__terrane.status().message) && /imported/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 300000 });
+      const againMs = Date.now() - tAgain;
+      await page.waitForFunction(() => { const st = window.__terrane.status(); return st.recycle.count >= 3 && !st.busy && !st.recycle.lastError; }, null, { timeout: 300000 });
+      const stA = await page.evaluate(() => window.__terrane.status());
+      const sumA2 = await page.evaluate(() => window.__terrane.heightSum());
+      const rec3 = stA.recycle.last || {};
+      impAgain = { ms: againMs, workerPeakWasmBytes: rec3.before ? rec3.before.workerPeakWasmBytes : 0, afterPeakWasmBytes: rec3.after ? rec3.after.workerPeakWasmBytes : 0, memoryBytes: rec3.before ? rec3.before.memoryBytes : 0, workerIndex: (rec3.workerIndex || 0) - 1, undo: rec3.undo, redo: rec3.redo, sum: sumA2, message: stA.message, recycleMs: rec3.ms, encodeMs: rec3.encodeMs, stageMs: rec3.stageMs };
+      ok("import on the recycled worker (import then recycle then import) keeps the terrain and undo and measures the honest same-session import peak",
+        Math.abs(sumA2 - sumRestored4) < 1e-2 && rec3.undo === 4 && rec3.redo === 0 && rec3.before && rec3.before.workerPeakWasmBytes <= 1024 * 1024 * 1024
+          && rec3.after && rec3.after.workerPeakWasmBytes < rec3.before.workerPeakWasmBytes,
+        `import then recycle then import: worker ${impAgain.workerIndex} import peak ${memMiB(impAgain.workerPeakWasmBytes)} MiB (${impAgain.workerPeakWasmBytes.toLocaleString("en-US")} bytes), now ${memMiB(impAgain.memoryBytes)} MiB; import ${againMs} ms; following recycle ${rec3.ms} ms brings it to ${memMiB(rec3.after ? rec3.after.workerPeakWasmBytes : 0)} MiB; sum ${sumA2.toFixed(2)}, ${rec3.undo} undo / ${rec3.redo} redo`);
+    } catch (e) {
+      ok("worker recycles after a large import: new worker, terrain and undo kept, linear memory drops back", false, String(e.message || e).slice(0, 200));
+    }
   } else {
     ok("2048 × 2048 part-based .tses file imports part by part and restores all four map-bearing undo snapshots", false, "no exported 2048² .tses file");
   }
@@ -711,16 +762,16 @@ try {
       const stFresh = await fpage.evaluate(() => window.__terrane.status());
       const memFresh = await fpage.evaluate(() => window.__terrane.memory());
       const sumFresh = await fpage.evaluate(() => window.__terrane.heightSum());
-      freshImp = { ms: freshMs, peakWasmBytes: memFresh.peakWasmBytes, message: stFresh.message, undo: stFresh.stats.undo, redo: stFresh.stats.redo, sum: sumFresh };
+      freshImp = { ms: freshMs, peakWasmBytes: memFresh.peakWasmBytes, workerPeakWasmBytes: memFresh.workerPeakWasmBytes, memoryBytes: memFresh.memoryBytes, message: stFresh.message, undo: stFresh.stats.undo, redo: stFresh.stats.redo, sum: sumFresh };
       ok("2048 × 2048 part-based .tses file imports into a fresh worker and stays inside the 1,024 MiB budget",
         stFresh.gridW === 2048 && stFresh.stats.undo === 4 && stFresh.stats.redo === 0 && stFresh.stats.hasMaps && Math.abs(sumFresh - sumRestored4) < 1e-2
           && stFresh.persist.undo === 4 && stFresh.persist.droppedUndo === 0 && /part-based TSES v2/.test(stFresh.message)
           && memFresh.peakWasmBytes <= 1024 * 1024 * 1024 && fErrors.length === 0,
         `fresh context (new worker, empty IndexedDB), restored ${stFresh.gridW}×${stFresh.gridH}, ${stFresh.stats.undo} undo / ${stFresh.stats.redo} redo, height sum ${sumFresh.toFixed(2)} (saved ${sumRestored4.toFixed(2)}); import+restore+resave ${freshMs} ms, ${Number(stFresh.persist.bytes).toLocaleString("en-US")} bytes stored; peak wasm ${memMiB(memFresh.peakWasmBytes)} MiB (${memFresh.peakWasmBytes.toLocaleString("en-US")} bytes)${fErrors.length ? "; errors: " + fErrors.slice(0, 2).join(" | ") : ""}`);
-      const freshIsQuoted = freshImp && imp2048 && freshImp.peakWasmBytes <= 1024 * 1024 * 1024 && freshImp.peakWasmBytes < imp2048.peakWasmBytes;
-      ok("fresh-worker import is the quoted .tses import figure, below the same-worker export-then-import stress case and inside the 1,024 MiB budget",
-        freshIsQuoted,
-        `quoted import peak = fresh worker ${memMiB(freshImp.peakWasmBytes)} MiB (${freshImp.peakWasmBytes.toLocaleString("en-US")} bytes); same-worker export-then-import stress case ${memMiB(imp2048.peakWasmBytes)} MiB (${imp2048.peakWasmBytes.toLocaleString("en-US")} bytes); both inside the 1,024 MiB budget`);
+      const freshIsQuoted = freshImp && freshImp.peakWasmBytes <= 1024 * 1024 * 1024 && (!impAgain || freshImp.peakWasmBytes <= impAgain.workerPeakWasmBytes + 32 * 1024 * 1024);
+      ok("fresh-worker import is the quoted .tses import figure; the recycled same-session import is quoted next to it, both inside the 1,024 MiB budget",
+        freshIsQuoted && impAgain && impAgain.workerPeakWasmBytes <= 1024 * 1024 * 1024,
+        `quoted import figure = fresh worker ${memMiB(freshImp.peakWasmBytes)} MiB (${freshImp.peakWasmBytes.toLocaleString("en-US")} bytes); honest same-session figure on the recycled worker ${impAgain ? memMiB(impAgain.workerPeakWasmBytes) + " MiB (" + impAgain.workerPeakWasmBytes.toLocaleString("en-US") + " bytes)" : "n/a"}; export-then-import on the recycled worker ${memMiB(imp2048.workerPeakWasmBytes)} MiB; recycle does not lower the import peak (the live session stays resident while the incoming one is staged), it lowers the idle memory afterwards`);
     } catch (e) {
       ok("2048 × 2048 part-based .tses file imports into a fresh worker and stays inside the 1,024 MiB budget", false, String(e.message || e).slice(0, 200));
     }
@@ -735,7 +786,7 @@ try {
   ok("part-based .tses export over the 512 MiB budget is refused before any snapshot is encoded",
     overHeader.refused && /session export refused/.test(overHeader.message) && /512 MiB \.tses export budget/.test(overHeader.message),
     overHeader.message);
-  numbers.sessionExport2048 = { export: exp2048 ? { name: exp2048.name, bytes: exp2048.size, headerBytes: exp2048.headerLen, currentBytes: exp2048.header.current, undoBytes: exp2048.header.undo, redoBytes: exp2048.header.redo, exportMs: exp2048.ms, peakWasmBytes: exp2048.peakWasmBytes, message: exp2048.message } : null, quotedImport: "freshWorkerImport", import: imp2048, freshWorkerImport: freshImp, overBudgetRefusal: overHeader.message, method: "Date.now() around the UI click/setInputFiles; page message timing is performance.now() around the worker staging; peak wasm = WebAssembly.Memory.buffer.byteLength high-water" };
+  numbers.sessionExport2048 = { export: exp2048 ? { name: exp2048.name, bytes: exp2048.size, headerBytes: exp2048.headerLen, currentBytes: exp2048.header.current, undoBytes: exp2048.header.undo, redoBytes: exp2048.header.redo, exportMs: exp2048.ms, peakWasmBytes: exp2048.peakWasmBytes, message: exp2048.message } : null, quotedImport: "freshWorkerImport", import: imp2048, exportRecycle: expRecycle, importRecycle: impRecycle, importAfterRecycle: impAgain, freshWorkerImport: freshImp, overBudgetRefusal: overHeader.message, method: "Date.now() around the UI click/setInputFiles; page message timing is performance.now() around the worker staging; peak wasm = WebAssembly.Memory.buffer.byteLength high-water; worker peak = same high-water since the current worker started (reset on recycle)" };
   // 4096² refusal in the normal browser: the written plan is checked before
   // any core call, so the current 2048² terrain is untouched.
   const sumBeforeRefuse = await page.evaluate(() => window.__terrane.heightSum());
