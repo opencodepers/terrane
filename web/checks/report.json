@@ -1,6 +1,6 @@
 {
   "app": "terrane-web",
-  "checkedAt": "2026-12-26T01:20:01.301Z",
+  "checkedAt": "2026-12-26T01:45:22.047Z",
   "node": "v24.22.1",
   "platform": "linux x64",
   "browser": "chromium 161.0.8219.4",
@@ -26,22 +26,22 @@
     {
       "name": "preset generator: island at 128² with seed 21",
       "ok": true,
-      "detail": "grid 128×128, cells 16384, mean 0.2121, 17 ms"
+      "detail": "grid 128×128, cells 16384, mean 0.2121, 38 ms"
     },
     {
       "name": "custom generator: ridged fBm at 128²",
       "ok": true,
-      "detail": "mean 0.4483, min 0.048, max 0.914, 3 ms"
+      "detail": "mean 0.4483, min 0.048, max 0.914, 4 ms"
     },
     {
       "name": "alpine preset restored at 256²",
       "ok": true,
-      "detail": "57 ms, mean 0.4733"
+      "detail": "63 ms, mean 0.4733"
     },
     {
       "name": "hydraulic + thermal erosion runs terrane-core and stores maps",
       "ok": true,
-      "detail": "max erosion 1.1768, max flow 222.733, max sediment 1.2627, 1170 ms"
+      "detail": "max erosion 1.1768, max flow 222.733, max sediment 1.2627, 2079 ms"
     },
     {
       "name": "map view draws real flow and sediment maps from the core",
@@ -56,7 +56,7 @@
     {
       "name": "brush raise drag changes heights through apply_brush and adds undo steps",
       "ok": true,
-      "detail": "height sum 31001.38 → 32271.84, undo 2, 1170 ms"
+      "detail": "height sum 31001.38 → 32271.84, undo 2, 2079 ms"
     },
     {
       "name": "undo restores the pre-brush heights",
@@ -101,7 +101,7 @@
     {
       "name": "saved .terrane project opens again through the core project reader",
       "ok": true,
-      "detail": "message: Opened 1798247987399-Terrane.terrane: 256×256, 65,536 cells, project schema v2"
+      "detail": "message: Opened 1798249500846-Terrane.terrane: 256×256, 65,536 cells, project schema v2"
     },
     {
       "name": "status dialog states what works, what is missing and what is untested",
@@ -126,7 +126,7 @@
     {
       "name": "terrane-core runs in a Web Worker and generates 512²",
       "ok": true,
-      "detail": "worker true, 512×512, 233 ms"
+      "detail": "worker true, 512×512, 372 ms"
     },
     {
       "name": "status line names the Web Worker limit",
@@ -141,12 +141,12 @@
     {
       "name": "erosion at 512² (20,000 droplets, 12 thermal iterations) keeps the page responsive",
       "ok": true,
-      "detail": "6074 ms wall, 367 animation frames during the run, longest main-thread gap 64 ms, max erosion 1.2060"
+      "detail": "7747 ms wall, 469 animation frames during the run, longest main-thread gap 242 ms, max erosion 1.2060"
     },
     {
       "name": "raised ceiling: 1024 × 1024 generation and 3D view work",
       "ok": true,
-      "detail": "1024×1024 (1,048,576 cells) generated in 967 ms, view mean 46.05"
+      "detail": "1024×1024 (1,048,576 cells) generated in 1389 ms, view mean 46.05"
     },
     {
       "name": "1024 × 1024 map raster arrives from the worker",
@@ -166,7 +166,7 @@
     {
       "name": "phone: real brush drag and undo work",
       "ok": true,
-      "detail": "height sum 31017.94 → 31365.43 → undo 31017.94"
+      "detail": "height sum 31017.94 → 31539.17 → undo 31017.94"
     },
     {
       "name": "phone layout in light theme: still no sideways scroll",
@@ -193,7 +193,7 @@
     "erosion": {
       "droplets": 4000,
       "thermalIterations": 4,
-      "ms": 1169.9,
+      "ms": 2079,
       "maxErosion": 1.1768274307250977,
       "maxFlow": 222.73316955566406
     },
@@ -219,15 +219,15 @@
       "seed": 7,
       "droplets": 20000,
       "thermalIterations": 12,
-      "wallMs": 6074.1,
-      "frames": 367,
-      "maxMainThreadGapMs": 64.4,
+      "wallMs": 7747.1,
+      "frames": 469,
+      "maxMainThreadGapMs": 241.9,
       "maxErosion": 1.2059504985809326,
       "mean": 0.4732052683830261
     },
     "grid1024": {
       "cells": 1048576,
-      "generateMs": 967.2,
+      "generateMs": 1388.5,
       "mapBytes": 4194304
     },
     "desktop": {
