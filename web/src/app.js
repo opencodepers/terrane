@@ -6,7 +6,10 @@
 
 import { createEngine } from "./engine-client.js";
 import { icon } from "./icons.js";
-import { persistenceSupported, saveStoredSession, loadStoredSession, clearStoredSession } from "./persist.js";
+import {
+  persistenceSupported, saveStoredSession, loadStoredSession, clearStoredSession,
+  listStoredSessions, getActiveSlot, setActiveSlot, validSlot, SLOT_COUNT,
+} from "./persist.js";
 
 const enginePromise = createEngine();
 
@@ -73,6 +76,8 @@ const state = {
   persist: {
     supported: persistenceSupported(),
     state: persistenceSupported() ? "idle" : "unsupported",
+    slot: 1,
+    slots: [],
     bytes: 0,
     savedAt: "",
     undo: 0,
@@ -89,9 +94,60 @@ const state = {
     chain: Promise.resolve(),
     suppress: false,
   },
+  memory: { peakWasmBytes: 0, memoryBytes: 0, wasmBytes: 0 },
+  lastRefusal: null,
   message: "",
   lastError: "",
 };
+
+// ---------------------------------------------------------------------------
+// Grid memory plan and browser budget.
+//
+// Written plan (web/README.md "Memory plan"):
+//   heights 4 B/cell + five maps 20 B/cell = 24 B/cell for a project with all
+//   maps; the stacks hold at most undoLimit snapshots (8 at 256² and below,
+//   4 above); a session encode makes a temporary copy capped at 128 MiB.
+// Planned worst case = cells * 24 * (1 + undoLimit) + 128 MiB.
+//   2048²: 4,194,304 * 24 * 5 + 128 MiB = 480 MiB + 128 MiB = 608 MiB.
+//   4096²: 16,777,216 * 24 * 5 + 128 MiB = 1,920 MiB + 128 MiB = 2,048 MiB.
+// The browser budget is 1,024 MiB; anything above it is refused before any
+// wasm allocation, with the current terrain left intact.
+// ---------------------------------------------------------------------------
+const MEMORY_BUDGET_BYTES = 1024 * 1024 * 1024;
+const SESSION_COPY_BYTES = 128 * 1024 * 1024;
+const GRID_MIN = 64;
+const GRID_MAX = 2048;
+const MB = 1024 * 1024;
+
+function undoLimitFor(size) {
+  return size * size > 256 * 256 ? 4 : 8;
+}
+
+function gridPlan(size) {
+  const cells = size * size;
+  const undoLimit = undoLimitFor(size);
+  const projectWithMaps = cells * 24;
+  const rawSnapshots = projectWithMaps * (1 + undoLimit);
+  const plannedWorstBytes = rawSnapshots + SESSION_COPY_BYTES;
+  return {
+    size,
+    cells,
+    undoLimit,
+    bytesPerCellWithMaps: 24,
+    projectWithMapsBytes: projectWithMaps,
+    snapshotsWithMaps: 1 + undoLimit,
+    rawSnapshotsBytes: rawSnapshots,
+    sessionCopyBytes: SESSION_COPY_BYTES,
+    plannedWorstBytes,
+    budgetBytes: MEMORY_BUDGET_BYTES,
+    fits: plannedWorstBytes <= MEMORY_BUDGET_BYTES,
+  };
+}
+
+function planMessage(plan) {
+  const mib = (n) => `${Number((n / MB).toFixed(1)).toLocaleString("en-US")} MiB`;
+  return `Requested ${plan.size}×${plan.size} refused: the written memory plan needs about ${mib(plan.plannedWorstBytes)} worst case (${mib(plan.rawSnapshotsBytes)} for the terrain plus ${plan.snapshotsWithMaps} map-bearing projects, plus a ${mib(plan.sessionCopyBytes)} session encode copy), above the ${mib(plan.budgetBytes)} browser budget. Nothing was allocated; the current terrain is unchanged. The browser ceiling stays ${GRID_MAX}×${GRID_MAX}.`;
+}
 
 const $ = (id) => document.getElementById(id);
 const canvas = $("viewport");
@@ -707,6 +763,7 @@ async function applyStats(stats) {
   state.gridW = stats.width;
   state.gridH = stats.height;
   state.height = await state.engine.height();
+  await sampleMemory();
   rebuildGeometry();
   if (state.view === "map") await refreshMap();
   updateStatus();
@@ -718,18 +775,57 @@ async function applyStats(stats) {
 // ---------------------------------------------------------------------------
 // Local persistence (IndexedDB): the worker's session blob with the current
 // terrain and undo/redo stacks is saved after edits and restored on load.
+// Three save slots keep separate terrains; the active slot is stored too.
 // ---------------------------------------------------------------------------
+async function sampleMemory() {
+  if (!state.engine || !state.engine.memory) return;
+  try {
+    const m = await state.engine.memory();
+    if (m && m.peakWasmBytes >= state.memory.peakWasmBytes) state.memory = m;
+  } catch (err) {
+    // Memory sampling must never break a run.
+  }
+}
+function mibText(n) { return `${Number((Number(n || 0) / MB).toFixed(1)).toLocaleString("en-US")} MiB`; }
+function slotSummaryText(s) {
+  if (!s) return "";
+  if (s.empty) return `Slot ${s.slot}: empty`;
+  const grid = s.grid ? `${s.grid[0]}×${s.grid[1]}` : "?";
+  return `Slot ${s.slot}: ${Number(s.bytes).toLocaleString("en-US")} bytes · ${grid} · ${s.undo} undo / ${s.redo} redo · ${s.savedAt ? s.savedAt.slice(11, 19) + " UTC" : "saved"}`;
+}
+function renderSlotOptions() {
+  const sel = $("persist-slot");
+  if (!sel) return;
+  const p = state.persist;
+  sel.innerHTML = Array.from({ length: SLOT_COUNT }, (_, i) => {
+    const n = i + 1;
+    const s = p.slots.find((x) => x.slot === n);
+    const label = s && !s.empty && s.grid
+      ? `Slot ${n} (${s.grid[0]}×${s.grid[1]}, ${Number(s.bytes).toLocaleString("en-US")} B)`
+      : `Slot ${n} (empty)`;
+    return `<option value="${n}"${n === p.slot ? " selected" : ""}>${label}</option>`;
+  }).join("");
+}
+async function refreshSlots() {
+  const p = state.persist;
+  if (!p.supported) { p.slots = []; updatePersistUi(); return; }
+  try { p.slots = await listStoredSessions(); } catch (err) { /* reported by the save/restore path */ }
+  renderSlotOptions();
+  updatePersistUi();
+}
 function updatePersistUi() {
   const p = state.persist;
   const el = $("status-persist");
   const fmt = (n) => Number(n || 0).toLocaleString("en-US");
   let line = "local save —";
+  const slotTag = `slot ${p.slot}`;
   if (!p.supported) line = "local save unavailable";
-  else if (p.state === "pending" || p.state === "saving") line = `local save: ${p.state === "pending" ? "pending…" : "saving…"}`;
-  else if (p.state === "saved") line = `local save: ${fmt(p.bytes)} bytes · ${p.undo} undo / ${p.redo} redo · saved ${p.savedAt.slice(11, 19)} UTC`;
-  else if (p.state === "restored") line = `local save: restored ${fmt(p.bytes)} bytes · ${p.undo} undo / ${p.redo} redo`;
-  else if (p.state === "cleared") line = "local save: cleared";
-  else if (p.state === "error") line = `local save failed: ${p.error}`;
+  else if (p.state === "pending" || p.state === "saving") line = `local save (${slotTag}): ${p.state === "pending" ? "pending…" : "saving…"}`;
+  else if (p.state === "saved") line = `local save (${slotTag}): ${fmt(p.bytes)} bytes · ${p.undo} undo / ${p.redo} redo · saved ${p.savedAt.slice(11, 19)} UTC`;
+  else if (p.state === "restored") line = `local save (${slotTag}): restored ${fmt(p.bytes)} bytes · ${p.undo} undo / ${p.redo} redo`;
+  else if (p.state === "loading") line = `local save (${slotTag}): loading…`;
+  else if (p.state === "cleared") line = `local save (${slotTag}): cleared`;
+  else if (p.state === "error") line = `local save failed (${slotTag}): ${p.error}`;
   if (el) el.textContent = line;
   const info = $("persist-info");
   if (info) {
@@ -737,12 +833,38 @@ function updatePersistUi() {
     else if (p.state === "error") info.textContent = `Local save failed: ${p.error}`;
     else if (p.state === "saved" || p.state === "restored") {
       const dropped = p.droppedUndo + p.droppedRedo > 0 ? ` (${p.droppedUndo} oldest undo / ${p.droppedRedo} redo snapshots dropped by the 128 MiB cap)` : "";
-      info.textContent = `Local save (IndexedDB): ${fmt(p.bytes)} bytes, ${p.undo} undo and ${p.redo} redo snapshots${dropped}; ${p.state === "restored" ? "restored on load" : "saved " + p.savedAt.slice(11, 19) + " UTC"}${p.saveMs ? `, last save ${p.saveMs.toFixed(0)} ms` : ""}. Kept in this browser only.`;
-    } else if (p.state === "cleared") info.textContent = "Local save: cleared. The current terrain stays open until reload.";
-    else info.textContent = "Local save (IndexedDB): no saved session yet.";
+      info.textContent = `Slot ${p.slot} (IndexedDB): ${fmt(p.bytes)} bytes, ${p.undo} undo and ${p.redo} redo snapshots${dropped}; ${p.state === "restored" ? "restored on load" : "saved " + p.savedAt.slice(11, 19) + " UTC"}${p.saveMs ? `, last save ${p.saveMs.toFixed(0)} ms` : ""}. Kept in this browser only.`;
+    } else if (p.state === "cleared") info.textContent = `Slot ${p.slot}: cleared. The current terrain stays open until reload or the next edit.`;
+    else info.textContent = `Slot ${p.slot} (IndexedDB): no saved session yet in this slot.`;
+  }
+  const slotsEl = $("persist-slots");
+  if (slotsEl) {
+    slotsEl.textContent = p.supported && p.slots.length
+      ? p.slots.map(slotSummaryText).join(" · ")
+      : "Slots: —";
+  }
+  const memEl = $("persist-memory");
+  if (memEl) {
+    const m = state.memory || {};
+    memEl.textContent = m.peakWasmBytes
+      ? `Wasm memory: ${mibText(m.peakWasmBytes)} peak so far (${m.memoryBytes ? mibText(m.memoryBytes) : "?"} now); measured as WebAssembly.Memory.buffer.byteLength after every worker call.`
+      : "Wasm memory: —";
   }
   const btn = $("btn-clear-local");
   if (btn) btn.disabled = !p.supported || p.state === "cleared" || p.state === "saving" || p.state === "pending";
+  for (const id of ["btn-export-session", "btn-import-session"]) {
+    const b = $(id);
+    if (b) b.disabled = !p.supported;
+  }
+  const sel = $("persist-slot");
+  if (sel && Number(sel.value) !== p.slot) sel.value = String(p.slot);
+}
+
+async function initPersist() {
+  const p = state.persist;
+  if (!p.supported) { updatePersistUi(); return; }
+  try { p.slot = await getActiveSlot(); } catch (err) { p.slot = 1; }
+  await refreshSlots();
 }
 
 function schedulePersist(delay = 350) {
@@ -767,6 +889,7 @@ async function persistNow() {
     schedulePersist(500);
     return;
   }
+  const slot = p.slot;
   p.state = "saving";
   updatePersistUi();
   const t0 = performance.now();
@@ -774,24 +897,35 @@ async function persistNow() {
     const res = await state.engine.sessionSave();
     const ms = performance.now() - t0;
     if (!res || !(res.bytes instanceof Uint8Array) || !res.meta) throw new Error("the worker returned no session blob");
+    await sampleMemory();
     const tIdb = performance.now();
-    await saveStoredSession(res.bytes, res.meta);
+    await saveStoredSession(res.bytes, res.meta, slot);
     p.idbMs = performance.now() - tIdb;
-    p.state = "saved";
-    p.bytes = res.bytes.byteLength;
-    p.saveMs = ms;
-    p.saves++;
-    p.undo = res.meta.undo.length;
-    p.redo = res.meta.redo.length;
-    p.droppedUndo = res.meta.droppedUndo || 0;
-    p.droppedRedo = res.meta.droppedRedo || 0;
-    p.grid = res.meta.grid || null;
-    p.savedAt = new Date().toISOString();
-    p.error = "";
+    if (p.slot === slot) {
+      p.bytes = res.bytes.byteLength;
+      p.saveMs = ms;
+      p.saves++;
+      p.undo = res.meta.undo.length;
+      p.redo = res.meta.redo.length;
+      p.droppedUndo = res.meta.droppedUndo || 0;
+      p.droppedRedo = res.meta.droppedRedo || 0;
+      p.grid = res.meta.grid || null;
+      p.savedAt = new Date().toISOString();
+      p.error = "";
+    }
+    // Refresh the slot list before marking the save complete, so a reader of
+    // status() never sees "saved" with a stale slots summary.
+    await refreshSlots();
+    if (p.slot === slot) {
+      p.state = "saved";
+      updatePersistUi();
+    }
   } catch (err) {
-    p.state = "error";
-    p.error = String((err && err.message) || err);
-    setMessage(`Local save failed: ${p.error}`, true);
+    if (p.slot === slot) {
+      p.state = "error";
+      p.error = String((err && err.message) || err);
+      setMessage(`Local save failed: ${p.error}`, true);
+    }
   }
   updatePersistUi();
 }
@@ -805,7 +939,7 @@ async function restoreLocalSession() {
   }
   let rec = null;
   try {
-    rec = await loadStoredSession();
+    rec = await loadStoredSession(p.slot);
   } catch (err) {
     p.state = "error";
     p.error = String((err && err.message) || err);
@@ -821,6 +955,7 @@ async function restoreLocalSession() {
     const t0 = performance.now();
     const stats = await state.engine.sessionLoad(rec.bytes);
     await applyStats(stats);
+    await sampleMemory();
     p.restoreMs = performance.now() - t0;
     p.suppress = false;
     state.lastMs = 0;
@@ -841,9 +976,87 @@ async function restoreLocalSession() {
     p.state = "error";
     p.error = msg;
     // A record the core rejects would fail every load; remove it and say so.
-    try { await clearStoredSession(); } catch (e) {}
-    updatePersistUi();
+    try { await clearStoredSession(p.slot); } catch (e) {}
+    refreshSlots();
     return { error: msg };
+  }
+}
+
+async function switchSlot(slot) {
+  const p = state.persist;
+  if (!p.supported || !validSlot(slot)) return null;
+  if (slot === p.slot) return p.slot;
+  // Flush a pending save into the old slot before switching so no edit is lost.
+  if (p.timer) {
+    clearTimeout(p.timer);
+    p.timer = null;
+    if (!state.busy) { try { await p.chain; await persistNow(); } catch (err) {} }
+  } else {
+    try { await p.chain; } catch (err) {}
+  }
+  const prev = p.slot;
+  p.suppress = true;
+  p.slot = slot;
+  p.state = "loading";
+  updatePersistUi();
+  try { await setActiveSlot(slot); } catch (err) {}
+  let rec = null;
+  let error = "";
+  try { rec = await loadStoredSession(slot); } catch (err) { error = String((err && err.message) || err); }
+  if (!rec || error) {
+    p.suppress = false;
+    p.state = "idle";
+    p.bytes = 0;
+    p.undo = 0;
+    p.redo = 0;
+    p.droppedUndo = 0;
+    p.droppedRedo = 0;
+    p.grid = null;
+    p.savedAt = "";
+    p.timer = null;
+    await refreshSlots();
+    if (error) {
+      p.state = "error";
+      p.error = error;
+      setMessage(`Could not read slot ${slot}: ${error}`, true);
+    } else {
+      setMessage(`Slot ${slot} is empty (was slot ${prev}); the current terrain will be saved there`);
+      // Save the current terrain into the empty slot.
+      p.chain = p.chain.then(() => persistNow()).catch(() => {});
+    }
+    updatePersistUi();
+    return { slot, restored: false, empty: true, error };
+  }
+  try {
+    const t0 = performance.now();
+    const stats = await state.engine.sessionLoad(rec.bytes);
+    await applyStats(stats);
+    await sampleMemory();
+    p.restoreMs = performance.now() - t0;
+    p.suppress = false;
+    state.lastMs = 0;
+    p.state = "restored";
+    p.bytes = rec.bytes.length;
+    p.savedAt = rec.savedAt || "";
+    p.undo = stats.restored ? stats.restored.undo : stats.undo;
+    p.redo = stats.restored ? stats.restored.redo : stats.redo;
+    p.droppedUndo = stats.restored ? stats.restored.droppedUndo : 0;
+    p.droppedRedo = stats.restored ? stats.restored.droppedRedo : 0;
+    p.grid = [stats.width, stats.height];
+    p.error = "";
+    await refreshSlots();
+    setMessage(`Loaded slot ${slot}: ${stats.width}×${stats.height}, ${p.undo} undo / ${p.redo} redo (${rec.bytes.length.toLocaleString("en-US")} bytes) in ${p.restoreMs.toFixed(0)} ms`);
+    return { slot, restored: true };
+  } catch (err) {
+    p.suppress = false;
+    const msg = String((err && err.message) || err);
+    // Keep the current terrain; the bad slot record is left untouched so the
+    // user can clear or overwrite it deliberately.
+    p.state = "error";
+    p.error = msg;
+    updatePersistUi();
+    setMessage(`Slot ${slot} could not be restored: ${msg}`, true);
+    return { slot, restored: false, error: msg };
   }
 }
 
@@ -853,7 +1066,7 @@ async function clearLocalSave() {
   if (p.timer) { clearTimeout(p.timer); p.timer = null; }
   try {
     await p.chain;
-    await clearStoredSession();
+    await clearStoredSession(p.slot);
     p.state = "cleared";
     p.bytes = 0;
     p.undo = 0;
@@ -862,13 +1075,79 @@ async function clearLocalSave() {
     p.droppedRedo = 0;
     p.savedAt = "";
     p.error = "";
-    setMessage("Local save cleared; the terrain stays open until reload");
+    setMessage(`Slot ${p.slot} cleared; the terrain stays open until reload`);
   } catch (err) {
     p.state = "error";
     p.error = String((err && err.message) || err);
     setMessage(`Could not clear the local save: ${p.error}`, true);
   }
-  updatePersistUi();
+  await refreshSlots();
+}
+
+async function exportSession() {
+  const p = state.persist;
+  if (!state.ready) { setMessage("Generate terrain first", true); return null; }
+  try {
+    if (p.timer) { clearTimeout(p.timer); p.timer = null; }
+    setBusy("Encoding session file…");
+    await new Promise((r) => setTimeout(r, 20));
+    const t0 = performance.now();
+    const res = await state.engine.sessionSave();
+    const ms = performance.now() - t0;
+    if (!res || !(res.bytes instanceof Uint8Array)) throw new Error("the worker returned no session blob");
+    const grid = res.meta && res.meta.grid ? `${res.meta.grid[0]}x${res.meta.grid[1]}` : `${state.gridW}x${state.gridH}`;
+    const name = `terrane-session-slot${p.slot}-${grid}.tses`;
+    download(name, new Blob([res.bytes], { type: "application/octet-stream" }));
+    await sampleMemory();
+    setMessage(`Session exported: ${name}, ${res.bytes.length.toLocaleString("en-US")} bytes (${res.meta ? res.meta.undo.length + res.meta.redo.length : 0} undo/redo snapshots) in ${ms.toFixed(0)} ms`);
+    return { name, bytes: res.bytes.length };
+  } catch (err) {
+    setMessage(`Session export failed: ${err.message || err}`, true);
+    return null;
+  } finally {
+    setBusy(null);
+  }
+}
+
+async function importSession(file) {
+  const p = state.persist;
+  if (!p.supported) { setMessage("Session import needs IndexedDB", true); return null; }
+  setBusy("Importing session…");
+  await new Promise((r) => setTimeout(r, 20));
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const t0 = performance.now();
+    const stats = await state.engine.sessionLoad(bytes);
+    p.suppress = true;
+    await applyStats(stats);
+    await sampleMemory();
+    p.suppress = false;
+    state.lastMs = 0;
+    p.state = "restored";
+    p.bytes = bytes.length;
+    p.savedAt = "";
+    p.undo = stats.restored ? stats.restored.undo : stats.undo;
+    p.redo = stats.restored ? stats.restored.redo : stats.redo;
+    p.droppedUndo = stats.restored ? stats.restored.droppedUndo : 0;
+    p.droppedRedo = stats.restored ? stats.restored.droppedRedo : 0;
+    p.grid = [stats.width, stats.height];
+    p.error = "";
+    const ms = performance.now() - t0;
+    // Save the imported terrain into the active slot so a reload keeps it.
+    setBusy(null);
+    await persistNow();
+    setMessage(`Session ${file.name} imported: ${stats.width}×${stats.height}, ${p.undo} undo / ${p.redo} redo (${bytes.length.toLocaleString("en-US")} bytes) in ${ms.toFixed(0)} ms`);
+    return { ok: true, width: stats.width, height: stats.height, undo: p.undo, redo: p.redo, bytes: bytes.length };
+  } catch (err) {
+    p.suppress = false;
+    // Invalid files leave the current terrain and slot untouched.
+    const msg = String((err && err.message) || err);
+    setMessage(`Session import failed: ${msg}`, true);
+    return { ok: false, error: msg };
+  } finally {
+    await refreshSlots();
+    setBusy(null);
+  }
 }
 
 function updateReadout() {
@@ -891,7 +1170,7 @@ function updateStatus() {
   if (s) {
     $("status-grid").innerHTML = `grid <b>${s.width}×${s.height}</b> (${Number(s.cells).toLocaleString("en-US")} cells)`;
     $("status-backend").innerHTML = `renderer <b>${esc(state.backend)}</b>`;
-    $("status-limits").innerHTML = `limits: grid 64–2048 · hydraulic + thermal erosion only (hydraulic waves report real progress) · core calls run in a Web Worker · undo ${s.undoLimit} steps · current terrain and undo saved locally (IndexedDB, 128 MiB cap) · no masks, splat, materials, objects, node graph or extended processes in the browser`;
+    $("status-limits").innerHTML = `limits: grid 64–2048 (4096 refused by the memory plan) · hydraulic + thermal erosion only (hydraulic waves report real progress) · core calls run in a Web Worker · undo ${s.undoLimit} steps · 3 local save slots in IndexedDB (128 MiB cap each) + session export/import · no masks, splat, materials, objects, node graph or extended processes in the browser`;
   } else {
     $("status-grid").textContent = "grid —";
     $("status-backend").innerHTML = `renderer <b>${esc(state.backend)}</b>`;
@@ -929,8 +1208,53 @@ function currentGenParams() {
   };
 }
 
+function refuseGridByPlan(size) {
+  const plan = gridPlan(size);
+  if (plan.fits) {
+    state.lastRefusal = null;
+    return null;
+  }
+  const message = planMessage(plan);
+  state.lastRefusal = { size, message, plan };
+  setMessage(message, true);
+  updatePersistUi();
+  return { refused: true, size, message, plan };
+}
+
+async function requestGenerate(size, seed) {
+  const n = Number(size);
+  if (!Number.isFinite(n) || !Number.isInteger(n)) {
+    const message = `Requested grid '${size}' is not a whole number of cells; the current terrain is unchanged.`;
+    state.lastRefusal = { size, message, plan: null };
+    setMessage(message, true);
+    return { refused: true, size, message, plan: null };
+  }
+  const refusal = refuseGridByPlan(n);
+  if (refusal) return refusal;
+  if (n < GRID_MIN || n > GRID_MAX) {
+    const message = `Requested ${n}×${n} is outside the browser build grid limit (${GRID_MIN}..=${GRID_MAX}); the current terrain is unchanged.`;
+    state.lastRefusal = { size: n, message, plan: gridPlan(n) };
+    setMessage(message, true);
+    return { refused: true, size: n, message, plan: gridPlan(n) };
+  }
+  const prevSize = state.gen.size;
+  const prevSeed = state.gen.seed;
+  state.gen.size = n;
+  if (seed !== undefined && Number.isFinite(Number(seed))) state.gen.seed = Number(seed);
+  const stats = await doGenerate();
+  if (!stats) {
+    // Core refusal: keep the requested values visible so the user can correct them.
+    state.gen.size = prevSize;
+    state.gen.seed = prevSeed;
+    return { refused: true, size: n, message: state.message, plan: gridPlan(n) };
+  }
+  return { refused: false, size: n, stats };
+}
+
 async function doGenerate(overrides) {
   if (overrides) Object.assign(state.gen, overrides);
+  const refusal = refuseGridByPlan(state.gen.size);
+  if (refusal) return null;
   const params = currentGenParams();
   const stats = await runCore(`Generating ${params.preset || "terrain"} at ${params.size}²`, (p) => state.engine.generate(p), params);
   if (stats) {
@@ -1376,14 +1700,28 @@ function renderPanel() {
       </div>
       <div class="tw-section">
         <div class="tw-section-title"><span data-icon="file-binary"></span> Local save</div>
-        <p class="tw-section-note">The current terrain and its undo/redo history are saved in this browser's IndexedDB after each edit and restored on reload. At most 128 MiB is stored; older undo snapshots are dropped when a grid does not fit.</p>
-        <div class="tw-info-box" id="persist-info">Local save: —</div>
-        <div class="tw-btn-row">
-          <button class="btn btn-sm" id="btn-clear-local" type="button"><span data-icon="trash"></span> Clear local save</button>
+        <p class="tw-section-note">The current terrain and its undo/redo history are saved in this browser's IndexedDB after each edit and restored on reload. Three slots keep separate terrains; the active slot is saved. At most 128 MiB per slot; older undo snapshots are dropped when a grid does not fit.</p>
+        <div class="tw-row">
+          <div class="tw-row-head"><label for="persist-slot">Save slot</label><span class="tw-row-hint">1–${SLOT_COUNT}</span></div>
+          <div class="tw-row-inputs single"><select class="form-select form-select-sm tw-select" id="persist-slot"></select></div>
         </div>
-        <p class="tw-section-note">Not in the browser build: a project library, multiple save slots, or local saves shared between browsers or devices.</p>
+        <div class="tw-info-box" id="persist-info">Local save: —</div>
+        <div class="tw-info-box" id="persist-slots">Slots: —</div>
+        <div class="tw-info-box" id="persist-memory">Wasm memory: —</div>
+        <div class="tw-btn-row">
+          <button class="btn btn-sm" id="btn-clear-local" type="button"><span data-icon="trash"></span> Clear this slot</button>
+        </div>
+        <div class="tw-btn-row">
+          <button class="btn btn-sm" id="btn-export-session" type="button"><span data-icon="download"></span> Export session</button>
+          <button class="btn btn-sm" id="btn-import-session" type="button"><span data-icon="upload"></span> Import session</button>
+        </div>
+        <p class="tw-section-note">Export session downloads the active slot's terrain and undo history as a <code>.tses</code> file; Import session validates a <code>.tses</code> file through the worker and restores it into the active slot. Not in the browser build: a full project library or local saves synced between browsers or devices.</p>
       </div>`;
     $("btn-clear-local").addEventListener("click", () => clearLocalSave());
+    $("persist-slot").addEventListener("change", (ev) => switchSlot(Number(ev.target.value)));
+    $("btn-export-session").addEventListener("click", () => exportSession());
+    $("btn-import-session").addEventListener("click", () => $("file-session").click());
+    renderSlotOptions();
     updatePersistUi();
     $("export-map-kind").addEventListener("change", (ev) => { state.exportMapKind = ev.target.value; });
     $("export-mesh-max").addEventListener("change", (ev) => { state.meshMax = Number(ev.target.value); });
@@ -1536,7 +1874,8 @@ function buildStatusBody() {
       <li><strong>Brush:</strong> raise, lower, smooth and flatten with radius and strength, painted by dragging on the Terrain or Map view; undo and redo.</li>
       <li><strong>Views:</strong> lit 3D terrain mesh, 3D wireframe mesh, and 2D map layers (shaded, height, normal, colour, flow, sediment, erosion, deposition, wetness) in WebGL 2, with a WebGL 1 fallback (<code>?gl=1</code>).</li>
       <li><strong>Export:</strong> PNG map from <code>terrane-core</code>, PNG viewport snapshot, OBJ and binary STL meshes, <code>.terrane</code> project save (schema v2) and open.</li>
-      <li><strong>Local save:</strong> the current terrain and its undo/redo stacks are serialized by the worker (<code>tw_session_save</code>) and stored in IndexedDB (cap 128 MiB, oldest snapshots dropped first), then restored on reload. Quota or read errors are shown, not hidden.</li>
+      <li><strong>Local save:</strong> the current terrain and its undo/redo stacks are serialized by the worker (<code>tw_session_save</code>) and stored in IndexedDB in one of three slots (cap 128 MiB per slot, oldest snapshots dropped first), then restored on reload. A session can be exported to a <code>.tses</code> file and imported back through the worker's validator. Quota or read errors are shown, not hidden.</li>
+      <li><strong>Memory plan and refusal:</strong> grids are planned from the written memory plan (24 bytes/cell with all maps, current terrain plus undo snapshots, plus a 128 MiB session copy); a request above the 1,024 MiB browser budget (4096×4096 needs about 2,048 MiB) is refused before any wasm allocation. The Local save panel shows the measured peak wasm memory.</li>
     </ul>
     <h3>Missing against the desktop app</h3>
     <ul>
@@ -1544,13 +1883,13 @@ function buildStatusBody() {
       <li>Node graph editor, masks, splat maps, material layers, colour/albedo stack, textures, rivers, roads, pads, protect masks and mesh objects with CSG.</li>
       <li>Extended erosion processes (fluvial, coastal, wind, glacial, snow, debris), stratification hardness, erosion protection and WASM plugins.</li>
       <li>EXR, TIFF, GeoTIFF, RAW and glTF/GLB scene export; OBJ/STL/glTF import; native file dialogs.</li>
-      <li>8192 grid: the browser build caps the grid at 2048 (memory plan in <code>web/README.md</code>; the 2048 worst case with map-bearing undo snapshots is 864 MiB). One Web Worker runs the core, with no shared-memory threads.</li>
-      <li>Project library, multiple local save slots, and local saves shared between browsers or devices.</li>
+      <li>8192 grid: the browser build caps the grid at 2048 (memory plan in <code>web/README.md</code>; 4096×4096 is refused by the plan with a clear message under the 1,024 MiB budget). One Web Worker runs the core, with no shared-memory threads.</li>
+      <li>Project library, named slots or local saves synced between browsers or devices (three numbered slots plus <code>.tses</code> export/import exist; importing a bad file shows an error and keeps the current terrain).</li>
     </ul>
     <h3>Not tested</h3>
     <ul>
       <li>A hardware GPU, Firefox, Safari, iOS or a physical phone. The browser check runs in headless Chromium with SwiftShader (software GL).</li>
-      <li>Local persistence was tested in headless Chromium with a normal profile; browsers in private mode or with a full quota show a "Local save failed" message instead of saving.</li>
+      <li>Local persistence was tested in headless Chromium with a normal profile and a capped JS heap for the 4096 refusal; browsers in private mode or with a full quota show a "Local save failed" message instead of saving.</li>
       <li>Exports, maps and heights are copied once out of the worker (transferred buffers). Thermal erosion runs as one core call after the hydraulic waves, so progress counts hydraulic droplets and then shows the thermal phase, not per-iteration thermal progress.</li>
     </ul>`;
 }
@@ -1622,6 +1961,13 @@ function wireStaticUi() {
   });
 }
 
+$("file-session").addEventListener("change", async (ev) => {
+  const file = ev.target.files && ev.target.files[0];
+  ev.target.value = "";
+  if (!file) return;
+  await importSession(file);
+});
+
 async function boot() {
   wireStaticUi();
   try {
@@ -1636,8 +1982,9 @@ async function boot() {
     state.engine = await enginePromise;
     const build = await fetch("build.json").then((r) => (r.ok ? r.json() : null)).catch(() => null);
     if (build) $("build-id").textContent = `${build.version} · ${build.commit}`;
-    // Restore the locally saved session first; otherwise build the opening
-    // terrain (alpine preset at 256²).
+    // Read the active save slot and slot summaries, then restore the locally
+    // saved session; otherwise build the opening terrain (alpine preset at 256²).
+    await initPersist();
     const restored = await restoreLocalSession();
     if (restored && !restored.error && state.ready) {
       const s = state.stats;
@@ -1655,6 +2002,13 @@ async function boot() {
     }
     selectPanel("generate");
     draw();
+    // Optional ?grid=N request: goes through the same memory-plan budget as
+    // the Generate button, so ?grid=4096 reports a clean refusal.
+    const qGrid = new URLSearchParams(location.search).get("grid");
+    if (qGrid !== null && qGrid !== "") {
+      await requestGenerate(qGrid);
+      renderPanel();
+    }
   } catch (err) {
     setMessage("Could not start Terrane Web: " + (err.message || err), true);
   }
@@ -1687,9 +2041,19 @@ window.__terrane = {
     mapW: state.mapData ? state.mapData.width : 0,
     mapMean: state.mapData ? state.mapData.raster.reduce((a, b) => a + b, 0) / (state.mapData.raster.length || 1) : -1,
     progressLog: state.progressLog ? state.progressLog.slice() : [],
+    memory: {
+      peakWasmBytes: state.memory.peakWasmBytes || 0,
+      memoryBytes: state.memory.memoryBytes || 0,
+      wasmBytes: state.memory.wasmBytes || 0,
+      jsHeapBytes: (typeof performance !== "undefined" && performance.memory) ? performance.memory.usedJSHeapSize : null,
+      jsHeapLimitBytes: (typeof performance !== "undefined" && performance.memory) ? performance.memory.jsHeapSizeLimit : null,
+    },
+    lastRefusal: state.lastRefusal ? { size: state.lastRefusal.size, message: state.lastRefusal.message, plan: state.lastRefusal.plan } : null,
     persist: {
       supported: state.persist.supported,
       state: state.persist.state,
+      slot: state.persist.slot,
+      slots: (state.persist.slots || []).map((x) => ({ ...x })),
       bytes: state.persist.bytes,
       savedAt: state.persist.savedAt,
       undo: state.persist.undo,
@@ -1704,6 +2068,17 @@ window.__terrane = {
       restoreMs: state.persist.restoreMs,
     },
   }),
+  memory: async () => {
+    await sampleMemory();
+    updatePersistUi();
+    return {
+      ...state.memory,
+      jsHeapBytes: (typeof performance !== "undefined" && performance.memory) ? performance.memory.usedJSHeapSize : null,
+      jsHeapLimitBytes: (typeof performance !== "undefined" && performance.memory) ? performance.memory.jsHeapSizeLimit : null,
+    };
+  },
+  requestGrid: (size, seed) => requestGenerate(size, seed),
+  gridPlan: (size) => gridPlan(Number(size)),
   benchErode: async (params) => {
     const t0 = performance.now();
     const stats = await state.engine.erode(params);

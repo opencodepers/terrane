@@ -5,6 +5,81 @@ All notable changes to Terrane are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 Terrane uses [Semantic Versioning](https://semver.org/).
 
+## [1.3.0-web.5] - 2026-12-26
+
+**Terrane Web: 2048² memory peak measured, 4096² refused by the written memory
+plan, three save slots and `.tses` session export/import** at
+<https://opencodepers.github.io/terrane/> (tag `web-v1.3.0-web.5`). Desktop
+crate versions and the `.terrane` format are unchanged; no Rust source changed,
+so the wasm binary is the same as 1.3.0-web.4 (local release 1,243,053 bytes,
+SHA-256 `76232e105f3789024ae800979d5e60e19b65d019b03edafde977221458e6840d`;
+live Pages size recorded after deploy; the previous live build, 1.3.0-web.4,
+was 1,369,947 bytes).
+
+### Added
+
+- **Memory plan corrected and measured:** the in-memory stacks hold at most
+  `undoLimit` snapshots in total (4 above 256²), so the 2048² worst case is
+  current + 4 map-bearing projects = 480 MiB raw, plus a 128 MiB session encode
+  copy = **608 MiB planned** (the earlier 864 MiB counted 9 snapshots). A real
+  browser test restored an eroded 2048² terrain into a fresh worker and made
+  four brush dabs to fill the undo stack with four map-bearing snapshots; the
+  wasm linear-memory high-water mark was **674.6 MiB** (707,330,048 bytes),
+  66.6 MiB (+11%) above the 608 MiB plan for allocator overhead and temporary
+  copies, and below the 1,024 MiB budget. The peak is `WebAssembly.Memory.
+  buffer.byteLength` sampled after every worker call; JS heap is only a
+  checkpoint sample with `performance.memory` (135.9 MiB in that run), not a
+  tracked peak.
+- **1,024 MiB browser budget and clean 4096² refusal:** every grid request is
+  priced from the plan (24 B/cell × cells × (1 + undoLimit) + 128 MiB) before
+  any core call; above 1,024 MiB the page refuses with a visible message,
+  allocates nothing and keeps the current terrain. 2048² plans 608 MiB (fits);
+  4096² plans 2,048 MiB (refused). `?grid=4096` and
+  `window.__terrane.requestGrid(4096)` exercise it. Under a capped JS heap
+  (`--js-flags=--max-old-space-size=96`, reported `jsHeapSizeLimit` 192 MiB)
+  the page stayed alive after the refusal and then generated a 128² grid.
+  4096² was not allocated to watch it die; the refusal is pre-flight.
+- **Three save slots:** IndexedDB version 2 keeps `slot-1`, `slot-2` and
+  `slot-3` in `sessions` and the active slot in `meta`; a version 1 `current`
+  record migrates to slot 1. The Local save panel has a slot picker, per-slot
+  bytes/grid/undo summaries, **Clear this slot**, and shows the peak wasm
+  memory. Switching slots flushes a pending save to the old slot, then loads
+  the other slot's terrain and undo (103 ms restore measured) or keeps the
+  current terrain for an empty slot.
+- **Session export/import:** **Export session** downloads
+  `terrane-session-slot<N>-<W>x<H>.tses` (the same `TSES` blob);
+  **Import session** validates a `.tses` file through the worker's
+  `tw_session_load` and restores terrain and undo into the active slot. Bad
+  and truncated files show "not a Terrane session blob" / "header is
+  truncated" and leave the current terrain and slots untouched.
+- **Checks:** 58/58 (up from 49), about 3.5 minutes, adding the 2048² memory
+  test, 4096² refusal in the normal browser and under a capped JS heap, two
+  slots with reload and switching, undo after switching, `.tses` export/import
+  and invalid-file refusal. New screenshots `desktop-slots-1440.png` and
+  `desktop-refusal-4096-1440.png`.
+- **Docs:** `web/README.md` memory plan and persistence sections,
+  `docs/ROADMAP.md`, `docs/releases/web-1.3.0-web.5.md`.
+
+### Measured in the final check run (this machine, headless Chromium SwiftShader)
+
+- 2048² memory test: peak wasm 674.6 MiB (707,330,048 bytes), 4 map-bearing
+  undo snapshots, stored 83,886,474 bytes, 4 oldest undo dropped by the cap.
+- 4096² refusal: plan 2,048 MiB > 1,024 MiB budget; current 2048² terrain
+  unchanged (height sum 2,052,269.83 before and after).
+- Slots: slot 1 = 256² with 1 undo (524,846 bytes), slot 2 = island 128²
+  (65,881 bytes); reload restored slot 2; switching to slot 1 restored 256²
+  and undo in 103 ms and undo worked; export = 524,846 bytes; import into
+  slot 2 restored 256² with 1 undo.
+- 2048² path: generation 6,631 ms, brush dab 3,975 ms, 2,000 droplets + 2
+  thermal iterations 2,667 ms, session 117,441,340 bytes (encode 609 ms, put
+  891 ms, restore 1,124 ms), cap-drop 83,886,474 bytes (3 dropped, restore
+  955 ms). 256² session 2,884,438 bytes (encode 7.8 ms, put 15.6 ms, restore
+  194.6 ms).
+- 512² worker run, same settings: 808 ms wall, 41 progress updates, 57 frames,
+  332 ms longest main-thread gap; one blocking worker call 758 ms. Erosion code
+  is unchanged (683 ms in the 1.3.0-web.4 run; 683–808 ms is run-to-run
+  variation). Worker result: the freeze is gone, wall time unchanged.
+
 ## [1.3.0-web.4] - 2026-12-26
 
 **Terrane Web: IndexedDB persistence for terrain and undo, grid ceiling raised

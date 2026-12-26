@@ -54,6 +54,9 @@ export async function loadEngine(url) {
   return {
     wasmBytes: bytes.byteLength,
     version,
+    memoryBytes() {
+      return ex.memory.buffer.byteLength;
+    },
 
     generate(params) {
       return jsonCall(ex.tw_new, JSON.stringify(params));

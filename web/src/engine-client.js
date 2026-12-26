@@ -42,6 +42,7 @@ export async function createEngine(workerUrl = new URL("./engine-worker.js", imp
     version: meta.version,
     wasmBytes: meta.wasmBytes,
     worker: true,
+    memory: () => call("memory"),
     generate: (params) => call("generate", params),
     erode: (params) => call("erode", params),
     erodeChunked: (params, onProgress) => callWithProgress("erodeChunked", [params], onProgress),

@@ -126,6 +126,7 @@ const browser = await chromium.launch({
     "--disable-dev-shm-usage",
     "--enable-unsafe-swiftshader",
     "--ignore-gpu-blocklist",
+    "--enable-precise-memory-info",
   ],
 });
 
@@ -142,7 +143,7 @@ try {
     st0.coreVersion === "1.3.0" && st0.backend === "WebGL 2" && st0.gridW === 256 && st0.cells === 65536 && st0.wasmBytes > 500000,
     `core ${st0.coreVersion}, wasm ${st0.wasmBytes} bytes, ${st0.backend}, ${st0.gridW}×${st0.gridH}, cells ${st0.cells}`);
   ok("status line names solver version, grid, renderer backend and limits",
-    /Terrane core 1\.3\.0/.test(statusLine) && /256×256/.test(statusLine) && /WebGL 2/.test(statusLine) && /limits: grid 64–2048/.test(statusLine) && /Web Worker/.test(statusLine) && /saved locally \(IndexedDB/.test(statusLine),
+    /Terrane core 1\.3\.0/.test(statusLine) && /256×256/.test(statusLine) && /WebGL 2/.test(statusLine) && /limits: grid 64–2048/.test(statusLine) && /Web Worker/.test(statusLine) && /3 local save slots in IndexedDB \(128 MiB cap each\)/.test(statusLine),
     statusLine.replace(/\s+/g, " ").slice(0, 240));
   ok("terrain viewport draws real pixels", px0 && px0.mean > 4 && px0.bright > 100, px0 ? `mean ${px0.mean.toFixed(2)}, bright ${px0.bright} of ${px0.width}×${px0.height}` : "no pixels");
   await page.screenshot({ path: path.join(CHECKS, "desktop-dark-1440.png") });
@@ -585,6 +586,79 @@ try {
   ok("2048 × 2048 reload after the cap drop restores the terrain",
     restoredCap.gridW === 2048 && restoredCap.persist.undo === capped.persist.undo && Math.abs(sumCap - afterCapDab) < 1e-2,
     `restored with ${restoredCap.stats.undo} undo in ${restoredCap.persist.restoreMs.toFixed(0)} ms, height sum ${sumCap.toFixed(2)} (was ${afterCapDab.toFixed(2)})`);
+  // Memory test: the written plan in web/README.md says a 2048² project with
+  // all five maps is 24 bytes/cell = 96 MiB; the stacks hold at most 4
+  // snapshots above 256², so current + 4 map-bearing snapshots is 480 MiB raw,
+  // plus a session-encode copy capped at 128 MiB = 608 MiB planned worst case.
+  // The page just reloaded into a fresh Web Worker (fresh wasm linear memory)
+  // with the eroded 2048² terrain and 0 undo steps; four brush dabs push four
+  // map-bearing snapshots into the full undo stack. The worker tracks the
+  // high-water mark of WebAssembly.Memory.buffer.byteLength after every call.
+  await page.click('.tw-rail-btn[data-panel="brush"]');
+  await page.click('.tw-view-tab[data-view="map"]');
+  await page.selectOption("#map-kind", "shaded");
+  try {
+    await waitStats(page, () => window.__terrane.status().mapW === 2048 && window.__terrane.status().mapBytes === 2048 * 2048 * 4, 60000);
+  } catch (e) {}
+  await page.waitForTimeout(400);
+  let memDabOk = true;
+  for (let i = 0; i < 4; i++) {
+    const beforeMem = await page.evaluate(() => window.__terrane.heightSum());
+    const u0 = await page.evaluate(() => window.__terrane.status().stats.undo);
+    const pm = await page.evaluate((u) => window.__terrane.viewportPoint(u, 0.5), 0.3 + i * 0.05);
+    await page.mouse.move(pm.x, pm.y);
+    await page.mouse.down();
+    await page.mouse.up();
+    try {
+      await page.waitForFunction(({ b, u }) => {
+        const st = window.__terrane.status();
+        return Math.abs(window.__terrane.heightSum() - b) > 0.001 && st.stats.undo >= u && !st.lastError && !st.busy;
+      }, { b: beforeMem, u: u0 }, { timeout: 60000 });
+    } catch (e) { memDabOk = false; break; }
+  }
+  const mem2048 = await page.evaluate(() => window.__terrane.memory());
+  const plan2048 = await page.evaluate(() => window.__terrane.gridPlan(2048));
+  const plan4096 = await page.evaluate(() => window.__terrane.gridPlan(4096));
+  let memSaved = null;
+  try {
+    memSaved = await waitStats(page, () => {
+      const st = window.__terrane.status();
+      return st.persist.state === "saved" && st.persist.grid && st.persist.grid[0] === 2048 && st.stats.undo === st.stats.undoLimit;
+    }, 120000);
+  } catch (e) { memSaved = await page.evaluate(() => window.__terrane.status()); }
+  const memMiB = (n) => Number((n / (1024 * 1024)).toFixed(1));
+  ok("2048 × 2048 memory test: peak wasm linear memory with four map-bearing undo snapshots stays inside the written plan",
+    memDabOk && memSaved.stats.undo === memSaved.stats.undoLimit && plan2048.plannedWorstBytes === 608 * 1024 * 1024 && plan2048.fits
+      && mem2048.peakWasmBytes >= 480 * 1024 * 1024 && mem2048.peakWasmBytes <= 768 * 1024 * 1024,
+    `peak wasm memory ${memMiB(mem2048.peakWasmBytes)} MiB (${mem2048.peakWasmBytes.toLocaleString("en-US")} bytes, WebAssembly.Memory.buffer.byteLength high-water) with ${memSaved.stats.undo} map-bearing undo snapshots; raw plan 480 MiB (5 × 96 MiB) + 128 MiB encode copy = 608 MiB planned, ${memMiB(mem2048.peakWasmBytes - 608 * 1024 * 1024)} MiB above the 608 MiB plan (allocator overhead + temporary copies); JS heap sample ${mem2048.jsHeapBytes !== null ? memMiB(mem2048.jsHeapBytes) + " MiB" : "n/a"}; stored ${Number(memSaved.persist.bytes).toLocaleString("en-US")} bytes, ${memSaved.persist.droppedUndo} oldest undo dropped by the 128 MiB cap`);
+  numbers.memory2048 = {
+    grid: "2048×2048",
+    peakWasmBytes: mem2048.peakWasmBytes,
+    peakWasmMiB: memMiB(mem2048.peakWasmBytes),
+    currentWasmBytes: mem2048.memoryBytes,
+    wasmBytes: mem2048.wasmBytes,
+    planRawSnapshotsMiB: 480,
+    planWorstMiB: 608,
+    planWorstBytes: 608 * 1024 * 1024,
+    undoSnapshots: memSaved.stats.undo,
+    storedBytes: memSaved.persist.bytes,
+    droppedUndo: memSaved.persist.droppedUndo,
+    jsHeapSampleMiB: mem2048.jsHeapBytes !== null ? memMiB(mem2048.jsHeapBytes) : null,
+    method: "WebAssembly.Memory.buffer.byteLength high-water after every worker call; JS heap sampled at checkpoints with performance.memory",
+  };
+  // 4096² refusal in the normal browser: the written plan is checked before
+  // any core call, so the current 2048² terrain is untouched.
+  const sumBeforeRefuse = await page.evaluate(() => window.__terrane.heightSum());
+  const refuse = await page.evaluate(() => window.__terrane.requestGrid(4096, 7));
+  await page.waitForTimeout(250);
+  const afterRefuse = await page.evaluate(() => window.__terrane.status());
+  const sumAfterRefuse = await page.evaluate(() => window.__terrane.heightSum());
+  ok("4096 × 4096 is refused by the written memory plan before allocation and the current terrain stays intact",
+    refuse.refused === true && /4096×4096 refused/.test(refuse.message) && /2,048 MiB/.test(refuse.message) && /1,024 MiB browser budget/.test(refuse.message)
+      && refuse.plan.plannedWorstBytes === 2048 * 1024 * 1024 && refuse.plan.fits === false && plan4096.fits === false && plan2048.fits === true
+      && afterRefuse.gridW === 2048 && Math.abs(sumAfterRefuse - sumBeforeRefuse) < 1e-6 && /refused/.test(afterRefuse.lastError),
+    `refused 4096×4096: plan ${memMiB(refuse.plan.plannedWorstBytes)} MiB > ${memMiB(refuse.plan.budgetBytes)} MiB budget; grid stayed ${afterRefuse.gridW}×${afterRefuse.gridH}, height sum ${sumAfterRefuse.toFixed(2)} (was ${sumBeforeRefuse.toFixed(2)})`);
+  numbers.refusal4096 = { planWorstMiB: memMiB(plan4096.plannedWorstBytes), budgetMiB: memMiB(plan4096.budgetBytes), message: refuse.message };
   numbers.grid2048 = {
     cells: st2048.cells,
     generateMs: Number(st2048.lastMs.toFixed(1)),
@@ -607,6 +681,214 @@ try {
   await page.click('.tw-view-tab[data-view="terrain"]');
   numbers.desktop = { wasmBytes: st0.wasmBytes, coreVersion: st0.coreVersion, openingGrid: `${st0.gridW}×${st0.gridH}`, cells: st0.cells };
   await dCtx.close();
+
+  // --------------------------------------- save slots and session export/import
+  section("Save slots (IndexedDB) and .tses session export / import");
+  const sErrors = [];
+  const { context: sCtx, page: spage } = await boot(browser, base, { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 }, sErrors);
+  spage.setDefaultTimeout(120000);
+  const sStatus = () => spage.evaluate(() => window.__terrane.status());
+  // Slot 1: opening 256² terrain A, then one brush dab so it has an undo step.
+  await spage.click('.tw-rail-btn[data-panel="export"]');
+  try {
+    await spage.waitForFunction(() => { const st = window.__terrane.status(); return st.persist.state === "saved" && st.persist.grid && st.persist.grid[0] === 256; }, null, { timeout: 30000 });
+  } catch (e) {}
+  await spage.click('.tw-rail-btn[data-panel="brush"]');
+  await spage.click('.tw-view-tab[data-view="map"]');
+  await spage.selectOption("#map-kind", "shaded");
+  await spage.waitForTimeout(400);
+  const aBefore = await spage.evaluate(() => window.__terrane.heightSum());
+  const aPt = await spage.evaluate(() => window.__terrane.viewportPoint(0.45, 0.5));
+  await spage.mouse.move(aPt.x, aPt.y);
+  await spage.mouse.down();
+  await spage.mouse.up();
+  await spage.waitForFunction((b) => {
+    const st = window.__terrane.status();
+    return Math.abs(window.__terrane.heightSum() - b) > 0.001 && st.stats.undo >= 1 && !st.lastError && !st.busy;
+  }, aBefore, { timeout: 30000 });
+  const sumA = await spage.evaluate(() => window.__terrane.heightSum());
+  let slotA = null;
+  try {
+    slotA = await waitStats(spage, () => {
+      const st = window.__terrane.status();
+      return st.persist.state === "saved" && st.persist.slot === 1 && st.persist.grid && st.persist.grid[0] === 256 && st.persist.undo === st.stats.undo && st.persist.redo === st.stats.redo;
+    }, 30000);
+  } catch (e) { slotA = await sStatus(); }
+  // Slot 2: switch to empty slot 2, generate terrain B (island 128² seed 11).
+  await spage.click('.tw-rail-btn[data-panel="export"]');
+  await spage.waitForTimeout(250);
+  await spage.selectOption("#persist-slot", "2");
+  await spage.waitForFunction(() => { const st = window.__terrane.status(); return st.persist.slot === 2 && st.persist.state === "saved" && st.persist.grid && st.persist.grid[0] === 256; }, null, { timeout: 30000 });
+  await spage.click('.tw-rail-btn[data-panel="generate"]');
+  await spage.selectOption("#gen-preset", "island");
+  await spage.selectOption("#gen-size", "128");
+  await setNumber(spage, "gen-seed", 11);
+  await spage.click("#btn-generate");
+  await waitStats(spage, () => /^Generated 128/.test(window.__terrane.status().message) && window.__terrane.status().gridW === 128, 60000);
+  const sumB = await spage.evaluate(() => window.__terrane.heightSum());
+  await spage.click('.tw-rail-btn[data-panel="export"]');
+  let slotB = null;
+  try {
+    slotB = await waitStats(spage, () => {
+      const st = window.__terrane.status();
+      return st.persist.state === "saved" && st.persist.slot === 2 && st.persist.grid && st.persist.grid[0] === 128;
+    }, 30000);
+  } catch (e) { slotB = await sStatus(); }
+  const slot1Rec = (slotB.persist.slots || []).find((x) => x.slot === 1) || {};
+  const slot2Rec = (slotB.persist.slots || []).find((x) => x.slot === 2) || {};
+  ok("two terrains are kept in separate IndexedDB save slots (slot 1: 256² with undo, slot 2: 128²)",
+    slotA.stats.undo >= 1 && slotA.persist.bytes > 0 && slotB.persist.bytes > 0 && slot1Rec.grid && slot1Rec.grid[0] === 256 && slot2Rec.grid && slot2Rec.grid[0] === 128
+      && slot1Rec.bytes === slotA.persist.bytes && slot2Rec.bytes === slotB.persist.bytes && Math.abs(sumA - sumB) > 1,
+    `slot 1 ${Number(slot1Rec.bytes).toLocaleString("en-US")} bytes (256×256, ${slot1Rec.undo} undo, sum ${sumA.toFixed(2)}); slot 2 ${Number(slot2Rec.bytes).toLocaleString("en-US")} bytes (128×128, sum ${sumB.toFixed(2)})`);
+  // Reload restores the active slot (slot 2, terrain B).
+  await spage.reload({ waitUntil: "load" });
+  await spage.waitForFunction(() => {
+    const st = window.__terrane && window.__terrane.status();
+    return st && st.ready && st.persist.state === "restored";
+  }, null, { timeout: 60000 });
+  const reloadSlot2 = await sStatus();
+  const reloadSum2 = await spage.evaluate(() => window.__terrane.heightSum());
+  // Switch through the UI to slot 1: terrain A and its undo step come back.
+  await spage.click('.tw-rail-btn[data-panel="export"]');
+  await spage.waitForTimeout(250);
+  await spage.selectOption("#persist-slot", "1");
+  await spage.waitForFunction(() => { const st = window.__terrane.status(); return st.persist.slot === 1 && st.persist.state === "restored" && st.gridW === 256; }, null, { timeout: 30000 });
+  const backSlot1 = await sStatus();
+  const backSum1 = await spage.evaluate(() => window.__terrane.heightSum());
+  const undoBefore = backSlot1.stats.undo;
+  await spage.click("#btn-undo");
+  await spage.waitForFunction((u) => { const st = window.__terrane.status(); return st.stats.undo === u - 1 && !st.busy; }, undoBefore, { timeout: 30000 });
+  const undidSum = await spage.evaluate(() => window.__terrane.heightSum());
+  ok("reload restores the active slot; switching slots brings back the other terrain and its undo history still works",
+    reloadSlot2.persist.slot === 2 && reloadSlot2.gridW === 128 && Math.abs(reloadSum2 - sumB) < 1e-2
+      && backSlot1.persist.slot === 1 && backSlot1.gridW === 256 && Math.abs(backSum1 - sumA) < 1e-2 && undoBefore >= 1
+      && Math.abs(undidSum - sumA) > 0.001,
+    `reload: slot ${reloadSlot2.persist.slot} ${reloadSlot2.gridW}×${reloadSlot2.gridH} sum ${reloadSum2.toFixed(2)}; switch: slot ${backSlot1.persist.slot} ${backSlot1.gridW}×${backSlot1.gridH} sum ${backSum1.toFixed(2)} restore ${backSlot1.persist.restoreMs.toFixed(0)} ms, undo ${undoBefore} → ${undoBefore - 1} (sum ${undidSum.toFixed(2)})`);
+  // Undo the undo so slot 1 is back to terrain A with its undo step, then export it.
+  await spage.click("#btn-redo");
+  await spage.waitForFunction((u) => { const st = window.__terrane.status(); return st.stats.undo === u && !st.busy; }, undoBefore, { timeout: 30000 });
+  let exportInfo = null;
+  try {
+    const dl = await grabDownload(spage, () => spage.click("#btn-export-session"), 60000);
+    exportInfo = { name: dl.name, bytes: dl.buf.length, path: dl.path };
+    ok("Export session downloads the active slot as a .tses file",
+      /\.tses$/.test(dl.name) && dl.buf.length > 1000 && dl.buf.subarray(0, 4).toString("latin1") === "TSES" && dl.buf.length === backSlot1.persist.bytes,
+      `${dl.name}, ${dl.buf.length.toLocaleString("en-US")} bytes, TSES magic, equals slot 1's stored bytes`);
+  } catch (e) {
+    ok("Export session downloads the active slot as a .tses file", false, String(e.message || e).slice(0, 160));
+  }
+  // Import the exported session into slot 2, which currently holds terrain B.
+  await spage.selectOption("#persist-slot", "2");
+  await spage.waitForFunction(() => { const st = window.__terrane.status(); return st.persist.slot === 2 && st.persist.state === "restored" && st.gridW === 128; }, null, { timeout: 30000 });
+  if (exportInfo) {
+    await spage.setInputFiles("#file-session", exportInfo.path);
+    await spage.waitForFunction(() => /Session .*\.tses imported/.test(window.__terrane.status().message), null, { timeout: 30000 });
+  }
+  const imported = await sStatus();
+  const importedSum = await spage.evaluate(() => window.__terrane.heightSum());
+  let importedSaved = null;
+  try {
+    importedSaved = await waitStats(spage, () => {
+      const st = window.__terrane.status();
+      return st.persist.state === "saved" && st.persist.slot === 2 && st.persist.grid && st.persist.grid[0] === 256 && st.persist.undo === st.stats.undo;
+    }, 30000);
+  } catch (e) { importedSaved = await sStatus(); }
+  const importedSlot2 = (importedSaved.persist.slots || []).find((x) => x.slot === 2) || {};
+  ok("Import session validates the .tses file in the worker, restores terrain A and its undo into slot 2",
+    imported.gridW === 256 && Math.abs(importedSum - sumA) < 1e-2 && imported.stats.undo === undoBefore && importedSaved.persist.state === "saved"
+      && importedSlot2.grid && importedSlot2.grid[0] === 256 && importedSlot2.undo === undoBefore,
+    `imported ${imported.gridW}×${imported.gridH} sum ${importedSum.toFixed(2)} (was slot 2: 128×128 sum ${sumB.toFixed(2)}), undo ${importedSaved.persist.undo}, slot 2 now ${Number(importedSlot2.bytes).toLocaleString("en-US")} bytes`);
+  // Invalid files are refused cleanly and leave terrain and slots alone.
+  fs.writeFileSync(path.join(TMP, "bad-session.tses"), "this is not a terrane session file");
+  let truncated = path.join(TMP, "truncated-session.tses");
+  if (exportInfo) fs.writeFileSync(truncated, fs.readFileSync(exportInfo.path).subarray(0, 24));
+  const sumBeforeBad = await spage.evaluate(() => window.__terrane.heightSum());
+  await spage.setInputFiles("#file-session", path.join(TMP, "bad-session.tses"));
+  await spage.waitForFunction(() => /Session import failed/.test(window.__terrane.status().message), null, { timeout: 15000 });
+  const bad1 = await sStatus();
+  const bad1Sum = await spage.evaluate(() => window.__terrane.heightSum());
+  await spage.setInputFiles("#file-session", truncated);
+  await spage.waitForFunction(() => {
+    const st = window.__terrane.status();
+    return /Session import failed/.test(st.message) && /truncated/.test(st.message);
+  }, null, { timeout: 15000 });
+  const bad2 = await sStatus();
+  const bad2Sum = await spage.evaluate(() => window.__terrane.heightSum());
+  ok("invalid and truncated session files are refused cleanly with the current terrain intact",
+    bad1.gridW === 256 && Math.abs(bad1Sum - sumBeforeBad) < 1e-6 && /not a Terrane session blob/.test(bad1.lastError)
+      && bad2.gridW === 256 && Math.abs(bad2Sum - sumBeforeBad) < 1e-6 && /truncated/.test(bad2.lastError),
+    `bad file: "${bad1.lastError.slice(0, 60)}"; truncated file: "${bad2.lastError.slice(0, 60)}"; terrain stayed 256×256 sum ${bad2Sum.toFixed(2)}`);
+  await spage.click('.tw-rail-btn[data-panel="export"]');
+  await spage.waitForTimeout(250);
+  await spage.screenshot({ path: path.join(CHECKS, "desktop-slots-1440.png") });
+  numbers.slots = {
+    slot1Bytes: slot1Rec.bytes, slot2Bytes: slot2Rec.bytes, slot1Grid: slot1Rec.grid, slot2Grid: slot2Rec.grid,
+    slot1Undo: slot1Rec.undo, reloadSlot: reloadSlot2.persist.slot, reloadGrid: `${reloadSlot2.gridW}×${reloadSlot2.gridH}`,
+    backSlotRestoreMs: Number(backSlot1.persist.restoreMs.toFixed(1)),
+    exportName: exportInfo ? exportInfo.name : null, exportBytes: exportInfo ? exportInfo.bytes : 0,
+    importBytes: importedSaved.persist.bytes, importUndo: importedSaved.persist.undo,
+  };
+  ok("slots and session flow has no console errors", sErrors.length === 0, sErrors.join(" | ").slice(0, 220));
+  await sCtx.close();
+
+  // ------------------------------------- 4096² refusal under a capped JS heap
+  section("4096 × 4096 under a capped JS heap (?grid=4096)");
+  const cappedErrors = [];
+  const cappedBrowser = await chromium.launch({
+    args: [
+      "--no-sandbox",
+      "--disable-dev-shm-usage",
+      "--enable-unsafe-swiftshader",
+      "--ignore-gpu-blocklist",
+      "--enable-precise-memory-info",
+      "--js-flags=--max-old-space-size=96",
+    ],
+  });
+  try {
+    const cCtx = await cappedBrowser.newContext({ acceptDownloads: true, viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+    const cpage = await cCtx.newPage();
+    cpage.setDefaultTimeout(90000);
+    cpage.on("console", (m) => { if (m.type() === "error") cappedErrors.push("console: " + m.text().replace(/\s+/g, " ").slice(0, 200)); });
+    cpage.on("pageerror", (e) => cappedErrors.push("pageerror: " + String(e.message).slice(0, 200)));
+    await cpage.goto(base + "?grid=4096", { waitUntil: "load" });
+    await cpage.waitForFunction(() => {
+      const st = window.__terrane && window.__terrane.status();
+      return st && st.ready && st.lastRefusal && st.lastRefusal.size === 4096;
+    }, null, { timeout: 90000 });
+    const refused = await cpage.evaluate(() => window.__terrane.status());
+    const heap = await cpage.evaluate(() => ({
+      used: performance.memory ? performance.memory.usedJSHeapSize : null,
+      limit: performance.memory ? performance.memory.jsHeapSizeLimit : null,
+      args: navigator.userAgent.includes("HeadlessChrome"),
+    }));
+    const alive = await cpage.evaluate(() => 1 + 1);
+    const banner = await cpage.locator("#banner-text").innerText();
+    await cpage.screenshot({ path: path.join(CHECKS, "desktop-refusal-4096-1440.png") });
+    // The page is still alive and can generate a small grid afterwards.
+    await cpage.click('.tw-rail-btn[data-panel="generate"]');
+    await cpage.selectOption("#gen-preset", "island");
+    await cpage.selectOption("#gen-size", "128");
+    await cpage.click("#btn-generate");
+    await cpage.waitForFunction(() => /^Generated 128/.test(window.__terrane.status().message) && window.__terrane.status().gridW === 128, null, { timeout: 60000 });
+    const after = await cpage.evaluate(() => window.__terrane.status());
+    ok("4096 × 4096 under a capped JS heap (--max-old-space-size=96): clean refusal, page alive, small grid still works",
+      refused.lastRefusal.size === 4096 && refused.gridW === 256 && /4096×4096 refused/.test(refused.lastError)
+        && /2,048 MiB/.test(refused.lastError) && /1,024 MiB browser budget/.test(refused.lastError) && /refused/.test(banner)
+        && refused.lastRefusal.plan.plannedWorstBytes === 2048 * 1024 * 1024 && alive === 2
+        && after.gridW === 128 && !after.lastError && cappedErrors.length === 0,
+      `jsHeapSizeLimit ${heap.limit !== null ? (heap.limit / (1024 * 1024)).toFixed(0) + " MiB" : "n/a"}, heap used ${heap.used !== null ? (heap.used / (1024 * 1024)).toFixed(1) + " MiB" : "n/a"}; 4096 refusal plan ${(refused.lastRefusal.plan.plannedWorstBytes / (1024 * 1024))} MiB > budget, grid stayed ${refused.gridW}×${refused.gridH}, then generated ${after.gridW}×${after.gridH}; banner "${banner.slice(0, 70)}…"`);
+    numbers.refusal4096Capped = {
+      jsHeapLimitMiB: heap.limit !== null ? Number((heap.limit / (1024 * 1024)).toFixed(0)) : null,
+      jsHeapUsedMiB: heap.used !== null ? Number((heap.used / (1024 * 1024)).toFixed(1)) : null,
+      refused: refused.lastRefusal.size, planWorstMiB: 2048, budgetMiB: 1024,
+      gridAfterRefusal: `${refused.gridW}×${refused.gridH}`, gridAfterGenerate: `${after.gridW}×${after.gridH}`,
+      errors: cappedErrors.length,
+    };
+    if (cappedErrors.length) ok("capped-heap page has no console errors", false, cappedErrors.join(" | ").slice(0, 220));
+    await cCtx.close();
+  } finally {
+    await cappedBrowser.close();
+  }
 
   // ------------------------------------------------------------------ phone
   section("Phone 390 x 844");
