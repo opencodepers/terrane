@@ -5,6 +5,55 @@ All notable changes to Terrane are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 Terrane uses [Semantic Versioning](https://semver.org/).
 
+## [1.3.0-web.3] - 2026-12-26
+
+**Terrane Web: real erosion progress from the core; wasm threads not set up;
+droplet-count bug fixed** at <https://opencodepers.github.io/terrane/> (tag
+`web-v1.3.0-web.3`). Desktop crate versions and the `.terrane` format are
+unchanged.
+
+### Added
+
+- **Incremental hydraulic erosion in `terrane-core`:** `HydraulicErosion`
+  (`new`, `advance(hf, max_waves)`, `progress()`, `finish(hf)`) and
+  `ErosionProgress { droplets_done, droplets_total, waves_done, waves_total,
+  finished }`. `erode_hydraulic`/`erode_hydraulic_masked` delegate to it; the
+  new test `crates/terrane-core/tests/progress.rs` proves chunked and one-call
+  runs give identical heights, maps and reports.
+- **ABI:** `tw_erode_begin`, `tw_erode_step` (`{"waves": N}`),
+  `tw_erode_finish`; `tw_erode` stays as the one-call path.
+- **Real progress in the UI:** the worker runs `erodeChunked` one wave per core
+  call and posts the core's counts; the busy label shows
+  `hydraulic N / total droplets (%)` and then `thermal erosion`, plus elapsed
+  time. No spinner and no invented percentage.
+- **Fixed:** `erode_hydraulic_masked` looped over `cells` instead of
+  `params.droplets`, so it simulated one droplet per grid cell (262,144 at
+  512²) whatever `droplets` said. It now runs exactly `droplets` in
+  `ceil(droplets / wave_size)` waves as documented; terrain output for the same
+  input changes slightly.
+- **Browser check:** 37/37 checks, adding monotonic core progress (41 updates,
+  0 → 20,000 droplets in 40 waves), a 512² responsive run and a same-parameter
+  single-call timing comparison; `docs/releases/web-1.3.0-web.3.md`.
+- Local release wasm: 1,216,094 bytes, SHA-256
+  `1857d9167173d54f7c22ea932f9bc7249e038fa88cb81eb16f1b4e6c88666ac3`.
+
+### Not done, stated plainly
+
+- **Wasm threads:** need nightly `-Z build-std` + `rust-src` (only stable and
+  1.88.0 are installed here) and `SharedArrayBuffer` with COOP/COEP headers,
+  which GitHub Pages cannot send. No worker pool or shared-memory build.
+- **Grids above 1024:** memory maths is written in `web/README.md` and the
+  release note; the ceiling stays 1024.
+
+### Measured (512×512 alpine, seed 7, 20,000 droplets, 64 steps, wave 512,
+brush 3, thermal 12)
+
+- 1.3.0-web.2: 5,537–6,074 ms wall. 1.3.0-web.3: 768.9 ms worker wall
+  (41 progress updates, 52 frames, longest gap 76 ms); same run as one blocking
+  worker call 663.2 ms. The wall drop is mostly the fixed droplet loop
+  (20,000 droplets now instead of 262,144), not threads; chunked round-trips
+  add ~106 ms over one call.
+
 ## [1.3.0-web.2] - 2026-12-26
 
 **Terrane Web: Web Worker and a 1024×1024 grid ceiling** at

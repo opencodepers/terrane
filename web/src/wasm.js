@@ -58,6 +58,19 @@ export async function loadEngine(url) {
     erode(params) {
       return jsonCall(ex.tw_erode, JSON.stringify(params));
     },
+    erodeBegin(params) {
+      return jsonCall(ex.tw_erode_begin, JSON.stringify(params));
+    },
+    erodeStep(waves = 1) {
+      writeInput(JSON.stringify({ waves }));
+      call(ex.tw_erode_step());
+      return JSON.parse(outputText());
+    },
+    erodeFinish() {
+      writeInput("");
+      call(ex.tw_erode_finish());
+      return JSON.parse(outputText());
+    },
     brush(params) {
       return jsonCall(ex.tw_brush, JSON.stringify(params));
     },

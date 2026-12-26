@@ -14,6 +14,10 @@ export async function createEngine(workerUrl = new URL("./engine-worker.js", imp
     const msg = ev.data || {};
     const entry = pending.get(msg.id);
     if (!entry) return;
+    if (msg.progress && !("ok" in msg)) {
+      if (entry.onProgress) entry.onProgress(msg.progress);
+      return;
+    }
     pending.delete(msg.id);
     if (msg.ok) entry.resolve(msg.result);
     else entry.reject(new Error(msg.error || "terrane-core rejected the call"));
@@ -28,6 +32,11 @@ export async function createEngine(workerUrl = new URL("./engine-worker.js", imp
     pending.set(id, { resolve, reject });
     worker.postMessage({ id, method, args });
   });
+  const callWithProgress = (method, args, onProgress) => new Promise((resolve, reject) => {
+    const id = nextId++;
+    pending.set(id, { resolve, reject, onProgress });
+    worker.postMessage({ id, method, args });
+  });
   const meta = await call("meta");
   return {
     version: meta.version,
@@ -35,6 +44,7 @@ export async function createEngine(workerUrl = new URL("./engine-worker.js", imp
     worker: true,
     generate: (params) => call("generate", params),
     erode: (params) => call("erode", params),
+    erodeChunked: (params, onProgress) => callWithProgress("erodeChunked", [params], onProgress),
     brush: (params) => call("brush", params),
     map: (name) => call("map", name),
     height: () => call("height"),

@@ -29,6 +29,9 @@ struct State {
     raster_h: usize,
     message: String,
     ready: bool,
+    erosion_run: Option<erosion::HydraulicErosion>,
+    erosion_thermal: Option<erosion::ThermalParams>,
+    erosion_reports: serde_json::Map<String, Value>,
 }
 
 impl State {
@@ -46,6 +49,9 @@ impl State {
             raster_h: 0,
             message: String::new(),
             ready: false,
+            erosion_run: None,
+            erosion_thermal: None,
+            erosion_reports: serde_json::Map::new(),
         }
     }
 
@@ -292,10 +298,12 @@ fn apply_new(state: &mut State, input: &Value) -> Result<Value, String> {
     Ok(state.stats())
 }
 
-fn apply_erode(state: &mut State, input: &Value) -> Result<Value, String> {
-    if !state.ready {
-        return Err("no terrain yet: generate one first".to_string());
-    }
+fn parse_erosion(
+    input: &Value,
+) -> (
+    Option<erosion::ErosionParams>,
+    Option<erosion::ThermalParams>,
+) {
     let h = input.get("hydraulic").cloned().unwrap_or(Value::Null);
     let t = input.get("thermal").cloned().unwrap_or(Value::Null);
     let hydraulic = h.as_object().map(|_| erosion::ErosionParams {
@@ -317,15 +325,102 @@ fn apply_erode(state: &mut State, input: &Value) -> Result<Value, String> {
         iterations: u32_of(&t, "iterations", 20).max(1),
         rate: f32_of(&t, "rate", 0.35),
     });
+    (hydraulic, thermal)
+}
+
+/// Real progress of the active erosion run, counted by the core.
+fn erosion_progress(state: &State) -> Value {
+    match &state.erosion_run {
+        Some(run) => {
+            let p = run.progress();
+            json!({
+                "ok": true,
+                "hydraulic": true,
+                "dropletsDone": p.droplets_done,
+                "dropletsTotal": p.droplets_total,
+                "wavesDone": p.waves_done,
+                "wavesTotal": p.waves_total,
+                "finished": p.finished,
+                "phase": if p.finished { "thermal" } else { "hydraulic" },
+                "thermalPending": state.erosion_thermal.is_some(),
+            })
+        }
+        None => json!({
+            "ok": true,
+            "hydraulic": false,
+            "dropletsDone": 0,
+            "dropletsTotal": 0,
+            "wavesDone": 0,
+            "wavesTotal": 0,
+            "finished": true,
+            "phase": "thermal",
+            "thermalPending": state.erosion_thermal.is_some(),
+        }),
+    }
+}
+
+/// Starts an erosion run: validates inputs, takes one undo snapshot and
+/// prepares the hydraulic waves. No height changes yet.
+fn begin_erode(state: &mut State, input: &Value) -> Result<Value, String> {
+    if !state.ready {
+        return Err("no terrain yet: generate one first".to_string());
+    }
+    if state.erosion_run.is_some() || state.erosion_thermal.is_some() {
+        return Err("an erosion run is already active".to_string());
+    }
+    let (hydraulic, thermal) = parse_erosion(input);
     if hydraulic.is_none() && thermal.is_none() {
         return Err("erosion needs hydraulic or thermal settings".to_string());
     }
+    let run = match &hydraulic {
+        Some(params) => Some(
+            erosion::HydraulicErosion::new(&state.project.heightfield, params, None)
+                .map_err(|e| format!("hydraulic erosion failed: {e}"))?,
+        ),
+        None => None,
+    };
     state.snapshot();
-    let mut reports = serde_json::Map::new();
-    if let Some(params) = &hydraulic {
-        let report = erosion::erode_hydraulic(&mut state.project.heightfield, params)
+    state.erosion_run = run;
+    state.erosion_thermal = thermal;
+    state.erosion_reports = serde_json::Map::new();
+    Ok(erosion_progress(state))
+}
+
+/// Runs `waves` hydraulic waves (default 1) of the active erosion run.
+fn step_erode(state: &mut State, input: &Value) -> Result<Value, String> {
+    let waves = u32_of(input, "waves", 1).max(1);
+    let Some(run) = state.erosion_run.as_mut() else {
+        if state.erosion_thermal.is_some() {
+            return Ok(erosion_progress(state));
+        }
+        return Err("no erosion run is active; call erode begin first".to_string());
+    };
+    let hf = &mut state.project.heightfield;
+    run.advance(hf, waves)
+        .map_err(|e| format!("hydraulic erosion failed: {e}"))?;
+    Ok(erosion_progress(state))
+}
+
+/// Completes the active erosion run: writes hydraulic maps, runs thermal
+/// erosion when requested, and returns the same stats as `tw_erode`.
+fn finish_erode(state: &mut State) -> Result<Value, String> {
+    let run = state.erosion_run.take();
+    let thermal = state.erosion_thermal.take();
+    if run.is_none() && thermal.is_none() {
+        return Err("no erosion run is active; call erode begin first".to_string());
+    }
+    if let Some(run) = run {
+        if !run.progress().finished {
+            return Err(format!(
+                "hydraulic erosion is not finished: {} of {} waves",
+                run.progress().waves_done,
+                run.progress().waves_total
+            ));
+        }
+        let report = run
+            .finish(&mut state.project.heightfield)
             .map_err(|e| format!("hydraulic erosion failed: {e}"))?;
-        reports.insert(
+        state.erosion_reports.insert(
             "hydraulic".to_string(),
             serde_json::to_value(report).map_err(|e| e.to_string())?,
         );
@@ -333,7 +428,7 @@ fn apply_erode(state: &mut State, input: &Value) -> Result<Value, String> {
     if let Some(params) = &thermal {
         let report = erosion::erode_thermal(&mut state.project.heightfield, params, None)
             .map_err(|e| format!("thermal erosion failed: {e}"))?;
-        reports.insert(
+        state.erosion_reports.insert(
             "thermal".to_string(),
             serde_json::to_value(report).map_err(|e| e.to_string())?,
         );
@@ -341,10 +436,23 @@ fn apply_erode(state: &mut State, input: &Value) -> Result<Value, String> {
     state.message = "Erosion applied".to_string();
     let mut out = state.stats();
     if let Some(obj) = out.as_object_mut() {
-        obj.insert("erosion".to_string(), Value::Object(reports));
+        obj.insert(
+            "erosion".to_string(),
+            Value::Object(std::mem::take(&mut state.erosion_reports)),
+        );
         obj.insert("ok".to_string(), Value::Bool(true));
     }
     Ok(out)
+}
+
+fn apply_erode(state: &mut State, input: &Value) -> Result<Value, String> {
+    begin_erode(state, input)?;
+    if let Some(run) = state.erosion_run.as_mut() {
+        let hf = &mut state.project.heightfield;
+        run.advance(hf, u32::MAX)
+            .map_err(|e| format!("hydraulic erosion failed: {e}"))?;
+    }
+    finish_erode(state)
 }
 
 fn apply_brush(state: &mut State, input: &Value) -> Result<Value, String> {
@@ -589,6 +697,34 @@ pub extern "C" fn tw_erode() -> u32 {
         let input = read_input(s)?;
         apply_erode(s, &input)
     });
+    finish_json(r)
+}
+
+/// Start an erosion run; returns progress JSON. Follow with `tw_erode_step`
+/// calls until `finished` is true, then `tw_erode_finish`.
+#[no_mangle]
+pub extern "C" fn tw_erode_begin() -> u32 {
+    let r = with_state(|s| {
+        let input = read_input(s)?;
+        begin_erode(s, &input)
+    });
+    finish_json(r)
+}
+
+/// Run a few hydraulic waves (`{"waves": N}`, default 1); returns progress JSON.
+#[no_mangle]
+pub extern "C" fn tw_erode_step() -> u32 {
+    let r = with_state(|s| {
+        let input = read_input(s)?;
+        step_erode(s, &input)
+    });
+    finish_json(r)
+}
+
+/// Finish the erosion run: maps, thermal erosion and stats JSON.
+#[no_mangle]
+pub extern "C" fn tw_erode_finish() -> u32 {
+    let r = with_state(finish_erode);
     finish_json(r)
 }
 

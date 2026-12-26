@@ -46,7 +46,7 @@ pub use csg::{
 };
 pub use erosion::{
     erode_hydraulic, erode_hydraulic_masked, erode_thermal, erode_thermal_masked, strata_hardness,
-    ErosionParams, ErosionReport, ThermalParams, ThermalReport,
+    ErosionParams, ErosionProgress, ErosionReport, HydraulicErosion, ThermalParams, ThermalReport,
 };
 pub use erosion_extra::{
     accumulate_snow, accumulate_snow_masked, erode_coastal, erode_coastal_masked, erode_debris,

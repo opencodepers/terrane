@@ -444,122 +444,230 @@ pub fn erode_hydraulic_masked(
     params: &ErosionParams,
     mask: Option<&[f32]>,
 ) -> Result<ErosionReport> {
-    params.validate()?;
-    hf.validate()?;
-    if let Some(m) = mask {
-        if m.len() != hf.cells() {
+    let mut runner = HydraulicErosion::new(hf, params, mask)?;
+    runner.advance(hf, u32::MAX)?;
+    runner.finish(hf)
+}
+
+/// Progress of an incremental hydraulic erosion run.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ErosionProgress {
+    /// Droplets simulated so far.
+    pub droplets_done: u32,
+    /// Droplets in the full run (`ErosionParams::droplets`).
+    pub droplets_total: u32,
+    /// Waves completed so far.
+    pub waves_done: u32,
+    /// Waves in the full run.
+    pub waves_total: u32,
+    /// True when all waves are complete.
+    pub finished: bool,
+}
+
+/// Incremental hydraulic erosion.
+///
+/// Runs the same droplet waves as [`erode_hydraulic`], a few waves per call,
+/// so a caller can report real progress. `advance` changes the heightfield in
+/// place; `finish` writes the erosion, deposition, flow, wetness and sediment
+/// maps and returns the same report as [`erode_hydraulic`].
+pub struct HydraulicErosion {
+    params: ErosionParams,
+    mask: Option<Vec<f32>>,
+    width: usize,
+    height: usize,
+    brush: Brush,
+    droplets_done: u64,
+    waves_done: u32,
+    waves_total: u32,
+    erosion: Vec<f32>,
+    deposition: Vec<f32>,
+    flow: Vec<f32>,
+}
+
+impl HydraulicErosion {
+    /// Validate the inputs and prepare a run without changing `hf`.
+    pub fn new(hf: &Heightfield, params: &ErosionParams, mask: Option<&[f32]>) -> Result<Self> {
+        params.validate()?;
+        hf.validate()?;
+        if let Some(m) = mask {
+            if m.len() != hf.cells() {
+                return Err(TerraneError::Invalid(format!(
+                    "erosion mask has {} values, expected {}",
+                    m.len(),
+                    hf.cells()
+                )));
+            }
+            if let Some((i, v)) = m.iter().enumerate().find(|(_, v)| !v.is_finite()) {
+                return Err(TerraneError::Invalid(format!(
+                    "erosion mask value at index {i} is not finite ({v})"
+                )));
+            }
+        }
+        let w = hf.width;
+        let h = hf.height;
+        let cells = hf.cells();
+        if w < 8 || h < 8 {
             return Err(TerraneError::Invalid(format!(
-                "erosion mask has {} values, expected {}",
-                m.len(),
-                hf.cells()
+                "erosion needs a grid of at least 8x8 cells, got {w}x{h}"
             )));
         }
-        if let Some((i, v)) = m.iter().enumerate().find(|(_, v)| !v.is_finite()) {
+        let waves_total = (params.droplets as u64).div_ceil(params.wave_size as u64) as u32;
+        Ok(HydraulicErosion {
+            params: params.clone(),
+            mask: mask.map(|m| m.to_vec()),
+            width: w,
+            height: h,
+            brush: Brush::new(params.brush_radius),
+            droplets_done: 0,
+            waves_done: 0,
+            waves_total,
+            erosion: vec![0.0f32; cells],
+            deposition: vec![0.0f32; cells],
+            flow: vec![0.0f32; cells],
+        })
+    }
+
+    /// Current progress, counted from completed waves and droplets.
+    pub fn progress(&self) -> ErosionProgress {
+        ErosionProgress {
+            droplets_done: self.droplets_done.min(self.params.droplets as u64) as u32,
+            droplets_total: self.params.droplets,
+            waves_done: self.waves_done,
+            waves_total: self.waves_total,
+            finished: self.waves_done >= self.waves_total,
+        }
+    }
+
+    /// Run at most `max_waves` waves on `hf` and return the new progress.
+    pub fn advance(&mut self, hf: &mut Heightfield, max_waves: u32) -> Result<ErosionProgress> {
+        if hf.width != self.width || hf.height != self.height {
             return Err(TerraneError::Invalid(format!(
-                "erosion mask value at index {i} is not finite ({v})"
+                "erosion run is for {}x{} but the heightfield is {}x{}",
+                self.width, self.height, hf.width, hf.height
             )));
         }
-    }
-    let w = hf.width;
-    let h = hf.height;
-    let cells = hf.cells();
-    if w < 8 || h < 8 {
-        return Err(TerraneError::Invalid(format!(
-            "erosion needs a grid of at least 8x8 cells, got {w}x{h}"
-        )));
-    }
-    let brush = Brush::new(params.brush_radius);
-    let cells_f = cells as u64;
-    let waves = (params.droplets as u64).div_ceil(params.wave_size as u64) as u32;
-
-    let mut erosion = vec![0.0f32; cells];
-    let mut deposition = vec![0.0f32; cells];
-    let mut flow = vec![0.0f32; cells];
-
-    let mut done = 0u64;
-    while done < cells_f {
-        let count = (cells_f - done).min(params.wave_size as u64) as usize;
-        let base = done;
-        let results: Vec<DropletOutput> = (0..count)
-            .into_par_iter()
-            .map(|i| simulate_droplet(&hf.data, w, h, params, &brush, base + i as u64))
-            .collect();
-        for out in &results {
-            for d in &out.erode {
-                let i = d.idx as usize;
-                let m = mask.map_or(1.0, |m| m[i].clamp(0.0, 1.0));
-                let cur = hf.data[i];
-                let dec = (d.amount * m).min(cur.max(0.0));
-                hf.data[i] = cur - dec;
-                erosion[i] += dec;
+        let total = self.params.droplets as u64;
+        let wave_size = self.params.wave_size as u64;
+        let mut ran = 0u32;
+        while self.droplets_done < total && ran < max_waves {
+            let count = (total - self.droplets_done).min(wave_size) as usize;
+            let base = self.droplets_done;
+            let results: Vec<DropletOutput> = (0..count)
+                .into_par_iter()
+                .map(|i| {
+                    simulate_droplet(
+                        &hf.data,
+                        self.width,
+                        self.height,
+                        &self.params,
+                        &self.brush,
+                        base + i as u64,
+                    )
+                })
+                .collect();
+            for out in &results {
+                for d in &out.erode {
+                    let i = d.idx as usize;
+                    let m = self.mask.as_ref().map_or(1.0, |m| m[i].clamp(0.0, 1.0));
+                    let cur = hf.data[i];
+                    let dec = (d.amount * m).min(cur.max(0.0));
+                    hf.data[i] = cur - dec;
+                    self.erosion[i] += dec;
+                }
+                for d in &out.deposit {
+                    let i = d.idx as usize;
+                    let m = self.mask.as_ref().map_or(1.0, |m| m[i].clamp(0.0, 1.0));
+                    let amount = d.amount * m;
+                    hf.data[i] += amount;
+                    self.deposition[i] += amount;
+                }
+                for d in &out.flow {
+                    let i = d.idx as usize;
+                    self.flow[i] += d.amount;
+                }
             }
-            for d in &out.deposit {
-                let i = d.idx as usize;
-                let m = mask.map_or(1.0, |m| m[i].clamp(0.0, 1.0));
-                let amount = d.amount * m;
-                hf.data[i] += amount;
-                deposition[i] += amount;
-            }
-            for d in &out.flow {
-                let i = d.idx as usize;
-                flow[i] += d.amount;
-            }
+            self.droplets_done += count as u64;
+            self.waves_done += 1;
+            ran += 1;
         }
-        done += count as u64;
+        Ok(self.progress())
     }
 
-    // Wetness: blurred flow plus blurred deposition moisture.
-    let flow_scale = percentile_high(&flow, 99.5).max(1e-9);
-    let dep_scale = percentile_high(&deposition, 99.5).max(1e-9);
-    let mut flow_norm = vec![0.0f32; cells];
-    flow_norm
-        .par_chunks_mut(w)
-        .enumerate()
-        .for_each(|(y, row)| {
+    /// Write the maps for a finished run and return the erosion report.
+    pub fn finish(mut self, hf: &mut Heightfield) -> Result<ErosionReport> {
+        if hf.width != self.width || hf.height != self.height {
+            return Err(TerraneError::Invalid(format!(
+                "erosion run is for {}x{} but the heightfield is {}x{}",
+                self.width, self.height, hf.width, hf.height
+            )));
+        }
+        if self.waves_done < self.waves_total {
+            return Err(TerraneError::Invalid(format!(
+                "hydraulic erosion is not finished: {} of {} waves",
+                self.waves_done, self.waves_total
+            )));
+        }
+        let w = self.width;
+        let h = self.height;
+        let cells = self.erosion.len();
+        let erosion = std::mem::take(&mut self.erosion);
+        let deposition = std::mem::take(&mut self.deposition);
+        let flow = std::mem::take(&mut self.flow);
+
+        // Wetness: blurred flow plus blurred deposition moisture.
+        let flow_scale = percentile_high(&flow, 99.5).max(1e-9);
+        let dep_scale = percentile_high(&deposition, 99.5).max(1e-9);
+        let mut flow_norm = vec![0.0f32; cells];
+        flow_norm
+            .par_chunks_mut(w)
+            .enumerate()
+            .for_each(|(y, row)| {
+                for (x, v) in row.iter_mut().enumerate() {
+                    *v = (flow[y * w + x] / flow_scale).min(1.0);
+                }
+            });
+        let mut dep_norm = vec![0.0f32; cells];
+        dep_norm.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
             for (x, v) in row.iter_mut().enumerate() {
-                *v = (flow[y * w + x] / flow_scale).min(1.0);
+                *v = (deposition[y * w + x] / dep_scale).min(1.0);
             }
         });
-    let mut dep_norm = vec![0.0f32; cells];
-    dep_norm.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
-        for (x, v) in row.iter_mut().enumerate() {
-            *v = (deposition[y * w + x] / dep_scale).min(1.0);
-        }
-    });
-    let mut wet_flow = vec![0.0f32; cells];
-    let mut wet_dep = vec![0.0f32; cells];
-    blur3_into(&flow_norm, &mut wet_flow, w, h);
-    blur3_into(&dep_norm, &mut wet_dep, w, h);
-    let mut wetness: Vec<f32> = wet_flow
-        .par_iter()
-        .zip(wet_dep.par_iter())
-        .map(|(f, d)| (f * 0.8 + d * 0.6).clamp(0.0, 1.0))
-        .collect();
-    let wet_hi = percentile_high(&wetness, 99.5).max(1e-9);
-    wetness.par_iter_mut().for_each(|v| {
-        *v = (*v / wet_hi).clamp(0.0, 1.0);
-    });
+        let mut wet_flow = vec![0.0f32; cells];
+        let mut wet_dep = vec![0.0f32; cells];
+        blur3_into(&flow_norm, &mut wet_flow, w, h);
+        blur3_into(&dep_norm, &mut wet_dep, w, h);
+        let mut wetness: Vec<f32> = wet_flow
+            .par_iter()
+            .zip(wet_dep.par_iter())
+            .map(|(f, d)| (f * 0.8 + d * 0.6).clamp(0.0, 1.0))
+            .collect();
+        let wet_hi = percentile_high(&wetness, 99.5).max(1e-9);
+        wetness.par_iter_mut().for_each(|v| {
+            *v = (*v / wet_hi).clamp(0.0, 1.0);
+        });
 
-    let eroded_cells = erosion.iter().filter(|&&v| v > 0.0).count() as u32;
-    let deposited_cells = deposition.iter().filter(|&&v| v > 0.0).count() as u32;
-    let max_erosion = erosion.iter().copied().fold(0.0f32, f32::max);
-    let max_deposition = deposition.iter().copied().fold(0.0f32, f32::max);
+        let eroded_cells = erosion.iter().filter(|&&v| v > 0.0).count() as u32;
+        let deposited_cells = deposition.iter().filter(|&&v| v > 0.0).count() as u32;
+        let max_erosion = erosion.iter().copied().fold(0.0f32, f32::max);
+        let max_deposition = deposition.iter().copied().fold(0.0f32, f32::max);
 
-    hf.maps.erosion = erosion;
-    hf.maps.deposition = deposition;
-    hf.maps.flow = flow;
-    hf.maps.wetness = wetness;
-    hf.maps.sediment = sediment_map(&hf.maps.erosion, &hf.maps.deposition, &hf.maps.flow, cells);
+        hf.maps.erosion = erosion;
+        hf.maps.deposition = deposition;
+        hf.maps.flow = flow;
+        hf.maps.wetness = wetness;
+        hf.maps.sediment =
+            sediment_map(&hf.maps.erosion, &hf.maps.deposition, &hf.maps.flow, cells);
 
-    Ok(ErosionReport {
-        droplets: params.droplets,
-        waves,
-        eroded_cells,
-        deposited_cells,
-        max_erosion,
-        max_deposition,
-        seed: params.seed,
-    })
+        Ok(ErosionReport {
+            droplets: self.params.droplets,
+            waves: self.waves_total,
+            eroded_cells,
+            deposited_cells,
+            max_erosion,
+            max_deposition,
+            seed: self.params.seed,
+        })
+    }
 }
 
 /// Parameters for thermal erosion.

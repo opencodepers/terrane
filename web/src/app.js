@@ -623,19 +623,36 @@ function resetCamera() {
 // ---------------------------------------------------------------------------
 // Core calls and UI state updates.
 // ---------------------------------------------------------------------------
+function paintBusy() {
+  const el = $("busy-msg");
+  if (!state.busyLabel) return;
+  const elapsed = `${((performance.now() - state.busyT0) / 1000).toFixed(1)} s elapsed`;
+  const p = state.busyProgress;
+  let progress = "";
+  if (p && p.hydraulic && p.dropletsTotal > 0) {
+    const pct = Math.floor((p.dropletsDone / p.dropletsTotal) * 100);
+    progress = p.finished
+      ? ` · hydraulic ${p.dropletsDone.toLocaleString("en-US")} / ${p.dropletsTotal.toLocaleString("en-US")} droplets (100%)${p.thermalPending ? " · thermal erosion" : ""}`
+      : ` · hydraulic ${p.dropletsDone.toLocaleString("en-US")} / ${p.dropletsTotal.toLocaleString("en-US")} droplets (${pct}%)`;
+  } else if (p && p.thermalPending && p.finished) {
+    progress = " · thermal erosion";
+  }
+  el.textContent = `${state.busyLabel.replace(/…$/, "")}${progress} · ${elapsed} · running in Web Worker`;
+}
 function setBusy(text) {
   state.busy = Boolean(text);
   const el = $("busy-msg");
   if (state.busyTimer) { clearInterval(state.busyTimer); state.busyTimer = null; }
   if (text) {
-    // The worker reports no per-droplet progress, so show only what is true:
-    // the work runs in the Web Worker and this is the elapsed time.
-    const t0 = performance.now();
-    const paint = () => { el.textContent = `${text.replace(/…$/, "")} · ${((performance.now() - t0) / 1000).toFixed(1)} s elapsed · running in Web Worker`; };
-    paint();
+    state.busyLabel = text;
+    state.busyT0 = performance.now();
+    state.busyProgress = null;
+    paintBusy();
     el.hidden = false;
-    state.busyTimer = setInterval(paint, 100);
+    state.busyTimer = setInterval(paintBusy, 100);
   } else {
+    state.busyLabel = "";
+    state.busyProgress = null;
     el.hidden = true;
   }
 }
@@ -697,7 +714,7 @@ function updateStatus() {
   if (s) {
     $("status-grid").innerHTML = `grid <b>${s.width}×${s.height}</b> (${Number(s.cells).toLocaleString("en-US")} cells)`;
     $("status-backend").innerHTML = `renderer <b>${esc(state.backend)}</b>`;
-    $("status-limits").innerHTML = `limits: grid 64–1024 · hydraulic + thermal erosion only · core calls run in a Web Worker · undo ${s.undoLimit} steps · no masks, splat, materials, objects, node graph or extended processes in the browser`;
+    $("status-limits").innerHTML = `limits: grid 64–1024 · hydraulic + thermal erosion only (hydraulic waves report real progress) · core calls run in a Web Worker · undo ${s.undoLimit} steps · no masks, splat, materials, objects, node graph or extended processes in the browser`;
   } else {
     $("status-grid").textContent = "grid —";
     $("status-backend").innerHTML = `renderer <b>${esc(state.backend)}</b>`;
@@ -767,7 +784,13 @@ async function doErode(overrides) {
   if (e.useThermal) {
     params.thermal = { talusAngleDeg: e.talusAngleDeg, iterations: e.thermalIterations, rate: e.thermalRate };
   }
-  const stats = await runCore("Running hydraulic and thermal erosion…", (p) => state.engine.erode(p), params);
+  state.progressLog = [];
+  const stats = await runCore("Running hydraulic and thermal erosion…", (p) =>
+    state.engine.erodeChunked(p, (progress) => {
+      state.busyProgress = progress;
+      state.progressLog.push({ ...progress });
+      paintBusy();
+    }), params);
   if (stats) {
     state.lastErosion = stats.erosion;
     const hyd = stats.erosion.hydraulic;
@@ -1316,7 +1339,7 @@ function buildStatusBody() {
     <h3>What works</h3>
     <ul>
       <li><strong>Generators:</strong> the five core presets (alpine, island, canyon, badlands, dunes) and custom fBm, ridged, billow and domain-warped fBm, with seed, grid 64–1024, world size, height scale and sea level.</li>
-      <li><strong>Off the main thread:</strong> every <code>terrane-core</code> call runs in a Web Worker, so the page keeps responding during long erosion runs. The busy label shows only the elapsed time; the core reports no per-droplet progress.</li>
+      <li><strong>Off the main thread:</strong> every <code>terrane-core</code> call runs in a Web Worker, so the page keeps responding during long erosion runs. Hydraulic erosion runs wave by wave through the core's <code>HydraulicErosion</code> API, and the busy label shows the droplets and waves the core has really finished plus the elapsed time.</li>
       <li><strong>Erosion:</strong> hydraulic erosion (droplets, capacity, erosion and deposition rates, inertia, gravity, evaporation, min slope, brush radius, max steps, wave size, seed) and thermal erosion (talus angle, iterations, rate). Erosion maps are stored and shown in the Map view.</li>
       <li><strong>Brush:</strong> raise, lower, smooth and flatten with radius and strength, painted by dragging on the Terrain or Map view; undo and redo.</li>
       <li><strong>Views:</strong> lit 3D terrain mesh, 3D wireframe mesh, and 2D map layers (shaded, height, normal, colour, flow, sediment, erosion, deposition, wetness) in WebGL 2, with a WebGL 1 fallback (<code>?gl=1</code>).</li>
@@ -1334,7 +1357,7 @@ function buildStatusBody() {
     <ul>
       <li>A hardware GPU, Firefox, Safari, iOS or a physical phone. The browser check runs in headless Chromium with SwiftShader (software GL).</li>
       <li>Undo history and generated terrains are kept in memory only; reloading the page starts fresh.</li>
-      <li>Exports, maps and heights are copied once out of the worker (transferred buffers); no progress percentage is available from the core during a call.</li>
+      <li>Exports, maps and heights are copied once out of the worker (transferred buffers). Thermal erosion runs as one core call after the hydraulic waves, so progress counts hydraulic droplets and then shows the thermal phase, not per-iteration thermal progress.</li>
     </ul>`;
 }
 
@@ -1458,7 +1481,13 @@ window.__terrane = {
     mapBytes: state.mapData ? state.mapData.raster.length : 0,
     mapW: state.mapData ? state.mapData.width : 0,
     mapMean: state.mapData ? state.mapData.raster.reduce((a, b) => a + b, 0) / (state.mapData.raster.length || 1) : -1,
+    progressLog: state.progressLog ? state.progressLog.slice() : [],
   }),
+  benchErode: async (params) => {
+    const t0 = performance.now();
+    const stats = await state.engine.erode(params);
+    return { ms: performance.now() - t0, maxErosion: stats.maxErosion, mean: stats.mean };
+  },
   renderNow: () => readPixelStats(),
   heightSum: () => {
     if (!state.height) return 0;

@@ -22,6 +22,19 @@ self.onmessage = async (ev) => {
       self.postMessage({ id, ok: true, result: { version: ex.version, wasmBytes: ex.wasmBytes, worker: true } });
       return;
     }
+    if (method === "erodeChunked") {
+      // Run the core's incremental hydraulic erosion one wave per call and
+      // post its real progress to the page between calls.
+      let progress = ex.erodeBegin(args[0]);
+      self.postMessage({ id, progress });
+      while (!progress.finished) {
+        progress = ex.erodeStep(1);
+        self.postMessage({ id, progress });
+      }
+      const result = ex.erodeFinish();
+      self.postMessage({ id, ok: true, result });
+      return;
+    }
     if (typeof ex[method] !== "function") throw new Error(`unknown engine method '${method}'`);
     const result = ex[method](...(args || []));
     const transfer = [];

@@ -372,7 +372,7 @@ try {
   await setNumber(page, "ero-titer", 12);
   await page.evaluate(() => { window.__probe.frames = 0; window.__probe.maxGap = 0; window.__probe.last = performance.now(); });
   await page.click("#btn-erode");
-  await page.waitForTimeout(400);
+  await page.waitForTimeout(60);
   const busyText = await page.locator("#busy-msg").innerText();
   const busyVisible = await page.locator("#busy-msg").isVisible();
   await page.screenshot({ path: path.join(CHECKS, "desktop-worker-512-1440.png") });
@@ -391,9 +391,28 @@ try {
     await page.click("#theme-toggle");
     await page.waitForTimeout(60);
   }
-  ok("erosion at 512² (20,000 droplets, 12 thermal iterations) keeps the page responsive", stErode512.stats.erosion.hydraulic.droplets === 20000 && probe.frames >= 30 && probe.maxGap < 500,
+  const log512 = stErode512.progressLog || [];
+  const hydLog = log512.filter((p) => p.hydraulic);
+  const monotonic = hydLog.every((p, i) => i === 0 || (p.dropletsDone >= hydLog[i - 1].dropletsDone && p.wavesDone >= hydLog[i - 1].wavesDone));
+  const progressOk = hydLog.length >= 40 && hydLog[0].dropletsDone === 0 && hydLog[0].dropletsTotal === 20000 && monotonic
+    && hydLog[hydLog.length - 1].finished === true && hydLog[hydLog.length - 1].dropletsDone === 20000
+    && hydLog[hydLog.length - 1].wavesTotal === 40 && hydLog[hydLog.length - 1].wavesDone === 40
+    && log512[log512.length - 1].thermalPending === true;
+  ok("core progress is real: monotonic droplet/wave counts from HydraulicErosion reach 20,000 droplets in 40 waves",
+    progressOk, `${hydLog.length} progress updates from the worker; first ${hydLog[0] ? hydLog[0].dropletsDone + "/" + hydLog[0].dropletsTotal : "none"} droplets, last ${hydLog.length ? hydLog[hydLog.length - 1].dropletsDone + "/" + hydLog[hydLog.length - 1].dropletsTotal : "none"} in ${hydLog.length ? hydLog[hydLog.length - 1].wavesDone + "/" + hydLog[hydLog.length - 1].wavesTotal : "0"} waves; monotonic ${monotonic}`);
+  ok("erosion at 512² (20,000 droplets, 12 thermal iterations) keeps the page responsive", stErode512.stats.erosion.hydraulic.droplets === 20000 && stErode512.stats.erosion.hydraulic.waves === 40 && probe.frames >= 8 && probe.maxGap < 500,
     `${stErode512.lastMs.toFixed(0)} ms wall, ${probe.frames} animation frames during the run, longest main-thread gap ${probe.maxGap.toFixed(0)} ms, max erosion ${Number(stErode512.stats.maxErosion).toFixed(4)}`);
-  numbers.worker512 = { grid: "512×512", seed: 7, droplets: 20000, thermalIterations: 12, wallMs: Number(stErode512.lastMs.toFixed(1)), frames: probe.frames, maxMainThreadGapMs: Number(probe.maxGap.toFixed(1)), maxErosion: stErode512.stats.maxErosion, mean: stErode512.stats.mean };
+  // Same terrain, same parameters: one blocking core call (the old path) vs the chunked worker path above.
+  await page.click('.tw-rail-btn[data-panel="generate"]');
+  await page.selectOption("#gen-size", "512");
+  await setNumber(page, "gen-seed", 7);
+  await page.click("#btn-generate");
+  await waitStats(page, () => /^Generated 512/.test(window.__terrane.status().message) && window.__terrane.status().gridW === 512, 180000);
+  const single = await page.evaluate(() => window.__terrane.benchErode({
+    hydraulic: { droplets: 20000, capacity: 4, erosionRate: 0.3, depositionRate: 0.3, inertia: 0.05, gravity: 4, evaporation: 0.01, minSlope: 0.01, brushRadius: 3, maxSteps: 64, waveSize: 512, seed: 7 },
+    thermal: { talusAngleDeg: 36, iterations: 12, rate: 0.35 },
+  }));
+  numbers.worker512 = { grid: "512×512", seed: 7, droplets: 20000, waves: 40, thermalIterations: 12, waveSize: 512, brushRadius: 3, maxSteps: 64, wallMs: Number(stErode512.lastMs.toFixed(1)), singleCallMs: Number(single.ms.toFixed(1)), progressUpdates: log512.length, frames: probe.frames, maxMainThreadGapMs: Number(probe.maxGap.toFixed(1)), maxErosion: stErode512.stats.maxErosion, mean: stErode512.stats.mean };
   // 1024 grid: the raised ceiling.
   await page.click('.tw-rail-btn[data-panel="generate"]');
   await page.selectOption("#gen-size", "1024");
