@@ -32,6 +32,11 @@ export async function createEngine(workerUrl = new URL("./engine-worker.js", imp
     pending.set(id, { resolve, reject });
     worker.postMessage({ id, method, args });
   });
+  const callTransfer = (method, args, transfer) => new Promise((resolve, reject) => {
+    const id = nextId++;
+    pending.set(id, { resolve, reject });
+    worker.postMessage({ id, method, args }, transfer);
+  });
   const callWithProgress = (method, args, onProgress) => new Promise((resolve, reject) => {
     const id = nextId++;
     pending.set(id, { resolve, reject, onProgress });
@@ -63,7 +68,15 @@ export async function createEngine(workerUrl = new URL("./engine-worker.js", imp
     sessionHeader: (sizes) => call("sessionHeader", sizes),
     sessionStageBegin: () => call("sessionStageBegin"),
     sessionStageTarget: (kind, index = 0) => call("sessionStageTarget", kind, index),
-    sessionStagePart: (buf) => call("sessionStagePart", buf),
+    sessionStagePart: (buf) => {
+      const b = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+      // Move the snapshot buffer to the worker instead of cloning it; the
+      // page no longer needs it once the part is staged.
+      if (b.byteOffset === 0 && b.byteLength === b.buffer.byteLength) {
+        return callTransfer("sessionStagePart", [b], [b.buffer]);
+      }
+      return call("sessionStagePart", b);
+    },
     sessionCommit: () => call("sessionCommit"),
     terminate: () => worker.terminate(),
   };

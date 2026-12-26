@@ -5,6 +5,93 @@ All notable changes to Terrane are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 Terrane uses [Semantic Versioning](https://semver.org/).
 
+## [1.3.0-web.8] - 2026-12-26
+
+**Terrane Web: the `.tses` import peak is brought inside the 1,024 MiB grid
+budget** at <https://opencodepers.github.io/terrane/> (tag `web-v1.3.0-web.8`).
+`terrane-core` stays 1.3.0; the `.terrane` project format, the `.tses` version
+2 part-based format, the 512 MiB per-slot budget and the closed 4096²/8192²
+limits are unchanged.
+
+### Changed
+
+- **Every staged part is freed as it stages.** In `crates/terrane-web/src/lib.rs`:
+  `tw_session_stage_begin` releases any `input`/`output` buffers left by an
+  export or local save before staging starts; `tw_session_stage_target` and
+  `tw_session_stage_part` take the input buffer (`std::mem::take`) so each
+  part's encoded copy is dropped as soon as it is parsed; a staged snapshot
+  releases its derived sediment map (`maps.sediment`) while it waits, and
+  `tw_session_commit` swaps the old terrain and stacks out first, then rebuilds
+  the sediment map from erosion/deposition/flow (same values, deterministic).
+  `tw_session_part` drops the previous encoded part before encoding the next
+  one, and `tw_session_load` takes its input instead of cloning it.
+- **Page staging hands each part over and drops it.** `sessionStagePart` in
+  `web/src/engine-client.js` transfers the snapshot buffer to the worker
+  instead of cloning it; `stageRecord` and the version 2 import path in
+  `web/src/app.js` release the page's reference to each part as soon as it is
+  staged, so the page does not keep every part of a large session.
+- **Checks:** browser check **68/68** (new check: 2048² `.tses` import into a
+  fresh worker, new browser context with empty IndexedDB; the same-worker
+  import check now also asserts the 1,024 MiB budget). `cargo test -p
+  terrane-web` 6 tests (new test checks that staged parts drop the derived
+  sediment map and that commit restores it exactly, and that the input copy is
+  released). `cargo fmt --check` and `cargo clippy --locked -p terrane-web
+  --all-targets --no-deps -- -D warnings` pass.
+
+### Measured in the check (1.3.0-web.8)
+
+- **2048×2048 `.tses` export:** current + four map-bearing undo snapshots
+  exported as **419,431,822 bytes** = header 170 bytes + 83,886,328 current +
+  4 × 83,886,328 undo parts (400.0 MiB; stored snapshot bytes 419,431,640),
+  0 dropped. Export **3,873 ms** wall (page worker encode timing 1,296 ms);
+  peak wasm linear memory after export **594.8 MiB (623,640,576 bytes)**.
+- **2048×2048 `.tses` import, same worker that ran the export:** over a
+  one-step-undone session (sum 2,052,268.49), staged part by part and restored
+  2048×2048 with **4 undo / 0 redo**, maps and height sum 2,063,462.79; import
+  + restore + resave **3,957 ms** wall (page staging timing 1,640 ms), stored
+  back **419,431,640 bytes**. Peak wasm after import **996.3 MiB
+  (1,044,709,376 bytes)**, inside the 1,024 MiB grid budget (was 1,044.5 MiB /
+  1,095,237,632 bytes in 1.3.0-web.7; 27.7 MiB under the budget).
+- **2048×2048 `.tses` import, fresh worker:** a new browser context (empty
+  IndexedDB, new worker, new wasm memory) imported the same file, restored
+  2048×2048 with 4 undo / 0 redo and the same height sum in **5,173 ms** wall
+  (page staging timing 1,818 ms), stored 419,431,640 bytes, and peaked at
+  **579.6 MiB (607,715,328 bytes)**.
+- **2048×2048 stored-slot memory test, same procedure:** peak wasm **610.8 MiB
+  (640,483,328 bytes)** with current + four map-bearing undo snapshots (675.1
+  MiB in 1.3.0-web.6 and 1.3.0-web.7); stored 419,431,640 bytes (0 dropped);
+  snapshot encode 1,326.1 ms, IndexedDB writes 4,872.4 ms, reload restored all
+  four undo snapshots in 1,303.3 ms; JS heap checkpoint sample 350.1 MiB (not a
+  tracked peak).
+- **256² `.tses` and refusals:** export 524,846 bytes (header 134 bytes +
+  262,350 current + 262,350 undo); old version 1 single-blob copy imported in
+  60 ms; over-budget export header (566,231,040 bytes) refused before
+  encoding; over-budget import header (566,231,227 bytes) refused before any
+  part was read; bad and truncated files refused with the terrain intact;
+  4096×4096 still refused by the memory plan before allocation.
+- **Worker, 512×512, same settings:** 557.6 ms worker wall, 41 progress
+  updates, 38 animation frames, 49.9 ms longest main-thread gap; one blocking
+  worker call 529.5 ms. Erosion code is unchanged since 1.3.0-web.4, so the
+  spread across runs is run-to-run variation. **No thread speedup is claimed.
+  Worker result: the freeze is gone, wall time unchanged.**
+- **Sizes:** local release wasm **1,270,518 bytes** (1,241 KB), SHA-256
+  `b71986451903d460b915856162d922e137df72fedafb3f5abbef36fcd38be645`.
+  Live Pages build: recorded after deploy (CI Pages toolchain builds a larger
+  wasm; 1.3.0-web.7 live was 1,398,693 bytes).
+
+### Limits stated plainly
+
+- 4096×4096 and 8192×8192 stay closed (1,024 MiB grid budget).
+- The same-worker `.tses` import peak is 996.3 MiB, 27.7 MiB under the
+  1,024 MiB budget in this check run; it is a measured high-water mark of
+  `WebAssembly.Memory.buffer.byteLength`, not a hard cap.
+- A version 2 `.tses` file must fit the 512 MiB per-slot budget as a whole and
+  is refused before start if it does not.
+- Full project library (folders/tags) and sync between browsers/devices are
+  not in the browser build; named slots stay in one browser profile.
+- Wasm threads are not set up (needs nightly `-Z build-std` + `rust-src` and
+  COOP/COEP headers; GitHub Pages cannot send them).
+
 ## [1.3.0-web.7] - 2026-12-26
 
 **Terrane Web: part-based `.tses` export/import (format version 2), so a

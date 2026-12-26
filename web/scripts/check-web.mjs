@@ -687,12 +687,40 @@ try {
     const sumImp = await page.evaluate(() => window.__terrane.heightSum());
     const memImp = await page.evaluate(() => window.__terrane.memory());
     imp2048 = { ms: impMs, peakWasmBytes: memImp.peakWasmBytes, message: stImp.message, sumBeforeImport, sumAfterImport: sumImp, undo: stImp.stats.undo, redo: stImp.stats.redo, persistBytes: stImp.persist.bytes };
-    ok("2048 × 2048 part-based .tses file imports part by part and restores all four map-bearing undo snapshots",
+    ok("2048 × 2048 part-based .tses file imports part by part, restores all four map-bearing undo snapshots and stays inside the 1,024 MiB budget in the same worker",
       stImp.gridW === 2048 && stImp.stats.undo === 4 && stImp.stats.redo === 0 && stImp.stats.hasMaps && Math.abs(sumImp - sumRestored4) < 1e-2
-        && stImp.persist.undo === 4 && stImp.persist.droppedUndo === 0 && /part-based TSES v2/.test(stImp.message),
-      `restored ${stImp.gridW}×${stImp.gridH}, ${stImp.stats.undo} undo / ${stImp.stats.redo} redo, height sum ${sumImp.toFixed(2)} (before import ${sumBeforeImport.toFixed(2)}, saved ${sumRestored4.toFixed(2)}); import+restore+resave ${impMs} ms (page: "${stImp.message.slice(stImp.message.indexOf(" in ") + 1)}"), ${Number(stImp.persist.bytes).toLocaleString("en-US")} bytes stored back; peak wasm ${memMiB(memImp.peakWasmBytes)} MiB`);
+        && stImp.persist.undo === 4 && stImp.persist.droppedUndo === 0 && /part-based TSES v2/.test(stImp.message)
+        && memImp.peakWasmBytes <= 1024 * 1024 * 1024,
+      `restored ${stImp.gridW}×${stImp.gridH}, ${stImp.stats.undo} undo / ${stImp.stats.redo} redo, height sum ${sumImp.toFixed(2)} (before import ${sumBeforeImport.toFixed(2)}, saved ${sumRestored4.toFixed(2)}); import+restore+resave ${impMs} ms (page: "${stImp.message.slice(stImp.message.indexOf(" in ") + 1)}"), ${Number(stImp.persist.bytes).toLocaleString("en-US")} bytes stored back; peak wasm ${memMiB(memImp.peakWasmBytes)} MiB (${memImp.peakWasmBytes.toLocaleString("en-US")} bytes, same worker that ran the export)`);
   } else {
     ok("2048 × 2048 part-based .tses file imports part by part and restores all four map-bearing undo snapshots", false, "no exported 2048² .tses file");
+  }
+  // Fresh worker: a new browser context (empty IndexedDB, new worker, new wasm
+  // memory) imports the same 2048² file, so the peak does not include the old
+  // session or the export's high-water mark.
+  let freshImp = null;
+  if (exp2048) {
+    const fErrors = [];
+    const { context: fCtx, page: fpage } = await boot(browser, base, { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 }, fErrors);
+    fpage.setDefaultTimeout(120000);
+    try {
+      const tFresh = Date.now();
+      await fpage.setInputFiles("#file-session", exp2048.path);
+      await fpage.waitForFunction(() => /part-based TSES v2/.test(window.__terrane.status().message) && /imported/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 300000 });
+      const freshMs = Date.now() - tFresh;
+      const stFresh = await fpage.evaluate(() => window.__terrane.status());
+      const memFresh = await fpage.evaluate(() => window.__terrane.memory());
+      const sumFresh = await fpage.evaluate(() => window.__terrane.heightSum());
+      freshImp = { ms: freshMs, peakWasmBytes: memFresh.peakWasmBytes, message: stFresh.message, undo: stFresh.stats.undo, redo: stFresh.stats.redo, sum: sumFresh };
+      ok("2048 × 2048 part-based .tses file imports into a fresh worker and stays inside the 1,024 MiB budget",
+        stFresh.gridW === 2048 && stFresh.stats.undo === 4 && stFresh.stats.redo === 0 && stFresh.stats.hasMaps && Math.abs(sumFresh - sumRestored4) < 1e-2
+          && stFresh.persist.undo === 4 && stFresh.persist.droppedUndo === 0 && /part-based TSES v2/.test(stFresh.message)
+          && memFresh.peakWasmBytes <= 1024 * 1024 * 1024 && fErrors.length === 0,
+        `fresh context (new worker, empty IndexedDB), restored ${stFresh.gridW}×${stFresh.gridH}, ${stFresh.stats.undo} undo / ${stFresh.stats.redo} redo, height sum ${sumFresh.toFixed(2)} (saved ${sumRestored4.toFixed(2)}); import+restore+resave ${freshMs} ms, ${Number(stFresh.persist.bytes).toLocaleString("en-US")} bytes stored; peak wasm ${memMiB(memFresh.peakWasmBytes)} MiB (${memFresh.peakWasmBytes.toLocaleString("en-US")} bytes)${fErrors.length ? "; errors: " + fErrors.slice(0, 2).join(" | ") : ""}`);
+    } catch (e) {
+      ok("2048 × 2048 part-based .tses file imports into a fresh worker and stays inside the 1,024 MiB budget", false, String(e.message || e).slice(0, 200));
+    }
+    await fCtx.close();
   }
   const overHeader = await page.evaluate(async () => {
     try {
@@ -703,7 +731,7 @@ try {
   ok("part-based .tses export over the 512 MiB budget is refused before any snapshot is encoded",
     overHeader.refused && /session export refused/.test(overHeader.message) && /512 MiB \.tses export budget/.test(overHeader.message),
     overHeader.message);
-  numbers.sessionExport2048 = { export: exp2048 ? { name: exp2048.name, bytes: exp2048.size, headerBytes: exp2048.headerLen, currentBytes: exp2048.header.current, undoBytes: exp2048.header.undo, redoBytes: exp2048.header.redo, exportMs: exp2048.ms, peakWasmBytes: exp2048.peakWasmBytes, message: exp2048.message } : null, import: imp2048, overBudgetRefusal: overHeader.message, method: "Date.now() around the UI click/setInputFiles; page message timing is performance.now() around the worker staging; peak wasm = WebAssembly.Memory.buffer.byteLength high-water" };
+  numbers.sessionExport2048 = { export: exp2048 ? { name: exp2048.name, bytes: exp2048.size, headerBytes: exp2048.headerLen, currentBytes: exp2048.header.current, undoBytes: exp2048.header.undo, redoBytes: exp2048.header.redo, exportMs: exp2048.ms, peakWasmBytes: exp2048.peakWasmBytes, message: exp2048.message } : null, import: imp2048, freshWorkerImport: freshImp, overBudgetRefusal: overHeader.message, method: "Date.now() around the UI click/setInputFiles; page message timing is performance.now() around the worker staging; peak wasm = WebAssembly.Memory.buffer.byteLength high-water" };
   // 4096² refusal in the normal browser: the written plan is checked before
   // any core call, so the current 2048² terrain is untouched.
   const sumBeforeRefuse = await page.evaluate(() => window.__terrane.heightSum());

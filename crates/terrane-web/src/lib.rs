@@ -1239,13 +1239,18 @@ pub extern "C" fn tw_session_part() -> u32 {
         if !s.ready {
             return Err("no terrain yet: generate one first".to_string());
         }
-        let input = read_input(s)?;
+        let raw = std::mem::take(&mut s.input);
+        let input = parse_json(&raw)?;
+        drop(raw);
         let kind = input
             .get("kind")
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
         let index = input.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+        // Release the previous part's encoded bytes before encoding this one,
+        // so two 80 MiB parts are never held in wasm memory at the same time.
+        s.output = Vec::new();
         let project = match kind.as_str() {
             "current" => {
                 if index != 0 {
@@ -1334,8 +1339,13 @@ pub extern "C" fn tw_session_container_header() -> u32 {
 #[no_mangle]
 pub extern "C" fn tw_session_stage_begin() -> u32 {
     let r = with_state(|s| {
+        // Release the previous session's staging buffers and any output/input
+        // left over from an export or local save before the new snapshots are
+        // decoded, so no full copy is kept while the old state still lives.
         s.stage = Some(SessionStage::default());
         s.stage_target = None;
+        s.input = Vec::new();
+        s.output = Vec::new();
         Ok(json!({"ok": true, "message": "Session staging started"}))
     });
     finish_json(r)
@@ -1349,7 +1359,9 @@ pub extern "C" fn tw_session_stage_target() -> u32 {
         if s.stage.is_none() {
             return Err("no session load in progress; call session stage begin first".to_string());
         }
-        let input = read_input(s)?;
+        let raw = std::mem::take(&mut s.input);
+        let input = parse_json(&raw)?;
+        drop(raw);
         let kind = input
             .get("kind")
             .and_then(Value::as_str)
@@ -1385,8 +1397,19 @@ pub extern "C" fn tw_session_stage_part() -> u32 {
         if s.stage.is_none() {
             return Err("no session load in progress; call session stage begin first".to_string());
         }
-        let project = terrane_core::format::parse_project(&s.input)
+        // Free the per-part input copy as soon as it is parsed: the snapshot
+        // is decoded into its own project, so the encoded bytes are no longer
+        // needed for this part or any later one.
+        let raw = std::mem::take(&mut s.input);
+        let blob_len = raw.len();
+        let mut project = terrane_core::format::parse_project(&raw)
             .map_err(|e| format!("saved session snapshot is invalid: {e}"))?;
+        drop(raw);
+        // The derived sediment map is recomputed from the other maps at
+        // commit, so drop it while the snapshot waits in the staging area.
+        if !project.heightfield.maps.erosion.is_empty() {
+            project.heightfield.maps.sediment = Vec::new();
+        }
         let hf = &project.heightfield;
         if !(MIN_GRID..=MAX_GRID).contains(&hf.width) || hf.width != hf.height {
             return Err(format!(
@@ -1395,7 +1418,6 @@ pub extern "C" fn tw_session_stage_part() -> u32 {
             ));
         }
         let (w, h) = (hf.width, hf.height);
-        let blob_len = s.input.len();
         let stage = s
             .stage
             .as_mut()
@@ -1495,9 +1517,25 @@ pub extern "C" fn tw_session_commit() -> u32 {
                 redo.len()
             ));
         }
+        // Swap the staged session in first so the old terrain and snapshots are
+        // released before the derived sediment maps are rebuilt.
         s.project = project;
         s.undo = undo;
         s.redo = redo;
+        for p in std::iter::once(&mut s.project)
+            .chain(s.undo.iter_mut())
+            .chain(s.redo.iter_mut())
+        {
+            let hf = &mut p.heightfield;
+            if !hf.maps.erosion.is_empty() && hf.maps.sediment.is_empty() {
+                hf.maps.sediment = terrane_core::heightfield::sediment_map(
+                    &hf.maps.erosion,
+                    &hf.maps.deposition,
+                    &hf.maps.flow,
+                    hf.cells(),
+                );
+            }
+        }
         s.erosion_run = None;
         s.erosion_thermal = None;
         s.erosion_reports = serde_json::Map::new();
@@ -1565,7 +1603,7 @@ pub extern "C" fn tw_session_save() -> u32 {
 #[no_mangle]
 pub extern "C" fn tw_session_load() -> u32 {
     let r = with_state(|s| {
-        let bytes = s.input.clone();
+        let bytes = std::mem::take(&mut s.input);
         // Decode accepts up to MAX_UNDO steps per stack; trim below to the
         // undo limit of the restored grid.
         let (project, mut undo, mut redo, mut restored) = decode_session(&bytes, MAX_UNDO)?;
@@ -1907,6 +1945,46 @@ mod tests {
 
     fn out_name() -> String {
         with_state(|s| Ok(s.height().meta.name.clone())).unwrap()
+    }
+
+    #[test]
+    fn staged_parts_drop_and_rebuild_the_derived_sediment_map() {
+        let _guard = lock_tests();
+        send(r#"{"preset":"alpine","size":64,"seed":7,"name":"Maps"}"#);
+        assert_eq!(tw_new(), 0);
+        send(r#"{"hydraulic":{"droplets":200,"maxSteps":32,"seed":3}}"#);
+        assert_eq!(tw_erode(), 0);
+        let blob = part_blob("current", 0);
+        assert_eq!(tw_session_stage_begin(), 0);
+        assert_eq!(stage_part("current", 0, &blob), 0);
+        // While staged, the derived sediment map is released; the encoded
+        // parts keep the other maps and the input copy is released too.
+        with_state(|s| {
+            let p = s.stage.as_ref().unwrap().current.as_ref().unwrap();
+            assert!(p.heightfield.maps.sediment.is_empty());
+            assert!(!p.heightfield.maps.erosion.is_empty());
+            assert!(s.input.is_empty());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(tw_session_commit(), 0);
+        with_state(|s| {
+            let hf = &s.project.heightfield;
+            let cells = hf.cells();
+            let expect = terrane_core::heightfield::sediment_map(
+                &hf.maps.erosion,
+                &hf.maps.deposition,
+                &hf.maps.flow,
+                cells,
+            );
+            assert_eq!(hf.maps.sediment.len(), cells);
+            assert_eq!(hf.maps.sediment, expect);
+            Ok(())
+        })
+        .unwrap();
+        send("sediment");
+        assert_eq!(tw_map(), 0);
+        assert_eq!(out()["map"], "sediment");
     }
 
     #[test]

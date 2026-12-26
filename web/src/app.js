@@ -916,15 +916,21 @@ async function stageRecord(rec) {
   if (rec.legacy) return state.engine.sessionLoad(rec.blob);
   await state.engine.sessionStageBegin();
   try {
+    // Hand each snapshot over and drop the page's reference to it as soon as
+    // it is staged (the buffer is transferred to the worker), so the page does
+    // not keep every part of a large session in memory at once.
     await state.engine.sessionStageTarget("current", 0);
     await state.engine.sessionStagePart(rec.parts.current);
+    rec.parts.current = null;
     for (let i = 0; i < rec.parts.undo.length; i++) {
       await state.engine.sessionStageTarget("undo", i);
       await state.engine.sessionStagePart(rec.parts.undo[i]);
+      rec.parts.undo[i] = null;
     }
     for (let i = 0; i < rec.parts.redo.length; i++) {
       await state.engine.sessionStageTarget("redo", i);
       await state.engine.sessionStagePart(rec.parts.redo[i]);
+      rec.parts.redo[i] = null;
     }
     return await state.engine.sessionCommit();
   } catch (err) {
@@ -1051,6 +1057,9 @@ async function restoreLocalSession() {
   try {
     p.suppress = true;
     const t0 = performance.now();
+    const encoding = rec.parts
+      ? { current: rec.parts.current.byteLength, undo: rec.parts.undo.map((b) => b.byteLength), redo: rec.parts.redo.map((b) => b.byteLength) }
+      : null;
     const stats = await stageRecord(rec);
     await applyStats(stats);
     await sampleMemory();
@@ -1066,9 +1075,7 @@ async function restoreLocalSession() {
     p.droppedRedo = stats.restored ? stats.restored.droppedRedo : 0;
     p.grid = [stats.width, stats.height];
     p.error = "";
-    p.encoding = rec.parts
-      ? { current: rec.parts.current.byteLength, undo: rec.parts.undo.map((b) => b.byteLength), redo: rec.parts.redo.map((b) => b.byteLength) }
-      : null;
+    p.encoding = encoding;
     const cur = p.slots.find((x) => x.slot === p.slot);
     if (cur) p.slotName = cur.name;
     updatePersistUi();
@@ -1126,6 +1133,9 @@ async function applySlot(slot, opts = {}) {
   }
   try {
     const t0 = performance.now();
+    const encoding = rec.parts
+      ? { current: rec.parts.current.byteLength, undo: rec.parts.undo.map((b) => b.byteLength), redo: rec.parts.redo.map((b) => b.byteLength) }
+      : null;
     const stats = await stageRecord(rec);
     await applyStats(stats);
     await sampleMemory();
@@ -1141,9 +1151,7 @@ async function applySlot(slot, opts = {}) {
     p.droppedRedo = stats.restored ? stats.restored.droppedRedo : 0;
     p.grid = [stats.width, stats.height];
     p.error = "";
-    p.encoding = rec.parts
-      ? { current: rec.parts.current.byteLength, undo: rec.parts.undo.map((b) => b.byteLength), redo: rec.parts.redo.map((b) => b.byteLength) }
-      : null;
+    p.encoding = encoding;
     try { await setActiveSlot(slot); } catch (err) {}
     await refreshSlots();
     setMessage(`Loaded slot '${p.slotName}': ${stats.width}×${stats.height}, ${p.undo} undo / ${p.redo} redo (${rec.bytes.toLocaleString("en-US")} bytes) in ${p.restoreMs.toFixed(0)} ms`);
@@ -1368,11 +1376,17 @@ async function importSession(file) {
       if (header.bytes !== undefined && header.bytes !== byteLen) throw new Error(`saved session header says ${header.bytes} bytes but the file is ${byteLen} bytes`);
       let off = 12 + headerLen;
       const stageOne = async (kind, index, len) => {
-        const part = new Uint8Array(await file.slice(off, off + len).arrayBuffer());
+        let part = new Uint8Array(await file.slice(off, off + len).arrayBuffer());
         if (part.byteLength !== len) throw new Error(`saved session ${kind}[${index}] snapshot is truncated`);
         off += len;
         await state.engine.sessionStageTarget(kind, index);
-        await state.engine.sessionStagePart(part);
+        try {
+          // The buffer is transferred to the worker and then released, so a
+          // large file is never held in full on the page or in the worker JS.
+          await state.engine.sessionStagePart(part);
+        } finally {
+          part = null;
+        }
       };
       await state.engine.sessionStageBegin();
       await stageOne("current", 0, currentLen);
