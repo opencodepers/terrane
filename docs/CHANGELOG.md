@@ -5,6 +5,83 @@ All notable changes to Terrane are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 Terrane uses [Semantic Versioning](https://semver.org/).
 
+## [1.3.0-web.9] - 2026-12-26
+
+**Terrane Web: fresh-worker import is the quoted `.tses` import figure** at
+<https://opencodepers.github.io/terrane/> (tag `web-v1.3.0-web.9`).
+`terrane-core` stays 1.3.0; the `.tses` version 2 format and the wasm are
+unchanged. The 512 MiB per-slot budget, the pre-flight refusals, the 1,024 MiB
+grid budget and the closed 4096²/8192² limits are unchanged.
+
+### Changed
+
+- **Quoted import figure:** the docs now quote the **fresh-worker** `.tses`
+  import peak as the import number, **579.6 MiB (607,715,328 bytes)** in this
+  check run (was 579.6 MiB in 1.3.0-web.8). The same-worker
+  export-then-import stress case stays recorded as **996.3 MiB
+  (1,044,709,376 bytes)**, 27.7 MiB under the 1,024 MiB grid budget, and is
+  labelled as a stress case, not the quoted import number.
+- **Which number a user sees:** the page creates its Web Worker once per page
+  load (`const enginePromise = createEngine()` in `web/src/app.js`) and does
+  not recycle it. A user who opens or reloads the page and then imports a
+  `.tses` file gets a fresh worker and sees the fresh-worker figure; a user
+  who exports and then imports that file in the same tab without reloading
+  reuses the worker that ran the export and held the old session, and can
+  reach the same-worker figure. The two differ because wasm linear memory
+  never shrinks: the same worker keeps the high-water mark left by the export
+  and the old session, while a fresh worker starts empty.
+- **Checks:** browser check **69/69**. One check line added: the fresh-worker
+  import is the quoted `.tses` import figure, below the same-worker
+  export-then-import stress case and inside the 1,024 MiB budget. The
+  same-worker check text now labels it the export-then-import stress case.
+- **Sizes:** local release wasm **1,270,518 bytes** (1,241 KB), SHA-256
+  `b71986451903d460b915856162d922e137df72fedafb3f5abbef36fcd38be645`
+  (unchanged, no Rust change). Live Pages build: recorded after deploy (CI
+  Pages toolchain builds a larger wasm than the local release build).
+
+### Measured in the check (1.3.0-web.9)
+
+All peak wasm figures are the high-water mark of
+`WebAssembly.Memory.buffer.byteLength`, sampled after every worker call in
+headless Chromium with SwiftShader (software GL).
+
+- **2048² `.tses` export:** 419,431,822 bytes (header 170 bytes +
+  83,886,328 current + 4 × 83,886,328 undo parts, 0 dropped); export
+  5,851 ms wall (page worker encode 1,526 ms); peak **594.8 MiB
+  (623,640,576 bytes)**.
+- **2048² `.tses` import, fresh worker (quoted import figure):** new browser
+  context, new worker, empty IndexedDB; restored 2048×2048 with 4 undo / 0
+  redo, height sum 2,063,462.79 (saved 2,063,462.79); 13,024 ms wall (page
+  staging 8,483 ms); stored 419,431,640 bytes; peak **579.6 MiB
+  (607,715,328 bytes)**.
+- **2048² `.tses` import, same worker that ran the export (stress case):**
+  restored 4 undo / 0 redo, height sum 2,063,462.79 (before import
+  2,052,268.49); 4,574 ms wall (page staging 1,863 ms); stored 419,431,640
+  bytes; peak **996.3 MiB (1,044,709,376 bytes)**.
+- **2048² stored-slot memory test:** peak **610.8 MiB (640,483,328 bytes)**
+  with current + 4 map-bearing undo snapshots; stored 419,431,640 bytes =
+  83,886,328 current + 4 × 83,886,328 undo, 0 dropped; encode 1,061.1 ms,
+  IndexedDB writes 5,750.4 ms, reload restored 4 undo in 1,259 ms; JS heap
+  checkpoint sample 233.4 MiB (not a tracked peak).
+- **256² `.tses`:** export 524,846 bytes (header 134 bytes + 262,350 current +
+  262,350 undo); import 524,700 bytes stored, 1 undo; old version 1
+  single-blob copy (524,846 bytes) imported in 10 ms; bad and truncated files
+  refused with the terrain intact.
+- **Named slots:** 'Alpine ridge' 524,700 bytes, 'Island' 65,743 bytes; pick
+  by name restored 'Alpine ridge' in 92.4 ms; new slot 4 'Alpine copy'
+  524,700 bytes survived reload, deleting it switched to 'Alpine ridge';
+  legacy v1 record migrated to 'Slot 1' (524,846 bytes).
+- **Refusals:** over-budget export header (566,231,040 bytes) refused before
+  encoding; over-budget import header (566,231,227 bytes) refused before any
+  part was read; 4096×4096 refused by the memory plan (2,048 MiB > 1,024 MiB
+  budget) before allocation, height sum unchanged; capped-heap 4096² refusal
+  clean.
+- **Worker, 512², same settings:** 802.2 ms worker wall, 41 progress updates,
+  54 animation frames, 68.8 ms longest main-thread gap; one blocking worker
+  call 824.4 ms. Erosion code is unchanged since 1.3.0-web.4, so the spread
+  across runs is run-to-run variation. **No thread speedup is claimed. Worker
+  result: the freeze is gone, wall time unchanged.**
+
 ## [1.3.0-web.8] - 2026-12-26
 
 **Terrane Web: the `.tses` import peak is brought inside the 1,024 MiB grid

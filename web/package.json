@@ -1,6 +1,6 @@
 {
   "name": "terrane-web",
-  "version": "1.3.0-web.8",
+  "version": "1.3.0-web.9",
   "private": true,
   "type": "module",
   "description": "Browser app for Terrane: the repo's terrane-core generators, erosion, brush edits, maps and exporters in WebAssembly, a WebGL viewport and the Primer workspace.",
