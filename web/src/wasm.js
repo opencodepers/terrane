@@ -17,6 +17,9 @@ export async function loadEngine(url) {
 
   function writeInput(data) {
     const buf = typeof data === "string" ? encoder.encode(data) : data;
+    // Matches tw_input_ptr's cap in crates/terrane-web/src/lib.rs. Refuse
+    // larger writes instead of copying past the input buffer.
+    if (buf.length > 256 << 20) throw new Error(`input is ${buf.length} bytes, above the 256 MiB worker input cap`);
     const ptr = ex.tw_input_ptr(buf.length);
     new Uint8Array(memory(), ptr, buf.length).set(buf);
     return buf.length;
@@ -111,6 +114,26 @@ export async function loadEngine(url) {
     },
     loadProject(bytes) {
       return jsonCall(ex.tw_load_project, bytes);
+    },
+    sessionSave() {
+      writeInput("");
+      call(ex.tw_session_save());
+      const bytes = outputBytes();
+      // The blob carries its own JSON header with snapshot lengths and bytes.
+      let meta = null;
+      try {
+        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        const headerLen = view.getUint32(8, true);
+        meta = JSON.parse(decoder.decode(bytes.subarray(12, 12 + headerLen)));
+      } catch (e) {
+        meta = null;
+      }
+      return { bytes, meta };
+    },
+    sessionLoad(bytes) {
+      writeInput(bytes);
+      call(ex.tw_session_load());
+      return JSON.parse(outputText());
     },
     lastMessage: message,
   };

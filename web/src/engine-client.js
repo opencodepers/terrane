@@ -55,6 +55,8 @@ export async function createEngine(workerUrl = new URL("./engine-worker.js", imp
     exportMesh: (params) => call("exportMesh", params),
     saveProject: () => call("saveProject"),
     loadProject: (buf) => call("loadProject", buf),
+    sessionSave: () => call("sessionSave"),
+    sessionLoad: (buf) => call("sessionLoad", buf),
     terminate: () => worker.terminate(),
   };
 }

@@ -15,8 +15,12 @@ use terrane_core::heightfield::{Heightfield, Meta};
 use terrane_core::{erosion, maps, presets, Project};
 
 const MIN_GRID: usize = 64;
-const MAX_GRID: usize = 1024;
+const MAX_GRID: usize = 2048;
 const MAX_UNDO: usize = 8;
+/// Largest local session blob (header + project snapshots) the browser stores.
+const MAX_SESSION_BYTES: usize = 128 << 20;
+const SESSION_MAGIC: &[u8; 4] = b"TSES";
+const SESSION_VERSION: u32 = 1;
 
 struct State {
     project: Project,
@@ -600,7 +604,9 @@ pub extern "C" fn tw_version_len() -> usize {
 
 #[no_mangle]
 pub extern "C" fn tw_input_ptr(len: usize) -> *mut u8 {
-    let n = len.min(64 << 20);
+    // Big enough for a 128 MiB session blob plus headers; the page refuses
+    // larger inputs before they reach this buffer.
+    let n = len.min(256 << 20);
     with_state(|s| {
         s.input.clear();
         s.input.resize(n, 0);
@@ -806,6 +812,305 @@ pub extern "C" fn tw_load_project() -> u32 {
     finish_json(r)
 }
 
+fn snapshot_estimate(hf: &Heightfield) -> usize {
+    let cells = hf.cells();
+    let maps = hf.maps.erosion.len() == cells
+        && hf.maps.deposition.len() == cells
+        && hf.maps.flow.len() == cells
+        && hf.maps.wetness.len() == cells;
+    // The project encoder writes heights plus four maps (erosion, deposition,
+    // flow, wetness = 20 bytes/cell); sediment is re-derived on load. Add room
+    // for the JSON header and envelope.
+    cells * if maps { 20 } else { 4 } + 4096
+}
+
+/// Encode the worker's whole session (current terrain plus undo and redo
+/// stacks) into one blob: `TSES` + version + header length + JSON header +
+/// project blobs. Keeps the newest snapshots that fit `MAX_SESSION_BYTES`.
+fn encode_session(state: &State) -> Result<(Vec<u8>, Value), String> {
+    let current =
+        encode_project(&state.project).map_err(|e| format!("session save failed: {e}"))?;
+    if current.len() > MAX_SESSION_BYTES {
+        return Err(format!(
+            "session save failed: the current terrain needs {} bytes, above the {} MiB local save cap",
+            current.len(),
+            MAX_SESSION_BYTES >> 20
+        ));
+    }
+    // Leave room for the 12-byte prefix and the JSON header so the whole blob
+    // stays within MAX_SESSION_BYTES.
+    let budget = MAX_SESSION_BYTES - 4096;
+    let mut total = current.len();
+    if total > budget {
+        return Err(format!(
+            "session save failed: the current terrain needs {} bytes, above the {} MiB local save cap",
+            current.len(),
+            MAX_SESSION_BYTES >> 20
+        ));
+    }
+    // Undo: keep a suffix (newest steps), stored oldest first.
+    let mut undo_blobs: Vec<Vec<u8>> = Vec::new();
+    let mut dropped_undo = 0usize;
+    for (i, snap) in state.undo.iter().enumerate().rev() {
+        let est = snapshot_estimate(&snap.heightfield);
+        if est > budget - total {
+            dropped_undo = i + 1;
+            break;
+        }
+        match encode_project(snap) {
+            Ok(blob) if blob.len() <= budget - total => {
+                total += blob.len();
+                undo_blobs.push(blob);
+            }
+            _ => {
+                dropped_undo = i + 1;
+                break;
+            }
+        }
+    }
+    undo_blobs.reverse();
+    // Redo: nearest redo is the last element; keep a suffix, stored oldest first.
+    let mut redo_blobs: Vec<Vec<u8>> = Vec::new();
+    let mut dropped_redo = 0usize;
+    for (i, snap) in state.redo.iter().enumerate().rev() {
+        let est = snapshot_estimate(&snap.heightfield);
+        if est > budget - total {
+            dropped_redo = i + 1;
+            break;
+        }
+        match encode_project(snap) {
+            Ok(blob) if blob.len() <= budget - total => {
+                total += blob.len();
+                redo_blobs.push(blob);
+            }
+            _ => {
+                dropped_redo = i + 1;
+                break;
+            }
+        }
+    }
+    redo_blobs.reverse();
+    let mut header = json!({
+        "version": SESSION_VERSION,
+        "grid": [state.height().width, state.height().height],
+        "current": current.len(),
+        "undo": undo_blobs.iter().map(Vec::len).collect::<Vec<_>>(),
+        "redo": redo_blobs.iter().map(Vec::len).collect::<Vec<_>>(),
+        "bytes": total,
+        "droppedUndo": dropped_undo,
+        "droppedRedo": dropped_redo,
+        "undoLimit": state.undo_limit(),
+    });
+    // `bytes` is the whole blob size; the header holds that number, so settle
+    // its serialized length before assembling the blob.
+    let mut header_bytes = Vec::new();
+    for _ in 0..4 {
+        header_bytes = serde_json::to_vec(&header).map_err(|e| e.to_string())?;
+        let full = 12 + header_bytes.len() + total;
+        if header["bytes"].as_u64() == Some(full as u64) {
+            break;
+        }
+        header["bytes"] = json!(full);
+    }
+    let mut out = Vec::with_capacity(12 + header_bytes.len() + total);
+    out.extend_from_slice(SESSION_MAGIC);
+    out.extend_from_slice(&SESSION_VERSION.to_le_bytes());
+    out.extend_from_slice(&(header_bytes.len() as u32).to_le_bytes());
+    out.extend_from_slice(&header_bytes);
+    out.extend_from_slice(&current);
+    for blob in &undo_blobs {
+        out.extend_from_slice(blob);
+    }
+    for blob in &redo_blobs {
+        out.extend_from_slice(blob);
+    }
+    Ok((out, header))
+}
+
+fn decode_session(
+    bytes: &[u8],
+    undo_limit: usize,
+) -> Result<(Project, Vec<Project>, Vec<Project>, Value), String> {
+    if bytes.len() > MAX_SESSION_BYTES {
+        return Err(format!(
+            "saved session is {} bytes, above the {} MiB local save cap",
+            bytes.len(),
+            MAX_SESSION_BYTES >> 20
+        ));
+    }
+    if bytes.len() < 12 || &bytes[..4] != SESSION_MAGIC {
+        return Err("saved session is not a Terrane session blob".to_string());
+    }
+    let version = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+    if version != SESSION_VERSION {
+        return Err(format!("unsupported session version {version}"));
+    }
+    let header_len = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
+    if header_len == 0 || 12 + header_len > bytes.len() {
+        return Err("saved session header is truncated".to_string());
+    }
+    let header: Value = serde_json::from_slice(&bytes[12..12 + header_len])
+        .map_err(|e| format!("saved session header is invalid: {e}"))?;
+    let lens = |key: &str| -> Result<Vec<usize>, String> {
+        header
+            .get(key)
+            .and_then(Value::as_array)
+            .ok_or_else(|| format!("saved session header has no '{key}' list"))?
+            .iter()
+            .map(|v| {
+                v.as_u64()
+                    .map(|n| n as usize)
+                    .ok_or_else(|| format!("saved session '{key}' length is not a number"))
+            })
+            .collect()
+    };
+    let current_len = header
+        .get("current")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| "saved session header has no current snapshot".to_string())?
+        as usize;
+    let undo_lens = lens("undo")?;
+    let redo_lens = lens("redo")?;
+    if undo_lens.len() > MAX_UNDO || redo_lens.len() > MAX_UNDO {
+        return Err("saved session has more undo steps than the browser limit".to_string());
+    }
+    let mut cursor = 12 + header_len;
+    let end = bytes.len();
+    let mut take = |len: usize, what: &str| -> Result<Project, String> {
+        if len == 0 || cursor + len > end {
+            return Err(format!("saved session {what} snapshot is truncated"));
+        }
+        let blob = &bytes[cursor..cursor + len];
+        cursor += len;
+        let project = terrane_core::format::parse_project(blob)
+            .map_err(|e| format!("saved session {what} snapshot is invalid: {e}"))?;
+        let hf = &project.heightfield;
+        if !(MIN_GRID..=MAX_GRID).contains(&hf.width) || hf.width != hf.height {
+            return Err(format!(
+                "saved session {what} grid {}x{} is outside the browser build limit ({MIN_GRID}..={MAX_GRID})",
+                hf.width, hf.height
+            ));
+        }
+        Ok(project)
+    };
+    let current = take(current_len, "current")?;
+    let (w, h) = (current.heightfield.width, current.heightfield.height);
+    let mut undo = Vec::with_capacity(undo_lens.len());
+    for (i, &len) in undo_lens.iter().enumerate() {
+        let p = take(len, &format!("undo[{i}]"))?;
+        if p.heightfield.width != w || p.heightfield.height != h {
+            return Err("saved session undo snapshot has a different grid".to_string());
+        }
+        undo.push(p);
+    }
+    let mut redo = Vec::with_capacity(redo_lens.len());
+    for (i, &len) in redo_lens.iter().enumerate() {
+        let p = take(len, &format!("redo[{i}]"))?;
+        if p.heightfield.width != w || p.heightfield.height != h {
+            return Err("saved session redo snapshot has a different grid".to_string());
+        }
+        redo.push(p);
+    }
+    if cursor != end {
+        return Err("saved session has trailing bytes".to_string());
+    }
+    if undo.len() > undo_limit {
+        undo.drain(..undo.len() - undo_limit);
+    }
+    if redo.len() > undo_limit {
+        redo.drain(..redo.len() - undo_limit);
+    }
+    let restored = json!({
+        "bytes": bytes.len(),
+        "undo": undo.len(),
+        "redo": redo.len(),
+        "droppedUndo": header.get("droppedUndo").and_then(Value::as_u64).unwrap_or(0),
+        "droppedRedo": header.get("droppedRedo").and_then(Value::as_u64).unwrap_or(0),
+    });
+    Ok((current, undo, redo, restored))
+}
+
+/// Serialize the worker's current terrain and undo/redo stacks for local
+/// storage. Binary output; the JSON header inside the blob reports the counts
+/// and bytes kept.
+#[no_mangle]
+pub extern "C" fn tw_session_save() -> u32 {
+    let r = with_state(|s| {
+        if !s.ready {
+            return Err("no terrain yet: generate one first".to_string());
+        }
+        if s.erosion_run.is_some() || s.erosion_thermal.is_some() {
+            return Err("cannot save a session while an erosion run is active".to_string());
+        }
+        let (bytes, header) = encode_session(s)?;
+        let bytes_len = bytes.len();
+        let undo = s.undo.len();
+        let redo = s.redo.len();
+        s.output = bytes;
+        s.message = format!(
+            "Session saved ({} bytes, undo {} kept of {}, redo {} kept of {})",
+            bytes_len,
+            header["undo"].as_array().map(|a| a.len()).unwrap_or(0),
+            undo,
+            header["redo"].as_array().map(|a| a.len()).unwrap_or(0),
+            redo
+        );
+        Ok(())
+    });
+    match r {
+        Some(()) => 0,
+        None => 1,
+    }
+}
+
+/// Restore a session blob written by `tw_session_save`. Validates every
+/// snapshot before replacing the current terrain and undo/redo stacks.
+#[no_mangle]
+pub extern "C" fn tw_session_load() -> u32 {
+    let r = with_state(|s| {
+        let bytes = s.input.clone();
+        // Decode accepts up to MAX_UNDO steps per stack; trim below to the
+        // undo limit of the restored grid.
+        let (project, mut undo, mut redo, mut restored) = decode_session(&bytes, MAX_UNDO)?;
+        let limit = if project.heightfield.cells() > 256 * 256 {
+            MAX_UNDO / 2
+        } else {
+            MAX_UNDO
+        };
+        if undo.len() > limit {
+            undo.drain(..undo.len() - limit);
+        }
+        if redo.len() > limit {
+            redo.drain(..redo.len() - limit);
+        }
+        if let Some(obj) = restored.as_object_mut() {
+            obj.insert("undo".to_string(), json!(undo.len()));
+            obj.insert("redo".to_string(), json!(redo.len()));
+        }
+        s.project = project;
+        s.undo = undo;
+        s.redo = redo;
+        s.erosion_run = None;
+        s.erosion_thermal = None;
+        s.erosion_reports = serde_json::Map::new();
+        s.ready = true;
+        s.message = format!(
+            "Restored local save: {}x{}, {} undo, {} redo ({} bytes)",
+            s.height().width,
+            s.height().height,
+            s.undo.len(),
+            s.redo.len(),
+            bytes.len()
+        );
+        let mut out = s.stats();
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert("restored".to_string(), restored);
+        }
+        Ok(out)
+    });
+    finish_json(r)
+}
+
 #[no_mangle]
 pub extern "C" fn tw_stats() -> u32 {
     let r = with_state(|s| Ok(s.stats()));
@@ -852,8 +1157,15 @@ mod tests {
             .unwrap()
     }
 
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn lock_tests() -> std::sync::MutexGuard<'static, ()> {
+        TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     #[test]
     fn generate_brush_undo_erosion_and_exports_work() {
+        let _guard = lock_tests();
         send(r#"{"preset":"alpine","size":64,"seed":7,"name":"Test"}"#);
         assert_eq!(tw_new(), 0);
         let st = out();
@@ -917,5 +1229,91 @@ mod tests {
         assert_eq!(tw_load_project(), 0);
         assert_eq!(out()["name"], "Test");
         assert_eq!(out()["width"], 64);
+    }
+
+    #[test]
+    fn session_roundtrip_keeps_terrain_and_undo_stacks() {
+        let _guard = lock_tests();
+        send(r#"{"preset":"alpine","size":64,"seed":7,"name":"Session"}"#);
+        assert_eq!(tw_new(), 0);
+        send(r#"{"tool":"raise","x":0.4,"y":0.5,"radius":0.2,"strength":0.7}"#);
+        assert_eq!(tw_brush(), 0);
+        send(r#"{"tool":"lower","x":0.6,"y":0.5,"radius":0.2,"strength":0.5}"#);
+        assert_eq!(tw_brush(), 0);
+        assert_eq!(tw_undo(), 0);
+        let current_heights = with_state(|s| Ok(s.height().data.clone())).unwrap();
+        let current_undo = with_state(|s| Ok((s.undo.len(), s.redo.len()))).unwrap();
+        assert_eq!(current_undo, (1, 1));
+
+        assert_eq!(tw_session_save(), 0);
+        let blob = with_state(|s| Ok(s.output.clone())).unwrap();
+        assert_eq!(&blob[..4], b"TSES");
+        let header_len = u32::from_le_bytes([blob[8], blob[9], blob[10], blob[11]]) as usize;
+        let header: Value = serde_json::from_slice(&blob[12..12 + header_len]).unwrap();
+        assert_eq!(header["bytes"].as_u64().unwrap() as usize, blob.len());
+        assert_eq!(header["undo"].as_array().unwrap().len(), 1);
+        assert_eq!(header["redo"].as_array().unwrap().len(), 1);
+        numbers_only(&header);
+
+        // Change the live state, then restore the saved session over it.
+        send(r#"{"preset":"island","size":128,"seed":3,"name":"Other"}"#);
+        assert_eq!(tw_new(), 0);
+        with_state(|s| {
+            s.input = blob.clone();
+            Ok(())
+        });
+        assert_eq!(tw_session_load(), 0);
+        let st = out();
+        assert_eq!(st["name"], "Session");
+        assert_eq!(st["width"], 64);
+        assert_eq!(st["undo"], 1);
+        assert_eq!(st["redo"], 1);
+        assert_eq!(
+            st["restored"]["bytes"].as_u64().unwrap() as usize,
+            blob.len()
+        );
+        let restored_heights = with_state(|s| Ok(s.height().data.clone())).unwrap();
+        assert_eq!(restored_heights, current_heights);
+        assert_eq!(tw_undo(), 0);
+        assert_eq!(tw_redo(), 0);
+        let redone_heights = with_state(|s| Ok(s.height().data.clone())).unwrap();
+        assert_eq!(redone_heights, current_heights);
+
+        // Corrupt or truncated blobs are rejected without replacing the state.
+        let mut bad = blob.clone();
+        bad.truncate(blob.len() - 8);
+        with_state(|s| {
+            s.input = bad;
+            Ok(())
+        });
+        assert_eq!(tw_session_load(), 1);
+        assert!(with_state(|s| Ok(s.message.clone()))
+            .unwrap()
+            .contains("truncated"));
+        with_state(|s| {
+            s.input = b"not a session".to_vec();
+            Ok(())
+        });
+        assert_eq!(tw_session_load(), 1);
+        assert_eq!(out_name(), "Session");
+    }
+
+    fn numbers_only(header: &Value) {
+        assert!(header["bytes"].as_u64().unwrap() > 4096);
+        assert_eq!(header["grid"][0], 64);
+    }
+
+    fn out_name() -> String {
+        with_state(|s| Ok(s.height().meta.name.clone())).unwrap()
+    }
+
+    #[test]
+    fn grid_limit_is_2048_and_larger_is_rejected() {
+        let _guard = lock_tests();
+        send(r#"{"preset":"alpine","size":2050,"seed":7}"#);
+        assert_eq!(tw_new(), 1);
+        assert!(with_state(|s| Ok(s.message.clone()))
+            .unwrap()
+            .contains("64..=2048"));
     }
 }

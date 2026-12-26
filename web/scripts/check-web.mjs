@@ -142,8 +142,8 @@ try {
     st0.coreVersion === "1.3.0" && st0.backend === "WebGL 2" && st0.gridW === 256 && st0.cells === 65536 && st0.wasmBytes > 500000,
     `core ${st0.coreVersion}, wasm ${st0.wasmBytes} bytes, ${st0.backend}, ${st0.gridW}×${st0.gridH}, cells ${st0.cells}`);
   ok("status line names solver version, grid, renderer backend and limits",
-    /Terrane core 1\.3\.0/.test(statusLine) && /256×256/.test(statusLine) && /WebGL 2/.test(statusLine) && /limits: grid 64–1024/.test(statusLine) && /Web Worker/.test(statusLine),
-    statusLine.replace(/\s+/g, " ").slice(0, 190));
+    /Terrane core 1\.3\.0/.test(statusLine) && /256×256/.test(statusLine) && /WebGL 2/.test(statusLine) && /limits: grid 64–2048/.test(statusLine) && /Web Worker/.test(statusLine) && /saved locally \(IndexedDB/.test(statusLine),
+    statusLine.replace(/\s+/g, " ").slice(0, 240));
   ok("terrain viewport draws real pixels", px0 && px0.mean > 4 && px0.bright > 100, px0 ? `mean ${px0.mean.toFixed(2)}, bright ${px0.bright} of ${px0.width}×${px0.height}` : "no pixels");
   await page.screenshot({ path: path.join(CHECKS, "desktop-dark-1440.png") });
 
@@ -274,6 +274,47 @@ try {
   const redo2 = await page.evaluate(() => window.__terrane.heightSum());
   ok("redo replays history in order: erosion state, then the brush stroke", Math.abs(redo1 - before) < 1e-4 && Math.abs(redo2 - afterSum) < 1e-4 && Math.abs(redo2 - before) > 1e-4,
     `height sum ${redo1.toFixed(2)} → ${redo2.toFixed(2)} (painted was ${afterSum.toFixed(2)})`);
+
+  // -------------------------------------- Local persistence across a reload
+  section("Local persistence (IndexedDB) across a page reload");
+  const persisted = await waitStats(page, () => {
+    const s = window.__terrane.status();
+    return s.persist.state === "saved" && s.persist.bytes > 0 && s.persist.undo === s.stats.undo && s.persist.redo === s.stats.redo && s.stats.undo >= 1;
+  }, 30000);
+  const sumBeforeReload = await page.evaluate(() => window.__terrane.heightSum());
+  const undoBeforeReload = persisted.stats.undo;
+  ok("local save writes the terrain and undo/redo stacks to IndexedDB",
+    persisted.persist.saves >= 1 && persisted.persist.bytes > 100000 && persisted.persist.undo === persisted.stats.undo && persisted.persist.redo === persisted.stats.redo && persisted.persist.undo >= 1,
+    `${persisted.persist.bytes.toLocaleString("en-US")} bytes, ${persisted.persist.undo} undo / ${persisted.persist.redo} redo snapshots, encode ${persisted.persist.saveMs.toFixed(1)} ms, IndexedDB put ${persisted.persist.idbMs.toFixed(1)} ms, ${persisted.persist.saves} saves so far`);
+  const persistSmall = { ...persisted.persist };
+  await page.reload({ waitUntil: "load" });
+  await page.waitForFunction(() => {
+    const s = window.__terrane && window.__terrane.status();
+    return s && s.ready && s.persist.state === "restored";
+  }, null, { timeout: 60000 });
+  const restored = await page.evaluate(() => window.__terrane.status());
+  const sumRestored = await page.evaluate(() => window.__terrane.heightSum());
+  ok("page reload restores the terrain from IndexedDB",
+    restored.gridW === 256 && restored.cells === 65536 && restored.stats.name === "Terrane" && restored.stats.hasMaps && Math.abs(sumRestored - sumBeforeReload) < 1e-3 && /^Restored locally saved terrain/.test(restored.message),
+    `restored ${restored.gridW}×${restored.gridH}, ${restored.persist.bytes.toLocaleString("en-US")} bytes in ${restored.persist.restoreMs.toFixed(0)} ms, height sum ${sumRestored.toFixed(3)} (was ${sumBeforeReload.toFixed(3)}), message: ${restored.message.slice(0, 80)}`);
+  ok("page reload restores the undo and redo history",
+    restored.persist.undo === persistSmall.undo && restored.persist.redo === persistSmall.redo && restored.stats.undo === undoBeforeReload,
+    `${restored.stats.undo} undo / ${restored.stats.redo} redo after reload (had ${persistSmall.undo} / ${persistSmall.redo})`);
+  const beforeUndoReload = await page.evaluate(() => window.__terrane.heightSum());
+  await page.click("#btn-undo");
+  await page.waitForFunction((p) => { const s = window.__terrane.status(); return s.stats.undo === p - 1 && !s.busy; }, undoBeforeReload);
+  const afterUndoReload = await page.evaluate(() => window.__terrane.heightSum());
+  ok("undo after reload works on the restored undo stack",
+    Math.abs(afterUndoReload - beforeUndoReload) > 1e-4 && Math.abs(afterUndoReload - redo1) < 1e-2,
+    `height sum ${beforeUndoReload.toFixed(2)} → ${afterUndoReload.toFixed(2)} (redo state was ${redo1.toFixed(2)}), undo now ${(await page.evaluate(() => window.__terrane.status())).stats.undo}`);
+  numbers.persist256 = {
+    bytes: persistSmall.bytes,
+    undo: persistSmall.undo,
+    redo: persistSmall.redo,
+    encodeMs: Number(persistSmall.saveMs.toFixed(1)),
+    idbPutMs: Number(persistSmall.idbMs.toFixed(1)),
+    restoreMs: Number(restored.persist.restoreMs.toFixed(1)),
+  };
 
   // Exports through the real Export panel.
   await page.click('.tw-rail-btn[data-panel="export"]');
@@ -433,6 +474,136 @@ try {
   ok("1024 × 1024 map raster arrives from the worker", map1024.mapBytes === 1024 * 1024 * 4 && map1024.mapW === 1024,
     `${map1024.mapW}×${map1024.mapW}, ${map1024.mapBytes.toLocaleString("en-US")} bytes, msg "${map1024.message.slice(0, 60)}", err ${map1024.lastError}`);
   numbers.grid1024 = { cells: st1024.cells, generateMs: Number(st1024.lastMs.toFixed(1)), mapBytes: map1024.mapBytes };
+  await page.click('.tw-view-tab[data-view="terrain"]');
+
+  // ---------------------------------- 2048 grid: memory plan in web/README.md
+  section("Raised ceiling: 2048 × 2048 with the documented memory plan");
+  await page.click('.tw-rail-btn[data-panel="generate"]');
+  await page.selectOption("#gen-preset", "alpine");
+  await page.selectOption("#gen-size", "2048");
+  await setNumber(page, "gen-seed", 7);
+  await page.click("#btn-generate");
+  const st2048 = await waitStats(page, () => /^Generated 2048/.test(window.__terrane.status().message) && window.__terrane.status().gridW === 2048, 240000);
+  await page.click('.tw-view-tab[data-view="terrain"]');
+  await page.waitForTimeout(250);
+  const px2048 = await page.evaluate(() => window.__terrane.renderNow());
+  await page.screenshot({ path: path.join(CHECKS, "desktop-2048-1440.png") });
+  ok("2048 × 2048 generation and 3D view work", st2048.worker === true && st2048.cells === 4194304 && st2048.stats.seed === 7 && px2048 && px2048.mean > 5,
+    `2048×2048 (4,194,304 cells) generated in ${st2048.lastMs.toFixed(0)} ms, view mean ${px2048 ? px2048.mean.toFixed(2) : "?"}`);
+  await page.click('.tw-view-tab[data-view="map"]');
+  let map2048 = null;
+  try {
+    await waitStats(page, () => window.__terrane.status().mapW === 2048, 60000);
+  } catch (e) {}
+  map2048 = await page.evaluate(() => window.__terrane.status());
+  ok("2048 × 2048 map raster arrives from the worker", map2048.mapBytes === 2048 * 2048 * 4 && map2048.mapW === 2048,
+    `${map2048.mapW}×${map2048.mapW}, ${map2048.mapBytes.toLocaleString("en-US")} bytes, msg "${map2048.message.slice(0, 60)}", err ${map2048.lastError}`);
+  // One brush dab and one small erosion run on 2048².
+  await page.click('.tw-rail-btn[data-panel="brush"]');
+  await page.selectOption("#map-kind", "shaded");
+  await page.waitForTimeout(300);
+  const b2048Before = await page.evaluate(() => window.__terrane.heightSum());
+  const p2048 = await page.evaluate(() => window.__terrane.viewportPoint(0.5, 0.5));
+  await page.mouse.move(p2048.x, p2048.y);
+  await page.mouse.down();
+  await page.mouse.up();
+  await page.waitForFunction((b) => {
+    const s = window.__terrane.status();
+    return s.stats.undo >= 1 && Math.abs(window.__terrane.heightSum() - b) > 0.001 && !s.lastError;
+  }, b2048Before, { timeout: 30000 });
+  const b2048 = await page.evaluate(() => window.__terrane.status());
+  const b2048After = await page.evaluate(() => window.__terrane.heightSum());
+  ok("2048 × 2048 brush dab edits heights and adds an undo step", Math.abs(b2048After - b2048Before) > 0.001 && b2048.stats.undo >= 1,
+    `height sum ${b2048Before.toFixed(2)} → ${b2048After.toFixed(2)}, undo ${b2048.stats.undo}, ${b2048.lastMs.toFixed(0)} ms`);
+  await page.click('.tw-rail-btn[data-panel="erosion"]');
+  await setNumber(page, "ero-droplets", 2000);
+  await setNumber(page, "ero-titer", 2);
+  await setNumber(page, "ero-seed", 7);
+  await page.click("#btn-erode");
+  const ero2048 = await waitStats(page, () => /^Erosion done/.test(window.__terrane.status().message) && window.__terrane.status().stats.hasMaps, 240000);
+  const sum2048 = await page.evaluate(() => window.__terrane.heightSum());
+  ok("2048 × 2048 erosion runs terrane-core and stores maps", ero2048.stats.hasMaps && ero2048.stats.erosion.hydraulic.droplets === 2000 && ero2048.stats.undo >= 2,
+    `2,000 droplets + 2 thermal iterations in ${ero2048.lastMs.toFixed(0)} ms, max erosion ${Number(ero2048.stats.maxErosion).toFixed(4)}, undo ${ero2048.stats.undo}`);
+  // Persist the 2048² session: the 128 MiB cap drops the oldest snapshot.
+  let saved2048 = null;
+  try {
+    saved2048 = await waitStats(page, () => {
+      const s = window.__terrane.status();
+      return s.persist.state === "saved" && s.persist.grid && s.persist.grid[0] === 2048 && s.persist.undo === s.stats.undo && s.persist.redo === s.stats.redo && s.stats.hasMaps;
+    }, 120000);
+  } catch (e) { saved2048 = await page.evaluate(() => window.__terrane.status()); }
+  ok("2048 × 2048 session saves under the 128 MiB cap with undo and redo intact",
+    saved2048.persist.state === "saved" && saved2048.persist.bytes > 100 * 1024 * 1024 && saved2048.persist.bytes <= 128 * 1024 * 1024 && saved2048.persist.undo === saved2048.stats.undo && saved2048.persist.droppedUndo === 0,
+    `${saved2048.persist.state}, ${Number(saved2048.persist.bytes).toLocaleString("en-US")} bytes, ${saved2048.persist.undo} undo kept, ${saved2048.persist.droppedUndo} oldest undo dropped, encode ${saved2048.persist.saveMs.toFixed(0)} ms, IndexedDB put ${saved2048.persist.idbMs.toFixed(0)} ms`);
+  await page.reload({ waitUntil: "load" });
+  await page.waitForFunction(() => {
+    const s = window.__terrane && window.__terrane.status();
+    return s && s.ready && s.persist.state === "restored";
+  }, null, { timeout: 120000 });
+  const restored2048 = await page.evaluate(() => window.__terrane.status());
+  const sumRestored2048 = await page.evaluate(() => window.__terrane.heightSum());
+  ok("2048 × 2048 reload restores the terrain from the local save",
+    restored2048.gridW === 2048 && restored2048.stats.hasMaps && Math.abs(sumRestored2048 - sum2048) < 1e-2 && restored2048.persist.undo === saved2048.persist.undo,
+    `restored ${restored2048.gridW}×${restored2048.gridH} with ${restored2048.stats.undo} undo in ${restored2048.persist.restoreMs.toFixed(0)} ms, height sum ${sumRestored2048.toFixed(2)} (was ${sum2048.toFixed(2)})`);
+  // A brush dab after reload snapshots the map-bearing terrain (80 MiB); with
+  // the 80 MiB current terrain that is 160 MiB, over the 128 MiB cap, so older
+  // undo snapshots must be dropped and reported.
+  await page.click('.tw-rail-btn[data-panel="brush"]');
+  await page.click('.tw-view-tab[data-view="map"]');
+  await page.selectOption("#map-kind", "shaded");
+  try {
+    await waitStats(page, () => window.__terrane.status().mapW === 2048 && window.__terrane.status().mapBytes === 2048 * 2048 * 4, 60000);
+  } catch (e) {}
+  await page.waitForTimeout(300);
+  const capBefore = await page.evaluate(() => window.__terrane.heightSum());
+  const pCap = await page.evaluate(() => window.__terrane.viewportPoint(0.45, 0.5));
+  await page.mouse.move(pCap.x, pCap.y);
+  await page.mouse.down();
+  await page.mouse.up();
+  await page.waitForFunction((b) => {
+    const s = window.__terrane.status();
+    return s.stats.undo >= 3 && Math.abs(window.__terrane.heightSum() - b) > 0.001 && !s.lastError;
+  }, capBefore, { timeout: 30000 });
+  const afterCapDab = await page.evaluate(() => window.__terrane.heightSum());
+  let capped = null;
+  try {
+    capped = await waitStats(page, () => {
+      const s = window.__terrane.status();
+      return s.persist.state === "saved" && s.persist.grid && s.persist.grid[0] === 2048 && s.persist.undo === s.stats.undo && s.persist.droppedUndo >= 1;
+    }, 120000);
+  } catch (e) { capped = await page.evaluate(() => window.__terrane.status()); }
+  ok("2048 × 2048 session over the 128 MiB cap drops older undo snapshots and says so",
+    capped.persist.state === "saved" && capped.persist.bytes <= 128 * 1024 * 1024 && capped.persist.droppedUndo >= 1 && capped.persist.bytes >= 80 * 1024 * 1024,
+    `${Number(capped.persist.bytes).toLocaleString("en-US")} bytes, ${capped.persist.undo} undo kept, ${capped.persist.droppedUndo} oldest undo dropped, encode ${capped.persist.saveMs.toFixed(0)} ms, IndexedDB put ${capped.persist.idbMs.toFixed(0)} ms`);
+  await page.reload({ waitUntil: "load" });
+  await page.waitForFunction(() => {
+    const s = window.__terrane && window.__terrane.status();
+    return s && s.ready && s.persist.state === "restored";
+  }, null, { timeout: 120000 });
+  const restoredCap = await page.evaluate(() => window.__terrane.status());
+  const sumCap = await page.evaluate(() => window.__terrane.heightSum());
+  ok("2048 × 2048 reload after the cap drop restores the terrain",
+    restoredCap.gridW === 2048 && restoredCap.persist.undo === capped.persist.undo && Math.abs(sumCap - afterCapDab) < 1e-2,
+    `restored with ${restoredCap.stats.undo} undo in ${restoredCap.persist.restoreMs.toFixed(0)} ms, height sum ${sumCap.toFixed(2)} (was ${afterCapDab.toFixed(2)})`);
+  numbers.grid2048 = {
+    cells: st2048.cells,
+    generateMs: Number(st2048.lastMs.toFixed(1)),
+    brushMs: Number(b2048.lastMs.toFixed(1)),
+    erodeMs: Number(ero2048.lastMs.toFixed(1)),
+    droplets: 2000,
+    thermalIterations: 2,
+    mapBytes: map2048.mapBytes,
+    persistBytes: saved2048.persist.bytes,
+    persistKeptUndo: saved2048.persist.undo,
+    persistDroppedUndo: saved2048.persist.droppedUndo,
+    persistEncodeMs: Number(saved2048.persist.saveMs.toFixed(1)),
+    persistIdbPutMs: Number(saved2048.persist.idbMs.toFixed(1)),
+    restoreMs: Number(restored2048.persist.restoreMs.toFixed(1)),
+    capDropBytes: capped.persist.bytes,
+    capDropKeptUndo: capped.persist.undo,
+    capDropDroppedUndo: capped.persist.droppedUndo,
+    capDropRestoreMs: Number(restoredCap.persist.restoreMs.toFixed(1)),
+  };
   await page.click('.tw-view-tab[data-view="terrain"]');
   numbers.desktop = { wasmBytes: st0.wasmBytes, coreVersion: st0.coreVersion, openingGrid: `${st0.gridW}×${st0.gridH}`, cells: st0.cells };
   await dCtx.close();

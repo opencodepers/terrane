@@ -1,22 +1,22 @@
 {
   "app": "terrane-web",
-  "checkedAt": "2026-12-26T03:11:16.009Z",
+  "checkedAt": "2026-12-26T04:30:14.889Z",
   "node": "v24.22.1",
   "platform": "linux x64",
   "browser": "chromium 161.0.8219.4",
-  "passed": 37,
+  "passed": 49,
   "failed": 0,
-  "total": 37,
+  "total": 49,
   "results": [
     {
       "name": "boot: terrane-core 1.3.0 in WebAssembly, WebGL 2, 256×256 opening terrain",
       "ok": true,
-      "detail": "core 1.3.0, wasm 1216094 bytes, WebGL 2, 256×256, cells 65536"
+      "detail": "core 1.3.0, wasm 1243053 bytes, WebGL 2, 256×256, cells 65536"
     },
     {
       "name": "status line names solver version, grid, renderer backend and limits",
       "ok": true,
-      "detail": "Terrane core 1.3.0 (wasm32) grid 256×256 (65,536 cells) renderer WebGL 2 limits: grid 64–1024 · hydraulic + thermal erosion only (hydraulic waves report real progress) · core calls run in a "
+      "detail": "Terrane core 1.3.0 (wasm32) grid 256×256 (65,536 cells) renderer WebGL 2 local save: pending… limits: grid 64–2048 · hydraulic + thermal erosion only (hydraulic waves report real progress) · core calls run in a Web Worker · undo 8 steps · c"
     },
     {
       "name": "terrain viewport draws real pixels",
@@ -26,7 +26,7 @@
     {
       "name": "preset generator: island at 128² with seed 21",
       "ok": true,
-      "detail": "grid 128×128, cells 16384, mean 0.2121, 18 ms"
+      "detail": "grid 128×128, cells 16384, mean 0.2121, 17 ms"
     },
     {
       "name": "custom generator: ridged fBm at 128²",
@@ -36,12 +36,12 @@
     {
       "name": "alpine preset restored at 256²",
       "ok": true,
-      "detail": "64 ms, mean 0.4733"
+      "detail": "74 ms, mean 0.4733"
     },
     {
       "name": "hydraulic + thermal erosion runs terrane-core and stores maps",
       "ok": true,
-      "detail": "max erosion 0.1829, max flow 34.069, max sediment 0.1594, 113 ms"
+      "detail": "max erosion 0.1829, max flow 34.069, max sediment 0.1594, 108 ms"
     },
     {
       "name": "map view draws real flow and sediment maps from the core",
@@ -56,7 +56,7 @@
     {
       "name": "brush raise drag changes heights through apply_brush and adds undo steps",
       "ok": true,
-      "detail": "height sum 31015.34 → 32245.90, undo 2, 113 ms"
+      "detail": "height sum 31015.34 → 32245.90, undo 2, 2 ms"
     },
     {
       "name": "undo restores the pre-brush heights",
@@ -74,19 +74,39 @@
       "detail": "height sum 31015.34 → 32245.90 (painted was 32245.90)"
     },
     {
+      "name": "local save writes the terrain and undo/redo stacks to IndexedDB",
+      "ok": true,
+      "detail": "2,884,438 bytes, 2 undo / 0 redo snapshots, encode 10.2 ms, IndexedDB put 14.6 ms, 3 saves so far"
+    },
+    {
+      "name": "page reload restores the terrain from IndexedDB",
+      "ok": true,
+      "detail": "restored 256×256, 2,884,438 bytes in 59 ms, height sum 32245.899 (was 32245.899), message: Restored locally saved terrain: 256×256 (65,536 cells), 2 undo and 0 redo snapsh"
+    },
+    {
+      "name": "page reload restores the undo and redo history",
+      "ok": true,
+      "detail": "2 undo / 0 redo after reload (had 2 / 0)"
+    },
+    {
+      "name": "undo after reload works on the restored undo stack",
+      "ok": true,
+      "detail": "height sum 32245.90 → 31015.34 (redo state was 31015.34), undo now 1"
+    },
+    {
       "name": "PNG map export is a real PNG at the grid size",
       "ok": true,
-      "detail": "terrane-shaded.png, 164760 bytes, 256×256"
+      "detail": "terrane-shaded.png, 165488 bytes, 256×256"
     },
     {
       "name": "PNG viewport snapshot downloads a PNG",
       "ok": true,
-      "detail": "terrane-map-shaded.png, 388484 bytes"
+      "detail": "terrane-terrain.png, 406915 bytes"
     },
     {
       "name": "OBJ mesh export comes from terrane-core's OBJ writer",
       "ok": true,
-      "detail": "9,033,675 bytes, 65536 vertices"
+      "detail": "9,030,913 bytes, 65536 vertices"
     },
     {
       "name": "STL mesh export is a valid binary STL",
@@ -101,12 +121,12 @@
     {
       "name": "saved .terrane project opens again through the core project reader",
       "ok": true,
-      "detail": "message: Opened 1798254666864-Terrane.terrane: 256×256, 65,536 cells, project schema v2"
+      "detail": "message: Opened 1798259242771-Terrane.terrane: 256×256, 65,536 cells, project schema v2"
     },
     {
       "name": "status dialog states what works, what is missing and what is untested",
       "ok": true,
-      "detail": "2498 characters"
+      "detail": "2997 characters"
     },
     {
       "name": "theme toggles dark and light Primer colours",
@@ -126,17 +146,17 @@
     {
       "name": "terrane-core runs in a Web Worker and generates 512²",
       "ok": true,
-      "detail": "worker true, 512×512, 222 ms"
+      "detail": "worker true, 512×512, 329 ms"
     },
     {
       "name": "status line names the Web Worker limit",
       "ok": true,
-      "detail": "limits: grid 64–1024 · hydraulic + thermal erosion only (hydraulic waves report real progress) · core calls run in a Web"
+      "detail": "limits: grid 64–2048 · hydraulic + thermal erosion only (hydraulic waves report real progress) · core calls run in a Web"
     },
     {
       "name": "busy label is shown and the theme button still works during erosion",
       "ok": true,
-      "detail": "busy \"Running hydraulic and thermal erosion… · hydraulic 2,560 / 20,000 droplets (12%)\", theme dark → light"
+      "detail": "busy \"Running hydraulic and thermal erosion… · hydraulic 1,536 / 20,000 droplets (7%) \", theme dark → light"
     },
     {
       "name": "core progress is real: monotonic droplet/wave counts from HydraulicErosion reach 20,000 droplets in 40 waves",
@@ -146,17 +166,57 @@
     {
       "name": "erosion at 512² (20,000 droplets, 12 thermal iterations) keeps the page responsive",
       "ok": true,
-      "detail": "573 ms wall, 40 animation frames during the run, longest main-thread gap 69 ms, max erosion 0.1357"
+      "detail": "683 ms wall, 43 animation frames during the run, longest main-thread gap 113 ms, max erosion 0.1357"
     },
     {
       "name": "raised ceiling: 1024 × 1024 generation and 3D view work",
       "ok": true,
-      "detail": "1024×1024 (1,048,576 cells) generated in 914 ms, view mean 46.05"
+      "detail": "1024×1024 (1,048,576 cells) generated in 1211 ms, view mean 46.05"
     },
     {
       "name": "1024 × 1024 map raster arrives from the worker",
       "ok": true,
       "detail": "1024×1024, 4,194,304 bytes, msg \"Generated 1024×1024 (1,048,576 cells) with Terrane core 1.3.\", err "
+    },
+    {
+      "name": "2048 × 2048 generation and 3D view work",
+      "ok": true,
+      "detail": "2048×2048 (4,194,304 cells) generated in 5059 ms, view mean 46.04"
+    },
+    {
+      "name": "2048 × 2048 map raster arrives from the worker",
+      "ok": true,
+      "detail": "2048×2048, 16,777,216 bytes, msg \"Generated 2048×2048 (4,194,304 cells) with Terrane core 1.3.\", err "
+    },
+    {
+      "name": "2048 × 2048 brush dab edits heights and adds an undo step",
+      "ok": true,
+      "detail": "height sum 1985098.20 → 1996294.13, undo 1, 4101 ms"
+    },
+    {
+      "name": "2048 × 2048 erosion runs terrane-core and stores maps",
+      "ok": true,
+      "detail": "2,000 droplets + 2 thermal iterations in 2716 ms, max erosion 0.0050, undo 2"
+    },
+    {
+      "name": "2048 × 2048 session saves under the 128 MiB cap with undo and redo intact",
+      "ok": true,
+      "detail": "saved, 117,441,340 bytes, 2 undo kept, 0 oldest undo dropped, encode 544 ms, IndexedDB put 1395 ms"
+    },
+    {
+      "name": "2048 × 2048 reload restores the terrain from the local save",
+      "ok": true,
+      "detail": "restored 2048×2048 with 2 undo in 977 ms, height sum 1996294.05 (was 1996294.05)"
+    },
+    {
+      "name": "2048 × 2048 session over the 128 MiB cap drops older undo snapshots and says so",
+      "ok": true,
+      "detail": "83,886,474 bytes, 0 undo kept, 3 oldest undo dropped, encode 447 ms, IndexedDB put 862 ms"
+    },
+    {
+      "name": "2048 × 2048 reload after the cap drop restores the terrain",
+      "ok": true,
+      "detail": "restored with 0 undo in 552 ms, height sum 2007489.97 (was 2007489.97)"
     },
     {
       "name": "phone: boots at 390 px with WebGL and a real terrain",
@@ -171,7 +231,7 @@
     {
       "name": "phone: real brush drag and undo work",
       "ok": true,
-      "detail": "height sum 31017.94 → 31365.43 → undo 31017.94"
+      "detail": "height sum 31017.94 → 31539.17 → undo 31017.94"
     },
     {
       "name": "phone layout in light theme: still no sideways scroll",
@@ -198,18 +258,26 @@
     "erosion": {
       "droplets": 4000,
       "thermalIterations": 4,
-      "ms": 113,
+      "ms": 108.3,
       "maxErosion": 0.18285909295082092,
       "maxFlow": 34.06941604614258
     },
+    "persist256": {
+      "bytes": 2884438,
+      "undo": 2,
+      "redo": 0,
+      "encodeMs": 10.2,
+      "idbPutMs": 14.6,
+      "restoreMs": 59.3
+    },
     "pngPng": {
       "name": "terrane-shaded.png",
-      "bytes": 164760,
+      "bytes": 165488,
       "width": 256,
       "height": 256
     },
     "obj": {
-      "bytes": 9033675
+      "bytes": 9030913
     },
     "stl": {
       "bytes": 6502584,
@@ -228,21 +296,40 @@
       "waveSize": 512,
       "brushRadius": 3,
       "maxSteps": 64,
-      "wallMs": 572.9,
-      "singleCallMs": 538,
+      "wallMs": 683,
+      "singleCallMs": 782.4,
       "progressUpdates": 41,
-      "frames": 40,
-      "maxMainThreadGapMs": 68.7,
+      "frames": 43,
+      "maxMainThreadGapMs": 113,
       "maxErosion": 0.1357293426990509,
       "mean": 0.4732941687107086
     },
     "grid1024": {
       "cells": 1048576,
-      "generateMs": 914,
+      "generateMs": 1211,
       "mapBytes": 4194304
     },
+    "grid2048": {
+      "cells": 4194304,
+      "generateMs": 5058.5,
+      "brushMs": 4100.6,
+      "erodeMs": 2715.6,
+      "droplets": 2000,
+      "thermalIterations": 2,
+      "mapBytes": 16777216,
+      "persistBytes": 117441340,
+      "persistKeptUndo": 2,
+      "persistDroppedUndo": 0,
+      "persistEncodeMs": 543.9,
+      "persistIdbPutMs": 1395.3,
+      "restoreMs": 976.9,
+      "capDropBytes": 83886474,
+      "capDropKeptUndo": 0,
+      "capDropDroppedUndo": 3,
+      "capDropRestoreMs": 551.8
+    },
     "desktop": {
-      "wasmBytes": 1216094,
+      "wasmBytes": 1243053,
       "coreVersion": "1.3.0",
       "openingGrid": "256×256",
       "cells": 65536

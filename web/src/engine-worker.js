@@ -42,6 +42,8 @@ self.onmessage = async (ev) => {
       transfer.push(result.buffer);
     } else if (result && result.raster instanceof Uint8Array) {
       transfer.push(result.raster.buffer);
+    } else if (result && result.bytes instanceof Uint8Array) {
+      transfer.push(result.bytes.buffer);
     }
     self.postMessage({ id, ok: true, result }, transfer);
   } catch (err) {

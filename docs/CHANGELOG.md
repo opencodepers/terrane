@@ -5,6 +5,59 @@ All notable changes to Terrane are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 Terrane uses [Semantic Versioning](https://semver.org/).
 
+## [1.3.0-web.4] - 2026-12-26
+
+**Terrane Web: IndexedDB persistence for terrain and undo, grid ceiling raised
+to 2048×2048 with a written memory plan** at
+<https://opencodepers.github.io/terrane/> (tag `web-v1.3.0-web.4`). Desktop
+crate versions and the `.terrane` format are unchanged.
+
+### Added
+
+- **Session ABI in `terrane-web`:** `tw_session_save` writes one blob (`TSES` +
+  version + JSON header + `encode_project` snapshots) holding the current
+  terrain plus the undo and redo stacks, taken in the worker so it always
+  matches the engine's undo state. `tw_session_load` validates every snapshot
+  (grid limits, same grid, no truncation or trailing bytes) before replacing
+  the state. The worker input cap is raised from 64 MiB to 256 MiB so a
+  128 MiB session fits; the page refuses larger inputs.
+- **Local persistence:** `web/src/persist.js` stores the blob in IndexedDB
+  (`terrane-web` / `sessions` / `current`). Edits debounce a save; boot restores
+  the saved session before generating the default terrain. Quota, open and
+  validation errors show in the banner, status line and Project panel.
+- **Session cap:** 128 MiB (`134,217,728` bytes). The current terrain is always
+  kept; undo snapshots are kept newest first and the oldest dropped (counts
+  reported in the header and status), redo snapshots nearest first.
+- **Memory plan and grid ceiling:** the plan in `web/README.md` (4 bytes/cell
+  heights, 20 bytes/cell maps in memory, 24 bytes/cell with all five maps;
+  encoded snapshot 4 or 20 bytes/cell; undo limits 8/4; 9-snapshot worst case
+  216 MiB at 1024², 864 MiB at 2048², 3.4 GiB at 4096²) comes first, then
+  `MAX_GRID` rises from 1024 to 2048. 4096² is not shipped.
+- **Browser check:** 49/49 checks, adding four IndexedDB reload checks at 256²
+  (terrain, undo/redo stacks, undo after reload) and eight 2048² checks
+  (generation/view, map raster, brush, erosion, save, reload, cap drop, reload
+  after drop). New screenshots `desktop-2048-1440.png` and refreshed others.
+- Local release wasm: 1,243,053 bytes, SHA-256
+  `76232e105f3789024ae800979d5e60e19b65d019b03edafde977221458e6840d`.
+  The live Pages build size is recorded after deploy.
+
+### Measured in the check (512² worker run, unchanged erosion code)
+
+- 512² alpine seed 7, 20,000 droplets, 64 max steps, wave 512, brush 3,
+  thermal 12: 683 ms worker wall (41 progress updates, 43 frames, 113 ms
+  longest main-thread gap); one blocking worker call 782.4 ms. 1.3.0-web.3
+  measured 768.9 ms; the difference is run-to-run variation. **Worker result:
+  the freeze is gone, wall time unchanged.**
+- 256² persistence: 2,884,438 bytes stored with 2 undo snapshots; encode
+  10.2 ms, IndexedDB put 14.6 ms, reload restore 59.3 ms; undo after reload
+  works (height sum 32,245.90 → 31,015.34).
+- 2048²: generation 5,059 ms; map 16,777,216 bytes; brush dab 4,101 ms;
+  2,000 droplets + 2 thermal iterations 2,716 ms; save 117,441,340 bytes
+  (112 MiB, 2 undo kept) in 544 ms encode + 1,395 ms IndexedDB put; reload
+  restore 977 ms. After one more brush dab the save kept 83,886,474 bytes
+  (80 MiB), dropped 3 older undo snapshots, in 447 ms encode + 862 ms put;
+  reload restore 552 ms.
+
 ## [1.3.0-web.3] - 2026-12-26
 
 **Terrane Web: real erosion progress from the core; wasm threads not set up;

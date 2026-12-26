@@ -6,6 +6,7 @@
 
 import { createEngine } from "./engine-client.js";
 import { icon } from "./icons.js";
+import { persistenceSupported, saveStoredSession, loadStoredSession, clearStoredSession } from "./persist.js";
 
 const enginePromise = createEngine();
 
@@ -69,6 +70,25 @@ const state = {
   busy: false,
   busyTimer: null,
   paintChain: Promise.resolve(),
+  persist: {
+    supported: persistenceSupported(),
+    state: persistenceSupported() ? "idle" : "unsupported",
+    bytes: 0,
+    savedAt: "",
+    undo: 0,
+    redo: 0,
+    droppedUndo: 0,
+    droppedRedo: 0,
+    grid: null,
+    error: "",
+    saves: 0,
+    saveMs: 0,
+    idbMs: 0,
+    restoreMs: 0,
+    timer: null,
+    chain: Promise.resolve(),
+    suppress: false,
+  },
   message: "",
   lastError: "",
 };
@@ -692,6 +712,163 @@ async function applyStats(stats) {
   updateStatus();
   updateReadout();
   draw();
+  if (!state.persist.suppress) schedulePersist();
+}
+
+// ---------------------------------------------------------------------------
+// Local persistence (IndexedDB): the worker's session blob with the current
+// terrain and undo/redo stacks is saved after edits and restored on load.
+// ---------------------------------------------------------------------------
+function updatePersistUi() {
+  const p = state.persist;
+  const el = $("status-persist");
+  const fmt = (n) => Number(n || 0).toLocaleString("en-US");
+  let line = "local save —";
+  if (!p.supported) line = "local save unavailable";
+  else if (p.state === "pending" || p.state === "saving") line = `local save: ${p.state === "pending" ? "pending…" : "saving…"}`;
+  else if (p.state === "saved") line = `local save: ${fmt(p.bytes)} bytes · ${p.undo} undo / ${p.redo} redo · saved ${p.savedAt.slice(11, 19)} UTC`;
+  else if (p.state === "restored") line = `local save: restored ${fmt(p.bytes)} bytes · ${p.undo} undo / ${p.redo} redo`;
+  else if (p.state === "cleared") line = "local save: cleared";
+  else if (p.state === "error") line = `local save failed: ${p.error}`;
+  if (el) el.textContent = line;
+  const info = $("persist-info");
+  if (info) {
+    if (!p.supported) info.textContent = "Local save: unavailable (this browser has no IndexedDB).";
+    else if (p.state === "error") info.textContent = `Local save failed: ${p.error}`;
+    else if (p.state === "saved" || p.state === "restored") {
+      const dropped = p.droppedUndo + p.droppedRedo > 0 ? ` (${p.droppedUndo} oldest undo / ${p.droppedRedo} redo snapshots dropped by the 128 MiB cap)` : "";
+      info.textContent = `Local save (IndexedDB): ${fmt(p.bytes)} bytes, ${p.undo} undo and ${p.redo} redo snapshots${dropped}; ${p.state === "restored" ? "restored on load" : "saved " + p.savedAt.slice(11, 19) + " UTC"}${p.saveMs ? `, last save ${p.saveMs.toFixed(0)} ms` : ""}. Kept in this browser only.`;
+    } else if (p.state === "cleared") info.textContent = "Local save: cleared. The current terrain stays open until reload.";
+    else info.textContent = "Local save (IndexedDB): no saved session yet.";
+  }
+  const btn = $("btn-clear-local");
+  if (btn) btn.disabled = !p.supported || p.state === "cleared" || p.state === "saving" || p.state === "pending";
+}
+
+function schedulePersist(delay = 350) {
+  const p = state.persist;
+  if (!p.supported || !state.ready || p.suppress) return;
+  if (p.timer) clearTimeout(p.timer);
+  if (p.state !== "saving") {
+    p.state = "pending";
+    updatePersistUi();
+  }
+  p.timer = setTimeout(() => {
+    p.timer = null;
+    p.chain = p.chain.then(() => persistNow()).catch(() => {});
+  }, delay);
+}
+
+async function persistNow() {
+  const p = state.persist;
+  if (!p.supported || !state.ready) return;
+  if (state.busy) {
+    // Do not snapshot while erosion is mid-run; try again when it ends.
+    schedulePersist(500);
+    return;
+  }
+  p.state = "saving";
+  updatePersistUi();
+  const t0 = performance.now();
+  try {
+    const res = await state.engine.sessionSave();
+    const ms = performance.now() - t0;
+    if (!res || !(res.bytes instanceof Uint8Array) || !res.meta) throw new Error("the worker returned no session blob");
+    const tIdb = performance.now();
+    await saveStoredSession(res.bytes, res.meta);
+    p.idbMs = performance.now() - tIdb;
+    p.state = "saved";
+    p.bytes = res.bytes.byteLength;
+    p.saveMs = ms;
+    p.saves++;
+    p.undo = res.meta.undo.length;
+    p.redo = res.meta.redo.length;
+    p.droppedUndo = res.meta.droppedUndo || 0;
+    p.droppedRedo = res.meta.droppedRedo || 0;
+    p.grid = res.meta.grid || null;
+    p.savedAt = new Date().toISOString();
+    p.error = "";
+  } catch (err) {
+    p.state = "error";
+    p.error = String((err && err.message) || err);
+    setMessage(`Local save failed: ${p.error}`, true);
+  }
+  updatePersistUi();
+}
+
+async function restoreLocalSession() {
+  const p = state.persist;
+  if (!p.supported) {
+    p.state = "unsupported";
+    updatePersistUi();
+    return null;
+  }
+  let rec = null;
+  try {
+    rec = await loadStoredSession();
+  } catch (err) {
+    p.state = "error";
+    p.error = String((err && err.message) || err);
+    updatePersistUi();
+    return { error: p.error };
+  }
+  if (!rec) {
+    updatePersistUi();
+    return null;
+  }
+  try {
+    p.suppress = true;
+    const t0 = performance.now();
+    const stats = await state.engine.sessionLoad(rec.bytes);
+    await applyStats(stats);
+    p.restoreMs = performance.now() - t0;
+    p.suppress = false;
+    state.lastMs = 0;
+    p.state = "restored";
+    p.bytes = rec.bytes.length;
+    p.savedAt = rec.savedAt || "";
+    p.undo = stats.restored ? stats.restored.undo : stats.undo;
+    p.redo = stats.restored ? stats.restored.redo : stats.redo;
+    p.droppedUndo = stats.restored ? stats.restored.droppedUndo : 0;
+    p.droppedRedo = stats.restored ? stats.restored.droppedRedo : 0;
+    p.grid = [stats.width, stats.height];
+    p.error = "";
+    updatePersistUi();
+    return stats;
+  } catch (err) {
+    p.suppress = false;
+    const msg = String((err && err.message) || err);
+    p.state = "error";
+    p.error = msg;
+    // A record the core rejects would fail every load; remove it and say so.
+    try { await clearStoredSession(); } catch (e) {}
+    updatePersistUi();
+    return { error: msg };
+  }
+}
+
+async function clearLocalSave() {
+  const p = state.persist;
+  if (!p.supported) return;
+  if (p.timer) { clearTimeout(p.timer); p.timer = null; }
+  try {
+    await p.chain;
+    await clearStoredSession();
+    p.state = "cleared";
+    p.bytes = 0;
+    p.undo = 0;
+    p.redo = 0;
+    p.droppedUndo = 0;
+    p.droppedRedo = 0;
+    p.savedAt = "";
+    p.error = "";
+    setMessage("Local save cleared; the terrain stays open until reload");
+  } catch (err) {
+    p.state = "error";
+    p.error = String((err && err.message) || err);
+    setMessage(`Could not clear the local save: ${p.error}`, true);
+  }
+  updatePersistUi();
 }
 
 function updateReadout() {
@@ -714,12 +891,13 @@ function updateStatus() {
   if (s) {
     $("status-grid").innerHTML = `grid <b>${s.width}×${s.height}</b> (${Number(s.cells).toLocaleString("en-US")} cells)`;
     $("status-backend").innerHTML = `renderer <b>${esc(state.backend)}</b>`;
-    $("status-limits").innerHTML = `limits: grid 64–1024 · hydraulic + thermal erosion only (hydraulic waves report real progress) · core calls run in a Web Worker · undo ${s.undoLimit} steps · no masks, splat, materials, objects, node graph or extended processes in the browser`;
+    $("status-limits").innerHTML = `limits: grid 64–2048 · hydraulic + thermal erosion only (hydraulic waves report real progress) · core calls run in a Web Worker · undo ${s.undoLimit} steps · current terrain and undo saved locally (IndexedDB, 128 MiB cap) · no masks, splat, materials, objects, node graph or extended processes in the browser`;
   } else {
     $("status-grid").textContent = "grid —";
     $("status-backend").innerHTML = `renderer <b>${esc(state.backend)}</b>`;
-    $("status-limits").textContent = "limits: grid 64–1024 · hydraulic + thermal erosion only · core calls run in a Web Worker";
+    $("status-limits").textContent = "limits: grid 64–2048 · hydraulic + thermal erosion only · core calls run in a Web Worker";
   }
+  updatePersistUi();
 }
 
 function esc(text) {
@@ -849,6 +1027,7 @@ function paintAtEvent(ev, begin) {
 async function paintAtPoint(p, begin) {
   if (!state.ready) return;
   try {
+    const t0 = performance.now();
     const stats = await state.engine.brush({
       tool: state.brush.tool,
       x: p.x,
@@ -857,6 +1036,7 @@ async function paintAtPoint(p, begin) {
       strength: state.brush.strength,
       begin,
     });
+    state.lastMs = performance.now() - t0;
     state.lastBrush = stats.brush;
     state.stats = stats;
     state.height = await state.engine.height();
@@ -865,6 +1045,7 @@ async function paintAtPoint(p, begin) {
     updateStatus();
     if (state.panel === "brush") updateBrushReport();
     draw();
+    schedulePersist();
   } catch (err) {
     setMessage(String(err.message || err), true);
   }
@@ -1003,7 +1184,7 @@ function renderPanel() {
       </div>
       <div class="tw-section">
         <div class="tw-section-title"><span data-icon="cpu"></span> Grid and seed</div>
-        ${rowSelect("gen-size", "Grid size", String(g.size), [["64", "64 × 64"], ["128", "128 × 128"], ["256", "256 × 256"], ["384", "384 × 384"], ["512", "512 × 512"], ["768", "768 × 768"], ["1024", "1024 × 1024"]], "browser limit 64–1024 · runs in a Web Worker")}
+        ${rowSelect("gen-size", "Grid size", String(g.size), [["64", "64 × 64"], ["128", "128 × 128"], ["256", "256 × 256"], ["384", "384 × 384"], ["512", "512 × 512"], ["768", "768 × 768"], ["1024", "1024 × 1024"], ["2048", "2048 × 2048 (more memory)"]], "browser limit 64–2048 · runs in a Web Worker")}
         ${rowRange("gen-seed", "Seed", g.seed, 1, 9999, 1, "deterministic", 0)}
         <div class="tw-row">
           <div class="tw-row-head"><label for="gen-name">Project name</label></div>
@@ -1106,7 +1287,7 @@ function renderPanel() {
           <button class="btn btn-sm" id="btn-brush-redo" type="button"><span data-icon="redo"></span> Redo</button>
         </div>
         <div class="tw-info-box" id="brush-report" hidden></div>
-        <p class="tw-section-note">Each dab is one undoable edit, including drag strokes. The undo history keeps up to 8 edits (4 on a 512 grid) and is kept in memory only.</p>
+        <p class="tw-section-note">Each dab is one undoable edit, including drag strokes. The undo history keeps up to 8 edits (4 above 256×256) and is saved locally with the terrain.</p>
       </div>`;
     $("brush-tool").addEventListener("change", (ev) => { state.brush.tool = ev.target.value; });
     bindRange("brush-radius", state.brush, "radius");
@@ -1192,7 +1373,18 @@ function renderPanel() {
           <button class="btn btn-sm" id="btn-copy-stats" type="button"><span data-icon="code"></span> Copy status JSON</button>
         </div>
         <p class="tw-section-note">Not in the browser build: EXR, TIFF, GeoTIFF, RAW, glTF/GLB scene export, OBJ/STL import, WASM plugins, masks, splat maps, material layers and node graph.</p>
+      </div>
+      <div class="tw-section">
+        <div class="tw-section-title"><span data-icon="file-binary"></span> Local save</div>
+        <p class="tw-section-note">The current terrain and its undo/redo history are saved in this browser's IndexedDB after each edit and restored on reload. At most 128 MiB is stored; older undo snapshots are dropped when a grid does not fit.</p>
+        <div class="tw-info-box" id="persist-info">Local save: —</div>
+        <div class="tw-btn-row">
+          <button class="btn btn-sm" id="btn-clear-local" type="button"><span data-icon="trash"></span> Clear local save</button>
+        </div>
+        <p class="tw-section-note">Not in the browser build: a project library, multiple save slots, or local saves shared between browsers or devices.</p>
       </div>`;
+    $("btn-clear-local").addEventListener("click", () => clearLocalSave());
+    updatePersistUi();
     $("export-map-kind").addEventListener("change", (ev) => { state.exportMapKind = ev.target.value; });
     $("export-mesh-max").addEventListener("change", (ev) => { state.meshMax = Number(ev.target.value); });
     $("btn-export-png").addEventListener("click", () => exportPngMap(state.exportMapKind));
@@ -1338,12 +1530,13 @@ function buildStatusBody() {
     <p><strong>Terrane Web</strong> runs the repository's own <code>terrane-core</code> ${esc(ver)} compiled to WebAssembly (${state.engine ? (state.engine.wasmBytes / 1024).toFixed(0) + " KB" : "?"}) and draws with ${esc(state.backend)}. Current grid: ${s ? `${s.width}×${s.height} (${Number(s.cells).toLocaleString("en-US")} cells)` : "none yet"}.</p>
     <h3>What works</h3>
     <ul>
-      <li><strong>Generators:</strong> the five core presets (alpine, island, canyon, badlands, dunes) and custom fBm, ridged, billow and domain-warped fBm, with seed, grid 64–1024, world size, height scale and sea level.</li>
+      <li><strong>Generators:</strong> the five core presets (alpine, island, canyon, badlands, dunes) and custom fBm, ridged, billow and domain-warped fBm, with seed, grid 64–2048, world size, height scale and sea level.</li>
       <li><strong>Off the main thread:</strong> every <code>terrane-core</code> call runs in a Web Worker, so the page keeps responding during long erosion runs. Hydraulic erosion runs wave by wave through the core's <code>HydraulicErosion</code> API, and the busy label shows the droplets and waves the core has really finished plus the elapsed time.</li>
       <li><strong>Erosion:</strong> hydraulic erosion (droplets, capacity, erosion and deposition rates, inertia, gravity, evaporation, min slope, brush radius, max steps, wave size, seed) and thermal erosion (talus angle, iterations, rate). Erosion maps are stored and shown in the Map view.</li>
       <li><strong>Brush:</strong> raise, lower, smooth and flatten with radius and strength, painted by dragging on the Terrain or Map view; undo and redo.</li>
       <li><strong>Views:</strong> lit 3D terrain mesh, 3D wireframe mesh, and 2D map layers (shaded, height, normal, colour, flow, sediment, erosion, deposition, wetness) in WebGL 2, with a WebGL 1 fallback (<code>?gl=1</code>).</li>
       <li><strong>Export:</strong> PNG map from <code>terrane-core</code>, PNG viewport snapshot, OBJ and binary STL meshes, <code>.terrane</code> project save (schema v2) and open.</li>
+      <li><strong>Local save:</strong> the current terrain and its undo/redo stacks are serialized by the worker (<code>tw_session_save</code>) and stored in IndexedDB (cap 128 MiB, oldest snapshots dropped first), then restored on reload. Quota or read errors are shown, not hidden.</li>
     </ul>
     <h3>Missing against the desktop app</h3>
     <ul>
@@ -1351,12 +1544,13 @@ function buildStatusBody() {
       <li>Node graph editor, masks, splat maps, material layers, colour/albedo stack, textures, rivers, roads, pads, protect masks and mesh objects with CSG.</li>
       <li>Extended erosion processes (fluvial, coastal, wind, glacial, snow, debris), stratification hardness, erosion protection and WASM plugins.</li>
       <li>EXR, TIFF, GeoTIFF, RAW and glTF/GLB scene export; OBJ/STL/glTF import; native file dialogs.</li>
-      <li>Terminal-style 8192 grid: the browser build caps the grid at 1024; one Web Worker runs the core, with no shared-memory threads.</li>
+      <li>8192 grid: the browser build caps the grid at 2048 (memory plan in <code>web/README.md</code>; the 2048 worst case with map-bearing undo snapshots is 864 MiB). One Web Worker runs the core, with no shared-memory threads.</li>
+      <li>Project library, multiple local save slots, and local saves shared between browsers or devices.</li>
     </ul>
     <h3>Not tested</h3>
     <ul>
       <li>A hardware GPU, Firefox, Safari, iOS or a physical phone. The browser check runs in headless Chromium with SwiftShader (software GL).</li>
-      <li>Undo history and generated terrains are kept in memory only; reloading the page starts fresh.</li>
+      <li>Local persistence was tested in headless Chromium with a normal profile; browsers in private mode or with a full quota show a "Local save failed" message instead of saving.</li>
       <li>Exports, maps and heights are copied once out of the worker (transferred buffers). Thermal erosion runs as one core call after the hydraulic waves, so progress counts hydraulic droplets and then shows the thermal phase, not per-iteration thermal progress.</li>
     </ul>`;
 }
@@ -1442,12 +1636,23 @@ async function boot() {
     state.engine = await enginePromise;
     const build = await fetch("build.json").then((r) => (r.ok ? r.json() : null)).catch(() => null);
     if (build) $("build-id").textContent = `${build.version} · ${build.commit}`;
-    // Build the opening terrain (alpine preset at 256²).
-    setMessage("Generating the opening alpine terrain with terrane-core…");
-    const stats = await state.engine.generate(currentGenParams());
-    state.lastMs = 0;
-    await applyStats(stats);
-    setMessage(`Ready: Terrane core ${state.engine.version} in WebAssembly (${(state.engine.wasmBytes / 1024).toFixed(0)} KB) in a Web Worker · ${state.backend}`);
+    // Restore the locally saved session first; otherwise build the opening
+    // terrain (alpine preset at 256²).
+    const restored = await restoreLocalSession();
+    if (restored && !restored.error && state.ready) {
+      const s = state.stats;
+      setMessage(`Restored locally saved terrain: ${s.width}×${s.height} (${Number(s.cells).toLocaleString("en-US")} cells), ${state.persist.undo} undo and ${state.persist.redo} redo snapshots (${state.persist.bytes.toLocaleString("en-US")} bytes) · Terrane core ${state.engine.version} · ${state.backend}`);
+    } else {
+      setMessage("Generating the opening alpine terrain with terrane-core…");
+      const stats = await state.engine.generate(currentGenParams());
+      state.lastMs = 0;
+      await applyStats(stats);
+      if (restored && restored.error) {
+        setMessage(`Local save could not be restored (${restored.error}); generated the opening terrain instead.`, true);
+      } else {
+        setMessage(`Ready: Terrane core ${state.engine.version} in WebAssembly (${(state.engine.wasmBytes / 1024).toFixed(0)} KB) in a Web Worker · ${state.backend}`);
+      }
+    }
     selectPanel("generate");
     draw();
   } catch (err) {
@@ -1482,6 +1687,22 @@ window.__terrane = {
     mapW: state.mapData ? state.mapData.width : 0,
     mapMean: state.mapData ? state.mapData.raster.reduce((a, b) => a + b, 0) / (state.mapData.raster.length || 1) : -1,
     progressLog: state.progressLog ? state.progressLog.slice() : [],
+    persist: {
+      supported: state.persist.supported,
+      state: state.persist.state,
+      bytes: state.persist.bytes,
+      savedAt: state.persist.savedAt,
+      undo: state.persist.undo,
+      redo: state.persist.redo,
+      droppedUndo: state.persist.droppedUndo,
+      droppedRedo: state.persist.droppedRedo,
+      grid: state.persist.grid,
+      error: state.persist.error,
+      saves: state.persist.saves,
+      saveMs: state.persist.saveMs,
+      idbMs: state.persist.idbMs,
+      restoreMs: state.persist.restoreMs,
+    },
   }),
   benchErode: async (params) => {
     const t0 = performance.now();
