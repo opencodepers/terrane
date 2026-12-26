@@ -354,8 +354,9 @@ software GL):
 
 - Core `terrane-core` 1.3.0 in WebAssembly, local release 1,269,414 bytes,
   SHA-256 `655d537b7f01afee7b4d8fb28fb8ffaff1b79e6ca28ef7639f4a869b7314701e`;
-  live Pages build for 1.3.0-web.7 is recorded after deploy (CI Pages
-  toolchain; 1.3.0-web.6 live was 1,390,404 bytes); opening grid 256×256
+  live Pages build is 1,398,693 bytes (SHA-256
+  `200de116398febc4b680f977570d9ebccfdc73962919c8dca582caf7051d20fe`; CI Pages toolchain builds a larger wasm than the local release
+  build); opening grid 256×256
   (65,536 cells), WebGL 2 (WebGL 1 fallback passes too).
 - Hydraulic erosion: 4,000 droplets; thermal erosion: 4 iterations; 108.3 ms.
 - 1.3.0-web.6 final check run (this machine, headless Chromium SwiftShader):

@@ -162,6 +162,6 @@ budget before any allocation. 4096×4096 and 8192×8192 stay closed.
 
 - Local release wasm: **1,269,414 bytes** (1,240 KB), SHA-256
   `655d537b7f01afee7b4d8fb28fb8ffaff1b79e6ca28ef7639f4a869b7314701e`.
-- Live Pages build: recorded after deploy (the CI Pages toolchain builds a
-  larger wasm than this local release build; 1.3.0-web.6 live was 1,390,404
-  bytes).
+- Live Pages build: **1,398,693 bytes**, SHA-256
+  `200de116398febc4b680f977570d9ebccfdc73962919c8dca582caf7051d20fe` (CI Pages toolchain; it builds a larger wasm than the local release
+  build above).
