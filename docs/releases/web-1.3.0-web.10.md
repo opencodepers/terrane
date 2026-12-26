@@ -135,8 +135,9 @@ memory drops.
 - Local release wasm: **1,270,518 bytes** (1,241 KB), SHA-256
   `b71986451903d460b915856162d922e137df72fedafb3f5abbef36fcd38be645`
   (unchanged; no Rust change).
-- Live Pages build: recorded after deploy (CI Pages toolchain builds a larger
-  wasm than the local release build).
+- Live Pages build: **1,399,483 bytes** (1,367 KB), SHA-256
+  `5f4c081af3db3be59dfd0c2bf67156d594141722a462c640bc9f92237a28f415` (CI
+  Pages toolchain; builds a larger wasm than the local release build).
 
 ## Check command
 

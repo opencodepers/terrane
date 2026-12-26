@@ -14,7 +14,8 @@ No install, no account, no server: a static site that runs the repository's own
   `tw_load`, `tw_erode_begin`/`tw_erode_step`/`tw_erode_finish`,
   `tw_session_save`/`tw_session_load`, …) and needs no wasm-bindgen. The local
   release build is 1,270,518 bytes (1,241 KB), SHA-256
-  `b71986451903d460b915856162d922e137df72fedafb3f5abbef36f38be645`; the live Pages build is recorded after deploy (the CI Pages toolchain builds a larger wasm than this local release
+  `b71986451903d460b915856162d922e137df72fedafb3f5abbef36f38be645`; the live Pages build is 1,399,483 bytes (SHA-256
+  `5f4c081af3db3be59dfd0c2bf67156d594141722a462c640bc9f92237a28f415`; the CI Pages toolchain builds a larger wasm than this local release
   build).
 - **Worker:** `web/src/engine-worker.js` owns the wasm module and runs every
   `terrane-core` call off the main thread; `web/src/engine-client.js` is the
@@ -443,7 +444,7 @@ software GL):
 
 - Core `terrane-core` 1.3.0 in WebAssembly, local release 1,270,518 bytes,
   SHA-256 `b71986451903d460b915856162d922e137df72fedafb3f5abbef36fcd38be645`;
-  live Pages build recorded after deploy (CI toolchain);
+  live Pages build 1,399,483 bytes (SHA-256 `5f4c081af3db3be59dfd0c2bf67156d594141722a462c640bc9f92237a28f415`, CI toolchain);
   opening grid 256×256 (65,536 cells), WebGL 2
   (WebGL 1 fallback passes too).
 - Hydraulic erosion: 4,000 droplets; thermal erosion: 4 iterations; 108.3 ms.
