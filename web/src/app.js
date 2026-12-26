@@ -1,0 +1,1458 @@
+// Terrane Web: browser editor around terrane-core (WebAssembly) and a WebGL
+// viewport. The core does the real work: procedural generators, hydraulic and
+// thermal erosion, brush edits, map rendering, PNG/OBJ/STL and project
+// encoding. This file is the Primer workspace, the camera, the WebGL mesh and
+// map views, and the export buttons.
+
+import { loadEngine } from "./wasm.js";
+import { icon } from "./icons.js";
+
+const enginePromise = loadEngine("terrane_web.wasm");
+
+const state = {
+  engine: null,
+  backend: "WebGL 2",
+  gl: null,
+  gl2: false,
+  ready: false,
+  view: "terrain",
+  panel: "generate",
+  mapKind: "shaded",
+  stats: null,
+  height: null,
+  gridW: 0,
+  gridH: 0,
+  mapData: null,
+  camera: { yaw: 0.72, pitch: 0.62, dist: 2.35 },
+  brush: { tool: "raise", radius: 0.18, strength: 0.35 },
+  gen: {
+    preset: "alpine",
+    kind: "fbm",
+    frequency: 3,
+    octaves: 7,
+    lacunarity: 2,
+    gain: 0.5,
+    warpStrength: 0.09,
+    warpFrequency: 2,
+    warpOctaves: 4,
+    seed: 7,
+    size: 256,
+    name: "Terrane",
+    worldSizeM: 4096,
+    heightScaleM: 900,
+    seaLevelM: 0,
+  },
+  ero: {
+    droplets: 20000,
+    capacity: 4,
+    erosionRate: 0.3,
+    depositionRate: 0.3,
+    inertia: 0.05,
+    gravity: 4,
+    evaporation: 0.01,
+    minSlope: 0.01,
+    brushRadius: 3,
+    maxSteps: 64,
+    waveSize: 512,
+    seed: 7,
+    useThermal: true,
+    talusAngleDeg: 36,
+    thermalIterations: 12,
+    thermalRate: 0.35,
+  },
+  meshMax: 65536,
+  exportMapKind: "shaded",
+  lastMs: 0,
+  lastErosion: null,
+  lastBrush: null,
+  pointer: { down: false, painting: false, orbiting: false, lastX: 0, lastY: 0, lastPaint: 0 },
+  busy: false,
+  message: "",
+  lastError: "",
+};
+
+const $ = (id) => document.getElementById(id);
+const canvas = $("viewport");
+
+// ---------------------------------------------------------------------------
+// Tiny 4x4 column-major matrix helpers for the camera and the brush ray.
+// ---------------------------------------------------------------------------
+function perspective(fovy, aspect, near, far) {
+  const f = 1 / Math.tan(fovy / 2);
+  const nf = 1 / (near - far);
+  return new Float32Array([
+    f / aspect, 0, 0, 0,
+    0, f, 0, 0,
+    0, 0, (far + near) * nf, -1,
+    0, 0, 2 * far * near * nf, 0,
+  ]);
+}
+function normalize3(v) {
+  const l = Math.hypot(v[0], v[1], v[2]) || 1;
+  return [v[0] / l, v[1] / l, v[2] / l];
+}
+function cross3(a, b) {
+  return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+}
+function dot3(a, b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+function lookAt(eye, target, up) {
+  const z = normalize3([eye[0] - target[0], eye[1] - target[1], eye[2] - target[2]]);
+  const x = normalize3(cross3(up, z));
+  const y = cross3(z, x);
+  return new Float32Array([
+    x[0], y[0], z[0], 0,
+    x[1], y[1], z[1], 0,
+    x[2], y[2], z[2], 0,
+    -dot3(x, eye), -dot3(y, eye), -dot3(z, eye), 1,
+  ]);
+}
+function mul4(a, b) {
+  const out = new Float32Array(16);
+  for (let c = 0; c < 4; c++) {
+    for (let r = 0; r < 4; r++) {
+      out[c * 4 + r] =
+        a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3];
+    }
+  }
+  return out;
+}
+function invert4(m) {
+  const inv = new Float32Array(16);
+  inv[0] = m[5] * m[10] * m[15] - m[5] * m[11] * m[14] - m[9] * m[6] * m[15] + m[9] * m[7] * m[14] + m[13] * m[6] * m[11] - m[13] * m[7] * m[10];
+  inv[4] = -m[4] * m[10] * m[15] + m[4] * m[11] * m[14] + m[8] * m[6] * m[15] - m[8] * m[7] * m[14] - m[12] * m[6] * m[11] + m[12] * m[7] * m[10];
+  inv[8] = m[4] * m[9] * m[15] - m[4] * m[11] * m[13] - m[8] * m[5] * m[15] + m[8] * m[7] * m[13] + m[12] * m[5] * m[11] - m[12] * m[7] * m[9];
+  inv[12] = -m[4] * m[9] * m[14] + m[4] * m[10] * m[13] + m[8] * m[5] * m[14] - m[8] * m[6] * m[13] - m[12] * m[5] * m[10] + m[12] * m[6] * m[9];
+  inv[1] = -m[1] * m[10] * m[15] + m[1] * m[11] * m[14] + m[9] * m[2] * m[15] - m[9] * m[3] * m[14] - m[13] * m[2] * m[11] + m[13] * m[3] * m[10];
+  inv[5] = m[0] * m[10] * m[15] - m[0] * m[11] * m[14] - m[8] * m[2] * m[15] + m[8] * m[3] * m[14] + m[12] * m[2] * m[11] - m[12] * m[3] * m[10];
+  inv[9] = -m[0] * m[9] * m[15] + m[0] * m[11] * m[13] + m[8] * m[1] * m[15] - m[8] * m[3] * m[13] - m[12] * m[1] * m[11] + m[12] * m[3] * m[9];
+  inv[13] = m[0] * m[9] * m[14] - m[0] * m[10] * m[13] - m[8] * m[1] * m[14] + m[8] * m[2] * m[13] + m[12] * m[1] * m[10] - m[12] * m[2] * m[9];
+  inv[2] = m[1] * m[6] * m[15] - m[1] * m[7] * m[14] - m[5] * m[2] * m[15] + m[5] * m[3] * m[14] + m[13] * m[2] * m[7] - m[13] * m[3] * m[6];
+  inv[6] = -m[0] * m[6] * m[15] + m[0] * m[7] * m[14] + m[4] * m[2] * m[15] - m[4] * m[3] * m[14] - m[12] * m[2] * m[7] + m[12] * m[3] * m[6];
+  inv[10] = m[0] * m[5] * m[15] - m[0] * m[7] * m[13] - m[4] * m[1] * m[15] + m[4] * m[3] * m[13] + m[12] * m[1] * m[7] - m[12] * m[3] * m[5];
+  inv[14] = -m[0] * m[5] * m[14] + m[0] * m[6] * m[13] + m[4] * m[1] * m[14] - m[4] * m[2] * m[13] - m[12] * m[1] * m[6] + m[12] * m[2] * m[5];
+  inv[3] = -m[1] * m[6] * m[11] + m[1] * m[7] * m[10] + m[5] * m[2] * m[11] - m[5] * m[3] * m[10] - m[9] * m[2] * m[7] + m[9] * m[3] * m[6];
+  inv[7] = m[0] * m[6] * m[11] - m[0] * m[7] * m[10] - m[4] * m[2] * m[11] + m[4] * m[3] * m[10] + m[8] * m[2] * m[7] - m[8] * m[3] * m[6];
+  inv[11] = -m[0] * m[5] * m[11] + m[0] * m[7] * m[9] + m[4] * m[1] * m[11] - m[4] * m[3] * m[9] - m[8] * m[1] * m[7] + m[8] * m[3] * m[5];
+  inv[15] = m[0] * m[5] * m[10] - m[0] * m[6] * m[9] - m[4] * m[1] * m[10] + m[4] * m[2] * m[9] + m[8] * m[1] * m[6] - m[8] * m[2] * m[5];
+  let det = m[0] * inv[0] + m[1] * inv[4] + m[2] * inv[8] + m[3] * inv[12];
+  det = 1 / (det || 1);
+  for (let i = 0; i < 16; i++) inv[i] *= det;
+  return inv;
+}
+
+function cameraMatrices() {
+  const { yaw, pitch, dist } = state.camera;
+  const cp = Math.cos(pitch);
+  const eye = [dist * cp * Math.sin(yaw), dist * Math.sin(pitch), dist * cp * Math.cos(yaw)];
+  const view = lookAt(eye, [0, 0, 0], [0, 1, 0]);
+  const aspect = canvas.width > 0 && canvas.height > 0 ? canvas.width / canvas.height : 1.6;
+  const proj = perspective((45 * Math.PI) / 180, aspect, 0.05, 60);
+  return { eye, view, proj, vp: mul4(proj, view) };
+}
+
+// ---------------------------------------------------------------------------
+// WebGL setup: one shader set in GLSL ES 1.00 that runs on WebGL 2 and 1.
+// ---------------------------------------------------------------------------
+const terrainVS = `
+attribute vec3 a_pos; attribute vec3 a_nrm; attribute vec3 a_col;
+uniform mat4 u_mvp; varying vec3 v_nrm; varying vec3 v_col;
+void main() { v_nrm = a_nrm; v_col = a_col; gl_Position = u_mvp * vec4(a_pos, 1.0); }`;
+const terrainFS = `
+precision mediump float;
+varying vec3 v_nrm; varying vec3 v_col; uniform float u_wire;
+void main() {
+  if (u_wire > 0.5) { gl_FragColor = vec4(v_col, 1.0); return; }
+  vec3 n = normalize(v_nrm);
+  vec3 l = normalize(vec3(0.48, 0.86, 0.38));
+  float d = max(dot(n, l), 0.0);
+  float sky = 0.5 + 0.5 * n.y;
+  vec3 c = v_col * (0.26 + 0.72 * d + 0.14 * sky);
+  gl_FragColor = vec4(pow(c, vec3(0.9)), 1.0);
+}`;
+const mapVS = `
+attribute vec2 a_pos; attribute vec2 a_uv; uniform vec2 u_scale; varying vec2 v_uv;
+void main() { v_uv = a_uv; gl_Position = vec4(a_pos * u_scale, 0.0, 1.0); }`;
+const mapFS = `
+precision mediump float; uniform sampler2D u_tex; varying vec2 v_uv;
+void main() { gl_FragColor = texture2D(u_tex, v_uv); }`;
+
+const gfx = {
+  terrainProg: null,
+  mapProg: null,
+  solid: null,
+  wire: null,
+  mapTex: null,
+  quad: null,
+};
+
+function compileShader(type, src) {
+  const gl = state.gl;
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src);
+  gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s) || "shader compile failed");
+  return s;
+}
+function linkProgram(vs, fs) {
+  const gl = state.gl;
+  const p = gl.createProgram();
+  gl.attachShader(p, compileShader(gl.VERTEX_SHADER, vs));
+  gl.attachShader(p, compileShader(gl.FRAGMENT_SHADER, fs));
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p) || "program link failed");
+  return p;
+}
+
+function initGL() {
+  const opts = { antialias: true, preserveDrawingBuffer: true, alpha: false };
+  const force1 = new URLSearchParams(location.search).get("gl") === "1";
+  let gl = null;
+  if (!force1) {
+    try { gl = canvas.getContext("webgl2", opts); } catch (e) { gl = null; }
+  }
+  state.gl2 = Boolean(gl);
+  if (!gl) gl = canvas.getContext("webgl", opts) || canvas.getContext("experimental-webgl", opts);
+  if (!gl) throw new Error("WebGL is not available in this browser");
+  state.gl = gl;
+  state.backend = state.gl2 ? "WebGL 2" : "WebGL 1";
+  gfx.terrainProg = linkProgram(terrainVS, terrainFS);
+  gfx.mapProg = linkProgram(mapVS, mapFS);
+  gfx.quad = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, gfx.quad);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 0, 0, 1, -1, 1, 0, -1, 1, 0, 1, 1, 1, 1, 1]), gl.STATIC_DRAW);
+  resizeCanvas();
+  if (typeof ResizeObserver !== "undefined") new ResizeObserver(resizeCanvas).observe($("canvas-wrap"));
+  window.addEventListener("resize", resizeCanvas);
+}
+function resizeCanvas() {
+  if (!state.gl) return;
+  const wrap = $("canvas-wrap");
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = Math.max(1, Math.round(wrap.clientWidth * dpr));
+  const h = Math.max(1, Math.round(wrap.clientHeight * dpr));
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w;
+    canvas.height = h;
+    state.gl.viewport(0, 0, w, h);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Terrain geometry for the WebGL views.
+// ---------------------------------------------------------------------------
+function rampColor(t) {
+  const stops = [
+    [0.0, [0.52, 0.48, 0.33]],
+    [0.16, [0.25, 0.44, 0.24]],
+    [0.48, [0.40, 0.38, 0.33]],
+    [0.72, [0.58, 0.57, 0.56]],
+    [0.86, [0.90, 0.92, 0.95]],
+    [1.0, [0.97, 0.98, 1.0]],
+  ];
+  if (t <= 0) return stops[0][1];
+  for (let i = 1; i < stops.length; i++) {
+    if (t <= stops[i][0]) {
+      const a = stops[i - 1];
+      const b = stops[i];
+      const f = (t - a[0]) / (b[0] - a[0] || 1);
+      return [a[1][0] + (b[1][0] - a[1][0]) * f, a[1][1] + (b[1][1] - a[1][1]) * f, a[1][2] + (b[1][2] - a[1][2]) * f];
+    }
+  }
+  return stops[stops.length - 1][1];
+}
+
+function buildMesh(maxSide, wire) {
+  const gl = state.gl;
+  if (!gl || !state.height || !state.gridW) return null;
+  const W = state.gridW;
+  const H = state.gridH;
+  const h = state.height;
+  const stride = Math.max(1, Math.ceil((Math.max(W, H) - 1) / (maxSide - 1)));
+  const xs = [];
+  for (let x = 0; x < W; x += stride) xs.push(x);
+  if (xs[xs.length - 1] !== W - 1) xs.push(W - 1);
+  const ys = [];
+  for (let y = 0; y < H; y += stride) ys.push(y);
+  if (ys[ys.length - 1] !== H - 1) ys.push(H - 1);
+  const cols = xs.length;
+  const rows = ys.length;
+  const n = cols * rows;
+  const pos = new Float32Array(n * 3);
+  const nrm = new Float32Array(n * 3);
+  const col = new Float32Array(n * 3);
+  const stats = state.stats || {};
+  const seaNorm = stats.heightScaleM ? (stats.seaLevelM || 0) / stats.heightScaleM : 0;
+  const sx = (W - 1) / 2;
+  const sy = (H - 1) / 2;
+  for (let j = 0; j < rows; j++) {
+    const gy = ys[j];
+    for (let i = 0; i < cols; i++) {
+      const gx = xs[i];
+      const idx = j * cols + i;
+      const hv = h[gy * W + gx];
+      pos[idx * 3] = (gx / (W - 1)) * 2 - 1;
+      pos[idx * 3 + 1] = 0.9 * (hv - 0.5);
+      pos[idx * 3 + 2] = (gy / (H - 1)) * 2 - 1;
+      const xm = h[gy * W + Math.max(gx - 1, 0)];
+      const xp = h[gy * W + Math.min(gx + 1, W - 1)];
+      const ym = h[Math.max(gy - 1, 0) * W + gx];
+      const yp = h[Math.min(gy + 1, H - 1) * W + gx];
+      const slopeX = 0.9 * (xp - xm) * sx;
+      const slopeZ = 0.9 * (yp - ym) * sy;
+      const nn = normalize3([-slopeX, 1, -slopeZ]);
+      nrm[idx * 3] = nn[0];
+      nrm[idx * 3 + 1] = nn[1];
+      nrm[idx * 3 + 2] = nn[2];
+      let c;
+      if (hv <= seaNorm) {
+        const d = seaNorm > 0 ? Math.min(1, Math.max(0, hv / seaNorm)) : 0;
+        c = [0.06 + 0.12 * d, 0.19 + 0.22 * d, 0.34 + 0.22 * d];
+        if (wire) c = [0.35, 0.68, 0.82];
+      } else {
+        const t = Math.min(1, (hv - seaNorm) / Math.max(1e-6, 1 - seaNorm));
+        c = rampColor(t);
+        const steep = Math.min(1, Math.max(0, (1 - nn[1] - 0.04) * 2.2));
+        c = [c[0] + (0.34 - c[0]) * steep * 0.6, c[1] + (0.32 - c[1]) * steep * 0.6, c[2] + (0.31 - c[2]) * steep * 0.6];
+        if (wire) c = [0.42, 0.88, 0.72];
+      }
+      col[idx * 3] = c[0];
+      col[idx * 3 + 1] = c[1];
+      col[idx * 3 + 2] = c[2];
+    }
+  }
+  let indices;
+  if (wire) {
+    const edges = [];
+    for (let j = 0; j < rows; j++) {
+      for (let i = 0; i < cols; i++) {
+        const a = j * cols + i;
+        if (i + 1 < cols) edges.push(a, a + 1);
+        if (j + 1 < rows) edges.push(a, a + cols);
+      }
+    }
+    indices = new Uint16Array(edges);
+  } else {
+    indices = new Uint16Array((cols - 1) * (rows - 1) * 6);
+    let k = 0;
+    for (let j = 0; j < rows - 1; j++) {
+      for (let i = 0; i < cols - 1; i++) {
+        const a = j * cols + i;
+        const b = a + 1;
+        const c = a + cols;
+        const d = c + 1;
+        indices[k++] = a; indices[k++] = c; indices[k++] = b;
+        indices[k++] = b; indices[k++] = c; indices[k++] = d;
+      }
+    }
+  }
+  const vbo = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+  gl.bufferData(gl.ARRAY_BUFFER, pos, gl.STATIC_DRAW);
+  const nbo = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, nbo);
+  gl.bufferData(gl.ARRAY_BUFFER, nrm, gl.STATIC_DRAW);
+  const cbo = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, cbo);
+  gl.bufferData(gl.ARRAY_BUFFER, col, gl.STATIC_DRAW);
+  const ibo = gl.createBuffer();
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
+  return { vbo, nbo, cbo, ibo, count: indices.length, wire, cols, rows };
+}
+
+function disposeMesh(m) {
+  const gl = state.gl;
+  if (!m || !gl) return;
+  for (const key of ["vbo", "nbo", "cbo", "ibo"]) if (m[key]) gl.deleteBuffer(m[key]);
+}
+
+function rebuildGeometry() {
+  if (!state.gl || !state.height) return;
+  const prevSolid = gfx.solid;
+  const prevWire = gfx.wire;
+  gfx.solid = buildMesh(160, false);
+  gfx.wire = buildMesh(96, true);
+  disposeMesh(prevSolid);
+  disposeMesh(prevWire);
+}
+
+function uploadMapTexture() {
+  const gl = state.gl;
+  if (!gl || !state.mapData) return;
+  const { width, height, raster } = state.mapData;
+  if (!gfx.mapTex) gfx.mapTex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, gfx.mapTex);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, raster);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+}
+
+function draw() {
+  const gl = state.gl;
+  if (!gl) return;
+  resizeCanvas();
+  gl.viewport(0, 0, canvas.width, canvas.height);
+  gl.clearColor(0.016, 0.027, 0.04, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.disable(gl.DEPTH_TEST);
+  gl.disable(gl.CULL_FACE);
+  // Old mesh buffers may be deleted while an attribute array still points at
+  // them; WebGL rejects the draw call until every unused array is disabled.
+  for (let i = 0; i < 8; i++) gl.disableVertexAttribArray(i);
+  if (!state.ready) return;
+
+  if (state.view === "map") {
+    if (!gfx.mapTex || !state.mapData) return;
+    gl.useProgram(gfx.mapProg);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gfx.quad);
+    const stride = 16;
+    const aPos = gl.getAttribLocation(gfx.mapProg, "a_pos");
+    const aUv = gl.getAttribLocation(gfx.mapProg, "a_uv");
+    gl.enableVertexAttribArray(aPos);
+    gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, stride, 0);
+    gl.enableVertexAttribArray(aUv);
+    gl.vertexAttribPointer(aUv, 2, gl.FLOAT, false, stride, 8);
+    const w = canvas.width;
+    const h = canvas.height;
+    const scale = w >= h ? [h / w, 1] : [1, w / h];
+    gl.uniform2f(gl.getUniformLocation(gfx.mapProg, "u_scale"), scale[0], scale[1]);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, gfx.mapTex);
+    gl.uniform1i(gl.getUniformLocation(gfx.mapProg, "u_tex"), 0);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    return;
+  }
+
+  const mesh = state.view === "mesh" ? gfx.wire : gfx.solid;
+  if (!mesh) return;
+  const { vp } = cameraMatrices();
+  gl.enable(gl.DEPTH_TEST);
+  gl.useProgram(gfx.terrainProg);
+  gl.uniformMatrix4fv(gl.getUniformLocation(gfx.terrainProg, "u_mvp"), false, vp);
+  gl.uniform1f(gl.getUniformLocation(gfx.terrainProg, "u_wire"), mesh.wire ? 1 : 0);
+  const aPos = gl.getAttribLocation(gfx.terrainProg, "a_pos");
+  const aNrm = gl.getAttribLocation(gfx.terrainProg, "a_nrm");
+  const aCol = gl.getAttribLocation(gfx.terrainProg, "a_col");
+  gl.bindBuffer(gl.ARRAY_BUFFER, mesh.vbo);
+  gl.enableVertexAttribArray(aPos);
+  gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, mesh.nbo);
+  gl.enableVertexAttribArray(aNrm);
+  gl.vertexAttribPointer(aNrm, 3, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, mesh.cbo);
+  gl.enableVertexAttribArray(aCol);
+  gl.vertexAttribPointer(aCol, 3, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mesh.ibo);
+  if (mesh.wire) gl.drawElements(gl.LINES, mesh.count, gl.UNSIGNED_SHORT, 0);
+  else gl.drawElements(gl.TRIANGLES, mesh.count, gl.UNSIGNED_SHORT, 0);
+}
+
+function readPixelStats() {
+  const gl = state.gl;
+  if (!gl) return null;
+  draw();
+  const w = canvas.width;
+  const h = canvas.height;
+  const px = new Uint8Array(w * h * 4);
+  gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
+  let sum = 0;
+  let bright = 0;
+  let warm = 0;
+  const step = Math.max(1, Math.floor((w * h) / 20000));
+  let count = 0;
+  for (let i = 0; i < w * h; i += step) {
+    const r = px[i * 4], g = px[i * 4 + 1], b = px[i * 4 + 2];
+    const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    sum += lum;
+    count++;
+    if (lum > 80) bright++;
+    if (r > g + 20 && r > b + 20) warm++;
+  }
+  return { width: w, height: h, mean: count ? sum / count : 0, bright, warm };
+}
+
+// ---------------------------------------------------------------------------
+// Pointer interaction: orbit, zoom and brush strokes.
+// ---------------------------------------------------------------------------
+function sampleHeight(u, v) {
+  const W = state.gridW;
+  const H = state.gridH;
+  const h = state.height;
+  if (!h || !W) return 0.5;
+  const cu = Math.min(1, Math.max(0, u));
+  const cv = Math.min(1, Math.max(0, v));
+  const fx = cu * (W - 1);
+  const fy = cv * (H - 1);
+  const x0 = Math.floor(fx);
+  const y0 = Math.floor(fy);
+  const x1 = Math.min(W - 1, x0 + 1);
+  const y1 = Math.min(H - 1, y0 + 1);
+  const tx = fx - x0;
+  const ty = fy - y0;
+  const a = h[y0 * W + x0] * (1 - tx) + h[y0 * W + x1] * tx;
+  const b = h[y1 * W + x0] * (1 - tx) + h[y1 * W + x1] * tx;
+  return a * (1 - ty) + b * ty;
+}
+
+function unproject(inv, nx, ny, nz) {
+  const x = inv[0] * nx + inv[4] * ny + inv[8] * nz + inv[12];
+  const y = inv[1] * nx + inv[5] * ny + inv[9] * nz + inv[13];
+  const z = inv[2] * nx + inv[6] * ny + inv[10] * nz + inv[14];
+  const w = inv[3] * nx + inv[7] * ny + inv[11] * nz + inv[15] || 1;
+  return [x / w, y / w, z / w];
+}
+
+function pointerToTerrain(ev) {
+  const rect = canvas.getBoundingClientRect();
+  if (rect.width < 1 || rect.height < 1) return null;
+  const px = (ev.clientX - rect.left) / rect.width;
+  const py = (ev.clientY - rect.top) / rect.height;
+  if (state.view === "map") {
+    const w = rect.width;
+    const h = rect.height;
+    let u, v;
+    if (w >= h) {
+      const side = h;
+      const x0 = (w - side) / 2;
+      u = (ev.clientX - rect.left - x0) / side;
+      v = (ev.clientY - rect.top) / side;
+    } else {
+      const side = w;
+      const y0 = (h - side) / 2;
+      u = (ev.clientX - rect.left) / side;
+      v = (ev.clientY - rect.top - y0) / side;
+    }
+    if (u < 0 || u > 1 || v < 0 || v > 1) return null;
+    return { x: u, y: v };
+  }
+  const { vp } = cameraMatrices();
+  const inv = invert4(vp);
+  const ndcx = px * 2 - 1;
+  const ndcy = 1 - py * 2;
+  const p0 = unproject(inv, ndcx, ndcy, -1);
+  const p1 = unproject(inv, ndcx, ndcy, 1);
+  const dir = normalize3([p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]]);
+  if (Math.abs(dir[1]) < 1e-5) return null;
+  let t = (0.9 * (sampleHeight(0.5, 0.5) - 0.5) - p0[1]) / dir[1];
+  if (t < 0) return null;
+  let pt = [0, 0, 0];
+  for (let i = 0; i < 5; i++) {
+    pt = [p0[0] + dir[0] * t, p0[1] + dir[1] * t, p0[2] + dir[2] * t];
+    const u = (pt[0] + 1) / 2;
+    const v = (pt[2] + 1) / 2;
+    if (u < -0.1 || u > 1.1 || v < -0.1 || v > 1.1) return null;
+    const hgt = 0.9 * (sampleHeight(u, v) - 0.5);
+    t = (hgt - p0[1]) / dir[1];
+  }
+  const u = (pt[0] + 1) / 2;
+  const v = (pt[2] + 1) / 2;
+  if (u < 0 || u > 1 || v < 0 || v > 1) return null;
+  return { x: u, y: v };
+}
+
+canvas.addEventListener("pointerdown", (ev) => {
+  if (!state.ready) return;
+  canvas.setPointerCapture(ev.pointerId);
+  const p = state.pointer;
+  p.down = true;
+  p.lastX = ev.clientX;
+  p.lastY = ev.clientY;
+  const brushMode = state.panel === "brush" && ev.button === 0 && !ev.shiftKey;
+  if (brushMode) {
+    p.painting = true;
+    p.orbiting = false;
+    p.lastPaint = 0;
+    paintAtEvent(ev, true);
+  } else {
+    p.orbiting = true;
+    p.painting = false;
+  }
+});
+canvas.addEventListener("pointermove", (ev) => {
+  const p = state.pointer;
+  if (!p.down) return;
+  if (p.painting) {
+    const now = performance.now();
+    if (now - p.lastPaint >= 55) {
+      p.lastPaint = now;
+      paintAtEvent(ev, false);
+    }
+    return;
+  }
+  if (p.orbiting) {
+    const dx = ev.clientX - p.lastX;
+    const dy = ev.clientY - p.lastY;
+    state.camera.yaw -= dx * 0.008;
+    let pitch = state.camera.pitch + dy * 0.006;
+    pitch = Math.min(1.45, Math.max(0.1, pitch));
+    state.camera.pitch = pitch;
+    p.lastX = ev.clientX;
+    p.lastY = ev.clientY;
+  }
+});
+function endPointer(ev) {
+  const p = state.pointer;
+  p.down = false;
+  p.painting = false;
+  p.orbiting = false;
+  try { canvas.releasePointerCapture(ev.pointerId); } catch (e) {}
+}
+canvas.addEventListener("pointerup", endPointer);
+canvas.addEventListener("pointercancel", endPointer);
+canvas.addEventListener("contextmenu", (ev) => ev.preventDefault());
+canvas.addEventListener("wheel", (ev) => {
+  ev.preventDefault();
+  const d = state.camera.dist * Math.exp(ev.deltaY * 0.0011);
+  state.camera.dist = Math.min(6, Math.max(1.05, d));
+}, { passive: false });
+canvas.addEventListener("dblclick", () => resetCamera());
+
+function resetCamera() {
+  state.camera.yaw = 0.72;
+  state.camera.pitch = 0.62;
+  state.camera.dist = 2.35;
+}
+
+// ---------------------------------------------------------------------------
+// Core calls and UI state updates.
+// ---------------------------------------------------------------------------
+function setBusy(text) {
+  state.busy = Boolean(text);
+  const el = $("busy-msg");
+  if (text) { el.textContent = text; el.hidden = false; } else { el.hidden = true; }
+}
+function setMessage(text, isError = false) {
+  state.message = text;
+  state.lastError = isError ? text : "";
+  $("banner-text").textContent = text;
+  $("banner-dot").parentElement.classList.toggle("is-error", isError);
+  $("toast").hidden = true;
+}
+
+async function runCore(label, fn, params) {
+  setBusy(label + "…");
+  await new Promise((r) => setTimeout(r, 20));
+  const t0 = performance.now();
+  try {
+    const stats = fn(params);
+    state.lastMs = performance.now() - t0;
+    applyStats(stats);
+    return stats;
+  } catch (err) {
+    setMessage(String(err.message || err), true);
+    return null;
+  } finally {
+    setBusy(null);
+  }
+}
+
+function applyStats(stats) {
+  state.stats = stats;
+  state.ready = true;
+  state.gridW = stats.width;
+  state.gridH = stats.height;
+  state.height = state.engine.height();
+  rebuildGeometry();
+  if (state.view === "map") refreshMap();
+  updateStatus();
+  updateReadout();
+  draw();
+}
+
+function updateReadout() {
+  const s = state.stats;
+  if (!s) return;
+  $("stat-cells").textContent = Number(s.cells).toLocaleString("en-US");
+  $("stat-min").textContent = Number(s.min).toFixed(3);
+  $("stat-max").textContent = Number(s.max).toFixed(3);
+  $("stat-mean").textContent = Number(s.mean).toFixed(3);
+  $("stat-step").textContent = state.lastMs ? state.lastMs.toFixed(0) : "–";
+  $("stat-grid").textContent = `${s.width}×${s.height}`;
+  $("btn-undo").disabled = !(s.undo > 0);
+  $("btn-redo").disabled = !(s.redo > 0);
+}
+
+function updateStatus() {
+  const s = state.stats;
+  const ver = state.engine ? state.engine.version : "?";
+  $("status-solver").innerHTML = `Terrane core <b>${esc(ver)}</b> (wasm32)`;
+  if (s) {
+    $("status-grid").innerHTML = `grid <b>${s.width}×${s.height}</b> (${Number(s.cells).toLocaleString("en-US")} cells)`;
+    $("status-backend").innerHTML = `renderer <b>${esc(state.backend)}</b>`;
+    $("status-limits").innerHTML = `limits: grid 64–512 · hydraulic + thermal erosion only · undo ${s.undoLimit} steps · no masks, splat, materials, objects, node graph or extended processes in the browser`;
+  } else {
+    $("status-grid").textContent = "grid —";
+    $("status-backend").innerHTML = `renderer <b>${esc(state.backend)}</b>`;
+    $("status-limits").textContent = "limits: grid 64–512 · hydraulic + thermal erosion only";
+  }
+}
+
+function esc(text) {
+  return String(text).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+function currentGenParams() {
+  const g = state.gen;
+  if (g.preset !== "custom") {
+    return { preset: g.preset, size: g.size, seed: g.seed, name: g.name };
+  }
+  return {
+    size: g.size,
+    seed: g.seed,
+    name: g.name,
+    generator: {
+      kind: g.kind,
+      frequency: g.frequency,
+      octaves: g.octaves,
+      lacunarity: g.lacunarity,
+      gain: g.gain,
+      warpStrength: g.warpStrength,
+      warpFrequency: g.warpFrequency,
+      warpOctaves: g.warpOctaves,
+      worldSizeM: g.worldSizeM,
+      heightScaleM: g.heightScaleM,
+      seaLevelM: g.seaLevelM,
+    },
+  };
+}
+
+async function doGenerate(overrides) {
+  if (overrides) Object.assign(state.gen, overrides);
+  const params = currentGenParams();
+  const stats = await runCore(`Generating ${params.preset || "terrain"} at ${params.size}²`, (p) => state.engine.generate(p), params);
+  if (stats) {
+    setMessage(`Generated ${stats.width}×${stats.height} (${Number(stats.cells).toLocaleString("en-US")} cells) with Terrane core ${stats.coreVersion} in ${state.lastMs.toFixed(0)} ms`);
+  }
+  return stats;
+}
+
+async function doErode(overrides) {
+  if (!state.ready) { setMessage("Generate terrain first", true); return null; }
+  if (overrides) Object.assign(state.ero, overrides);
+  const e = state.ero;
+  const params = {
+    hydraulic: {
+      droplets: e.droplets,
+      capacity: e.capacity,
+      erosionRate: e.erosionRate,
+      depositionRate: e.depositionRate,
+      inertia: e.inertia,
+      gravity: e.gravity,
+      evaporation: e.evaporation,
+      minSlope: e.minSlope,
+      brushRadius: e.brushRadius,
+      maxSteps: e.maxSteps,
+      waveSize: e.waveSize,
+      seed: e.seed,
+    },
+  };
+  if (e.useThermal) {
+    params.thermal = { talusAngleDeg: e.talusAngleDeg, iterations: e.thermalIterations, rate: e.thermalRate };
+  }
+  const stats = await runCore("Running hydraulic and thermal erosion…", (p) => state.engine.erode(p), params);
+  if (stats) {
+    state.lastErosion = stats.erosion;
+    const hyd = stats.erosion.hydraulic;
+    const th = stats.erosion.thermal;
+    setMessage(`Erosion done in ${state.lastMs.toFixed(0)} ms: ${hyd.droplets.toLocaleString("en-US")} droplets, max erosion ${Number(stats.maxErosion).toFixed(4)}${th ? `, thermal ${th.iterations} iterations` : ""}`);
+    if (state.panel === "erosion") renderPanel();
+  }
+  return stats;
+}
+
+async function doBrush(params) {
+  if (!state.ready) { setMessage("Generate terrain first", true); return null; }
+  try {
+    const t0 = performance.now();
+    const stats = state.engine.brush(params);
+    state.lastMs = performance.now() - t0;
+    state.lastBrush = stats.brush;
+    applyStats(stats);
+    setMessage(`Brush ${stats.brush.tool}: ${stats.brush.changed_cells} cells changed, max delta ${Number(stats.brush.max_delta).toFixed(4)} (${state.lastMs.toFixed(0)} ms)`);
+    if (state.panel === "brush") updateBrushReport();
+    return stats;
+  } catch (err) {
+    setMessage(String(err.message || err), true);
+    return null;
+  }
+}
+
+async function doUndo() {
+  if (!state.ready) return null;
+  try {
+    applyStats(state.engine.undo());
+    setMessage(`Undo (${state.stats.undo} left)`);
+  } catch (err) { setMessage(String(err.message || err), true); }
+  return state.stats;
+}
+async function doRedo() {
+  if (!state.ready) return null;
+  try {
+    applyStats(state.engine.redo());
+    setMessage(`Redo (${state.stats.redo} left)`);
+  } catch (err) { setMessage(String(err.message || err), true); }
+  return state.stats;
+}
+
+function paintAtEvent(ev, begin) {
+  const p = pointerToTerrain(ev);
+  if (!p) return;
+  const stats = state.engine.brush({
+    tool: state.brush.tool,
+    x: p.x,
+    y: p.y,
+    radius: state.brush.radius,
+    strength: state.brush.strength,
+    begin,
+  });
+  state.lastBrush = stats.brush;
+  state.stats = stats;
+  state.height = state.engine.height();
+  rebuildGeometry();
+  updateReadout();
+  updateStatus();
+  if (state.panel === "brush") updateBrushReport();
+  draw();
+}
+
+function refreshMap() {
+  if (!state.ready) return false;
+  try {
+    const data = state.engine.map(state.mapKind);
+    state.mapData = data;
+    uploadMapTexture();
+    $("canvas-msg").hidden = true;
+    return true;
+  } catch (err) {
+    state.mapData = null;
+    const msg = String(err.message || err);
+    $("canvas-msg").textContent = /map/i.test(msg) && /missing|no erosion|not/i.test(msg)
+      ? `The ${state.mapKind} map needs erosion first. Open the Erosion panel and apply erosion.`
+      : msg;
+    $("canvas-msg").hidden = false;
+    return false;
+  }
+}
+
+function updateBrushReport() {
+  const box = $("brush-report");
+  if (!box) return;
+  if (!state.lastBrush) { box.hidden = true; return; }
+  const b = state.lastBrush;
+  box.hidden = false;
+  box.innerHTML = `<strong>Last dab</strong><br>tool ${esc(b.tool)} · affected ${b.affected_cells} cells · changed ${b.changed_cells} · max Δ ${Number(b.max_delta).toFixed(4)} · mean Δ ${Number(b.mean_delta).toFixed(5)}`;
+}
+
+function updateErosionReport() {
+  const box = $("erosion-report");
+  if (!box) return;
+  if (!state.lastErosion) { box.hidden = true; return; }
+  const h = state.lastErosion.hydraulic;
+  const t = state.lastErosion.thermal;
+  const lines = [];
+  if (h) lines.push(`hydraulic: ${h.waves} waves, ${h.eroded_cells} eroded cells, ${h.deposited_cells} deposited cells, max erosion ${Number(h.max_erosion).toFixed(4)}, max deposition ${Number(h.max_deposition).toFixed(4)}`);
+  if (t) lines.push(`thermal: ${t.iterations} iterations, ${t.moved_cells} cells moved, max change ${Number(t.max_change).toFixed(5)}`);
+  box.hidden = false;
+  box.innerHTML = `<strong>Last run (${state.lastMs.toFixed(0)} ms)</strong><br>${lines.map(esc).join("<br>")}`;
+}
+
+// ---------------------------------------------------------------------------
+// Panels
+// ---------------------------------------------------------------------------
+const PANEL_META = {
+  generate: { title: "Generate", icon: "image", chip: "terrane-core" },
+  erosion: { title: "Erosion", icon: "zap", chip: "hydraulic + thermal" },
+  brush: { title: "Brush", icon: "gear", chip: "paint height" },
+  views: { title: "Views and maps", icon: "table", chip: "WebGL" },
+  export: { title: "Export", icon: "download", chip: "PNG · OBJ · STL · project" },
+};
+
+function rowRange(id, label, value, min, max, step, hint = "", digits = 2) {
+  return `<div class="tw-row">
+    <div class="tw-row-head"><label for="${id}">${label}</label><span class="tw-row-hint">${hint}</span></div>
+    <div class="tw-row-inputs">
+      <input class="tw-range" type="range" id="${id}" data-bind="num" min="${min}" max="${max}" step="${step}" value="${value}">
+      <input class="form-control input-sm tw-num" type="number" id="${id}-n" aria-label="${label} value" min="${min}" max="${max}" step="${step}" value="${value}">
+    </div>
+  </div>`;
+}
+function rowSelect(id, label, value, options, hint = "") {
+  return `<div class="tw-row">
+    <div class="tw-row-head"><label for="${id}">${label}</label><span class="tw-row-hint">${hint}</span></div>
+    <div class="tw-row-inputs single"><select class="form-select form-select-sm tw-select" id="${id}">${options
+      .map(([v, l]) => `<option value="${v}"${v === value ? " selected" : ""}>${l}</option>`)
+      .join("")}</select></div>
+  </div>`;
+}
+
+function bindRange(id, obj, key, digits = 2) {
+  const range = $(id);
+  const num = $(id + "-n");
+  if (!range || !num) return;
+  const set = (v) => {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return;
+    obj[key] = n;
+    range.value = String(n);
+    num.value = String(n);
+  };
+  range.addEventListener("input", () => set(range.value));
+  num.addEventListener("change", () => set(num.value));
+}
+
+function renderPanel() {
+  const panel = state.panel;
+  const meta = PANEL_META[panel];
+  $("panel-title").textContent = meta.title;
+  $("panel-icon").innerHTML = icon(meta.icon, 16);
+  $("panel-chip").textContent = meta.chip;
+  const body = $("panel-body");
+  const g = state.gen;
+  const e = state.ero;
+
+  if (panel === "generate") {
+    const presetOptions = [
+      ["alpine", "Alpine (preset + operations)"],
+      ["island", "Island (preset + operations)"],
+      ["canyon", "Canyon (preset + operations)"],
+      ["badlands", "Badlands (preset + operations)"],
+      ["dunes", "Dunes (preset + operations)"],
+      ["custom", "Custom generator"],
+    ];
+    body.innerHTML = `
+      <div class="tw-section">
+        <div class="tw-section-title"><span data-icon="image"></span> Terrain source</div>
+        <p class="tw-section-note">Presets run the repository's own <code>presets::preset</code> pipelines (generator plus operations). Custom runs one <code>terrane-core</code> generator. Erosion is a separate step in the Erosion panel.</p>
+        ${rowSelect("gen-preset", "Source", g.preset, presetOptions)}
+        ${g.preset === "custom" ? `
+          ${rowSelect("gen-kind", "Generator", g.kind, [
+            ["fbm", "Fractal Brownian motion (fbm)"],
+            ["ridged", "Ridged multifractal"],
+            ["billow", "Billow"],
+            ["domain_warp", "Domain-warped fBm"],
+          ])}
+          ${rowRange("gen-frequency", "Frequency", g.frequency, 0.5, 12, 0.1, "cycles across the tile", 1)}
+          ${rowRange("gen-octaves", "Octaves", g.octaves, 1, 12, 1, "detail layers", 0)}
+          ${rowRange("gen-lacunarity", "Lacunarity", g.lacunarity, 1.2, 3.5, 0.05, "frequency step", 2)}
+          ${rowRange("gen-gain", "Gain", g.gain, 0.1, 0.9, 0.01, "amplitude step", 2)}
+          ${g.kind === "domain_warp" ? `
+            ${rowRange("gen-warp", "Warp strength", g.warpStrength, 0.01, 0.4, 0.01, "normalized units", 2)}
+            ${rowRange("gen-warp-freq", "Warp frequency", g.warpFrequency, 0.5, 8, 0.1, "cycles", 1)}
+            ${rowRange("gen-warp-oct", "Warp octaves", g.warpOctaves, 1, 8, 1, "layers", 0)}
+          ` : ""}
+          ${rowRange("gen-world", "World size (m)", g.worldSizeM, 512, 16384, 128, "square", 0)}
+          ${rowRange("gen-height", "Height scale (m)", g.heightScaleM, 100, 4000, 50, "for height 1.0", 0)}
+          ${rowRange("gen-sea", "Sea level (m)", g.seaLevelM, 0, Math.round(g.heightScaleM * 0.5), 10, "water below", 0)}
+        ` : ""}
+      </div>
+      <div class="tw-section">
+        <div class="tw-section-title"><span data-icon="cpu"></span> Grid and seed</div>
+        ${rowSelect("gen-size", "Grid size", String(g.size), [["64", "64 × 64"], ["128", "128 × 128"], ["256", "256 × 256"], ["384", "384 × 384"], ["512", "512 × 512"]], "browser limit 64–512")}
+        ${rowRange("gen-seed", "Seed", g.seed, 1, 9999, 1, "deterministic", 0)}
+        <div class="tw-row">
+          <div class="tw-row-head"><label for="gen-name">Project name</label></div>
+          <div class="tw-row-inputs single"><input class="form-control input-sm" type="text" id="gen-name" maxlength="64" value="${esc(g.name)}"></div>
+        </div>
+        <div class="tw-btn-row">
+          <button class="btn btn-primary btn-sm" id="btn-generate" type="button"><span data-icon="play"></span> Generate terrain</button>
+        </div>
+        <p class="tw-section-note">Generation measures the wall time of the <code>terrane-core</code> call and fits the WebGL mesh to the new grid.</p>
+      </div>`;
+    $("gen-preset").addEventListener("change", (ev) => { g.preset = ev.target.value; renderPanel(); });
+    if (g.preset === "custom") {
+      $("gen-kind").addEventListener("change", (ev) => { g.kind = ev.target.value; renderPanel(); });
+      bindRange("gen-frequency", g, "frequency");
+      bindRange("gen-octaves", g, "octaves");
+      bindRange("gen-lacunarity", g, "lacunarity");
+      bindRange("gen-gain", g, "gain");
+      if ($("gen-warp")) {
+        bindRange("gen-warp", g, "warpStrength");
+        bindRange("gen-warp-freq", g, "warpFrequency");
+        bindRange("gen-warp-oct", g, "warpOctaves");
+      }
+      bindRange("gen-world", g, "worldSizeM");
+      bindRange("gen-height", g, "heightScaleM");
+      bindRange("gen-sea", g, "seaLevelM");
+    }
+    $("gen-size").addEventListener("change", (ev) => { g.size = Number(ev.target.value); });
+    bindRange("gen-seed", g, "seed");
+    $("gen-name").addEventListener("input", (ev) => { g.name = ev.target.value; });
+    $("btn-generate").addEventListener("click", () => doGenerate());
+    return;
+  }
+
+  if (panel === "erosion") {
+    body.innerHTML = `
+      <div class="tw-section">
+        <div class="tw-section-title"><span data-icon="zap"></span> Hydraulic erosion</div>
+        <p class="tw-section-note">Runs <code>erode_hydraulic</code> from <code>terrane-core</code> (droplet simulation) and stores erosion, deposition, flow, wetness and sediment maps.</p>
+        ${rowRange("ero-droplets", "Droplets", e.droplets, 1000, 150000, 1000, "more is slower", 0)}
+        ${rowRange("ero-capacity", "Sediment capacity", e.capacity, 0.5, 10, 0.1)}
+        ${rowRange("ero-erosion", "Erosion rate", e.erosionRate, 0.01, 1, 0.01)}
+        ${rowRange("ero-deposition", "Deposition rate", e.depositionRate, 0.01, 1, 0.01)}
+        ${rowRange("ero-inertia", "Inertia", e.inertia, 0, 0.5, 0.01)}
+        ${rowRange("ero-gravity", "Gravity", e.gravity, 0.5, 10, 0.1)}
+        ${rowRange("ero-evaporation", "Evaporation", e.evaporation, 0, 0.2, 0.005, "", 3)}
+        ${rowRange("ero-minslope", "Min slope", e.minSlope, 0.001, 0.2, 0.001, "", 3)}
+        ${rowRange("ero-brush", "Brush radius", e.brushRadius, 1, 8, 0.5, "cells")}
+        ${rowRange("ero-maxsteps", "Max steps", e.maxSteps, 8, 128, 4, "per droplet", 0)}
+        ${rowRange("ero-wave", "Wave size", e.waveSize, 64, 2048, 64, "droplets per wave", 0)}
+        ${rowRange("ero-seed", "Erosion seed", e.seed, 1, 9999, 1, "", 0)}
+      </div>
+      <div class="tw-section">
+        <div class="tw-section-title"><span data-icon="gear"></span> Thermal erosion</div>
+        <div class="tw-row-toggle"><label for="ero-thermal">Run thermal erosion after hydraulic</label><input type="checkbox" id="ero-thermal"${e.useThermal ? " checked" : ""}></div>
+        ${rowRange("ero-talus", "Talus angle (deg)", e.talusAngleDeg, 20, 60, 1, "slope limit", 0)}
+        ${rowRange("ero-titer", "Iterations", e.thermalIterations, 1, 100, 1, "", 0)}
+        ${rowRange("ero-trate", "Rate", e.thermalRate, 0.05, 0.9, 0.05)}
+        <div class="tw-btn-row">
+          <button class="btn btn-primary btn-sm" id="btn-erode" type="button"><span data-icon="zap"></span> Apply erosion</button>
+        </div>
+        <div class="tw-info-box" id="erosion-report" hidden></div>
+        <p class="tw-section-note">Desktop only: masks, protect corridors, extended processes (fluvial, coastal, wind, glacial, snow, debris), stratification hardness and GPU erosion.</p>
+      </div>`;
+    bindRange("ero-droplets", e, "droplets");
+    bindRange("ero-capacity", e, "capacity");
+    bindRange("ero-erosion", e, "erosionRate");
+    bindRange("ero-deposition", e, "depositionRate");
+    bindRange("ero-inertia", e, "inertia");
+    bindRange("ero-gravity", e, "gravity");
+    bindRange("ero-evaporation", e, "evaporation", 3);
+    bindRange("ero-minslope", e, "minSlope", 3);
+    bindRange("ero-brush", e, "brushRadius");
+    bindRange("ero-maxsteps", e, "maxSteps");
+    bindRange("ero-wave", e, "waveSize");
+    bindRange("ero-seed", e, "seed");
+    bindRange("ero-talus", e, "talusAngleDeg");
+    bindRange("ero-titer", e, "thermalIterations");
+    bindRange("ero-trate", e, "thermalRate");
+    $("ero-thermal").addEventListener("change", (ev) => { e.useThermal = ev.target.checked; });
+    $("btn-erode").addEventListener("click", () => doErode());
+    updateErosionReport();
+    return;
+  }
+
+  if (panel === "brush") {
+    body.innerHTML = `
+      <div class="tw-section">
+        <div class="tw-section-title"><span data-icon="gear"></span> Height brush</div>
+        <p class="tw-section-note">Drag on the terrain or map to paint with <code>terrane-core</code>'s <code>apply_brush</code>. In the Terrain view, right-drag orbits while the brush is active; in the Map view, drag paints directly.</p>
+        ${rowSelect("brush-tool", "Tool", state.brush.tool, [
+          ["raise", "Raise"],
+          ["lower", "Lower"],
+          ["smooth", "Smooth"],
+          ["flatten", "Flatten"],
+        ])}
+        ${rowRange("brush-radius", "Radius", state.brush.radius, 0.02, 0.6, 0.01, "fraction of the tile")}
+        ${rowRange("brush-strength", "Strength", state.brush.strength, 0.05, 1, 0.05)}
+        <div class="tw-btn-row">
+          <button class="btn btn-sm" id="btn-brush-undo" type="button"><span data-icon="undo"></span> Undo</button>
+          <button class="btn btn-sm" id="btn-brush-redo" type="button"><span data-icon="redo"></span> Redo</button>
+        </div>
+        <div class="tw-info-box" id="brush-report" hidden></div>
+        <p class="tw-section-note">Each dab is one undoable edit, including drag strokes. The undo history keeps up to 8 edits (4 on a 512 grid) and is kept in memory only.</p>
+      </div>`;
+    $("brush-tool").addEventListener("change", (ev) => { state.brush.tool = ev.target.value; });
+    bindRange("brush-radius", state.brush, "radius");
+    bindRange("brush-strength", state.brush, "strength");
+    $("btn-brush-undo").addEventListener("click", () => doUndo());
+    $("btn-brush-redo").addEventListener("click", () => doRedo());
+    updateBrushReport();
+    return;
+  }
+
+  if (panel === "views") {
+    const s = state.stats;
+    body.innerHTML = `
+      <div class="tw-section">
+        <div class="tw-section-title"><span data-icon="table"></span> Views</div>
+        <p class="tw-section-note">The viewport top bar switches between <strong>Terrain</strong> (lit WebGL mesh), <strong>Map</strong> (top-down 2D map layer) and <strong>Mesh</strong> (wireframe). A map layer runs the repository's <code>maps::render_map</code>. Flow, sediment, erosion, deposition and wetness need erosion first.</p>
+        <div class="tw-btn-row">
+          <button class="btn btn-sm" id="btn-view-terrain" type="button">Terrain</button>
+          <button class="btn btn-sm" id="btn-view-map" type="button">Map</button>
+          <button class="btn btn-sm" id="btn-view-mesh" type="button">Mesh</button>
+        </div>
+        <div class="tw-btn-row">
+          <button class="btn btn-sm" id="btn-reset-cam2" type="button"><span data-icon="sync"></span> Reset camera</button>
+        </div>
+      </div>
+      <div class="tw-section">
+        <div class="tw-section-title"><span data-icon="info"></span> Current terrain</div>
+        <dl class="tw-kv">
+          <dt>Grid</dt><dd>${s ? `${s.width} × ${s.height}` : "—"}</dd>
+          <dt>Cells</dt><dd>${s ? Number(s.cells).toLocaleString("en-US") : "—"}</dd>
+          <dt>Height range</dt><dd>${s ? `${Number(s.min).toFixed(3)} … ${Number(s.max).toFixed(3)}` : "—"}</dd>
+          <dt>Mean height</dt><dd>${s ? Number(s.mean).toFixed(4) : "—"}</dd>
+          <dt>World size</dt><dd>${s ? `${Number(s.worldSizeM).toFixed(0)} m` : "—"}</dd>
+          <dt>Height scale</dt><dd>${s ? `${Number(s.heightScaleM).toFixed(0)} m` : "—"}</dd>
+          <dt>Erosion maps</dt><dd>${s && s.hasMaps ? "present" : "none yet"}</dd>
+          <dt>Max erosion</dt><dd>${s ? Number(s.maxErosion).toFixed(4) : "—"}</dd>
+          <dt>Max flow</dt><dd>${s ? Number(s.maxFlow).toFixed(3) : "—"}</dd>
+          <dt>Max sediment</dt><dd>${s ? Number(s.maxSediment).toFixed(4) : "—"}</dd>
+        </dl>
+      </div>
+      <div class="tw-section">
+        <div class="tw-section-title"><span data-icon="image"></span> Map layers</div>
+        <p class="tw-section-note">Shaded relief, height, tangent-space normal (strength 1.0), colour, flow, sediment, erosion, deposition and wetness. Pick the layer in the viewport top bar while the Map view is active.</p>
+      </div>`;
+    $("btn-view-terrain").addEventListener("click", () => switchView("terrain"));
+    $("btn-view-map").addEventListener("click", () => switchView("map"));
+    $("btn-view-mesh").addEventListener("click", () => switchView("mesh"));
+    $("btn-reset-cam2").addEventListener("click", () => resetCamera());
+    return;
+  }
+
+  if (panel === "export") {
+    body.innerHTML = `
+      <div class="tw-section">
+        <div class="tw-section-title"><span data-icon="image"></span> PNG</div>
+        <p class="tw-section-note">Map PNGs are encoded by <code>terrane-core</code> from the current grid. The viewport snapshot is the WebGL view at the canvas size.</p>
+        ${rowSelect("export-map-kind", "Map layer", state.exportMapKind, [
+          ["shaded", "Shaded relief"], ["height", "Height"], ["normal", "Normal"], ["colour", "Colour"],
+          ["flow", "Flow"], ["sediment", "Sediment"], ["erosion", "Erosion"], ["deposition", "Deposition"], ["wetness", "Wetness"],
+        ])}
+        <div class="tw-btn-row">
+          <button class="btn btn-primary btn-sm" id="btn-export-png" type="button"><span data-icon="download"></span> Download PNG map</button>
+          <button class="btn btn-sm" id="btn-export-view" type="button"><span data-icon="image"></span> Download PNG view</button>
+        </div>
+      </div>
+      <div class="tw-section">
+        <div class="tw-section-title"><span data-icon="file-binary"></span> Mesh</div>
+        <p class="tw-section-note">OBJ and binary STL are written by <code>terrane-core</code>'s mesh exporters with a stride that fits the vertex budget.</p>
+        ${rowSelect("export-mesh-max", "Vertex budget", String(state.meshMax), [["16384", "16,384 vertices"], ["65536", "65,536 vertices"], ["262144", "262,144 vertices"]])}
+        <div class="tw-btn-row">
+          <button class="btn btn-sm" id="btn-export-obj" type="button"><span data-icon="download"></span> Download OBJ</button>
+          <button class="btn btn-sm" id="btn-export-stl" type="button"><span data-icon="download"></span> Download STL</button>
+        </div>
+      </div>
+      <div class="tw-section">
+        <div class="tw-section-title"><span data-icon="file-binary"></span> Project</div>
+        <p class="tw-section-note">The <code>.terrane</code> file is encoded by the repository's project writer (schema v2, envelope 6) and opens in the desktop app. It holds the heightfield and erosion maps; masks, splat, materials, graph, rivers, roads and objects are desktop only.</p>
+        <div class="tw-btn-row">
+          <button class="btn btn-primary btn-sm" id="btn-save-project" type="button"><span data-icon="download"></span> Save .terrane</button>
+          <button class="btn btn-sm" id="btn-open-project" type="button"><span data-icon="upload"></span> Open .terrane</button>
+        </div>
+        <div class="tw-btn-row">
+          <button class="btn btn-sm" id="btn-copy-stats" type="button"><span data-icon="code"></span> Copy status JSON</button>
+        </div>
+        <p class="tw-section-note">Not in the browser build: EXR, TIFF, GeoTIFF, RAW, glTF/GLB scene export, OBJ/STL import, WASM plugins, masks, splat maps, material layers and node graph.</p>
+      </div>`;
+    $("export-map-kind").addEventListener("change", (ev) => { state.exportMapKind = ev.target.value; });
+    $("export-mesh-max").addEventListener("change", (ev) => { state.meshMax = Number(ev.target.value); });
+    $("btn-export-png").addEventListener("click", () => exportPngMap(state.exportMapKind));
+    $("btn-export-view").addEventListener("click", () => exportPngView());
+    $("btn-export-obj").addEventListener("click", () => exportMesh("obj"));
+    $("btn-export-stl").addEventListener("click", () => exportMesh("stl"));
+    $("btn-save-project").addEventListener("click", () => saveProject());
+    $("btn-open-project").addEventListener("click", () => $("file-open").click());
+    $("btn-copy-stats").addEventListener("click", () => {
+      navigator.clipboard?.writeText(JSON.stringify(window.__terrane.status(), null, 2)).catch(() => {});
+      setMessage("Status JSON copied");
+    });
+    return;
+  }
+}
+
+function selectPanel(name) {
+  if (!PANEL_META[name]) return;
+  state.panel = name;
+  for (const b of document.querySelectorAll(".tw-rail-btn")) {
+    b.classList.toggle("is-active", b.dataset.panel === name);
+  }
+  canvas.classList.toggle("is-brush", name === "brush");
+  $("canvas-hint").textContent = name === "brush"
+    ? "Drag to paint · right-drag to orbit · wheel to zoom"
+    : "Drag to orbit · wheel to zoom · double-click to reset camera";
+  renderPanel();
+}
+
+function switchView(view) {
+  if (!["terrain", "map", "mesh"].includes(view)) return;
+  state.view = view;
+  for (const t of document.querySelectorAll(".tw-view-tab")) {
+    const active = t.dataset.view === view;
+    t.classList.toggle("is-active", active);
+    t.setAttribute("aria-selected", active ? "true" : "false");
+  }
+  $("map-pick-wrap").hidden = view !== "map";
+  if (view === "map") refreshMap();
+  else $("canvas-msg").hidden = true;
+  draw();
+}
+
+// ---------------------------------------------------------------------------
+// Exports and file open
+// ---------------------------------------------------------------------------
+function download(name, blob) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+async function exportPngMap(kind) {
+  if (!state.ready) { setMessage("Generate terrain first", true); return; }
+  try {
+    const t0 = performance.now();
+    await new Promise((r) => setTimeout(r, 20));
+    const bytes = state.engine.exportPng(kind);
+    const ms = performance.now() - t0;
+    download(`terrane-${kind}.png`, new Blob([bytes], { type: "image/png" }));
+    setMessage(`PNG ${kind} exported: ${bytes.length.toLocaleString("en-US")} bytes in ${ms.toFixed(0)} ms`);
+  } catch (err) {
+    setMessage(String(err.message || err), true);
+  }
+}
+
+function exportPngView() {
+  draw();
+  canvas.toBlob((blob) => {
+    if (!blob) { setMessage("Could not capture the viewport", true); return; }
+    download(`terrane-${state.view}${state.view === "map" ? "-" + state.mapKind : ""}.png`, blob);
+    setMessage(`Viewport PNG exported: ${blob.size.toLocaleString("en-US")} bytes`);
+  }, "image/png");
+}
+
+async function exportMesh(format) {
+  if (!state.ready) { setMessage("Generate terrain first", true); return; }
+  try {
+    setBusy(`Writing ${format.toUpperCase()}…`);
+    await new Promise((r) => setTimeout(r, 20));
+    const t0 = performance.now();
+    const bytes = state.engine.exportMesh({ format, maxVertices: state.meshMax });
+    const ms = performance.now() - t0;
+    const mime = format === "obj" ? "text/plain" : "application/octet-stream";
+    download(`terrane.${format}`, new Blob([bytes], { type: mime }));
+    setMessage(`${format.toUpperCase()} exported: ${bytes.length.toLocaleString("en-US")} bytes in ${ms.toFixed(0)} ms`);
+  } catch (err) {
+    setMessage(String(err.message || err), true);
+  } finally {
+    setBusy(null);
+  }
+}
+
+async function saveProject() {
+  if (!state.ready) { setMessage("Generate terrain first", true); return; }
+  try {
+    setBusy("Encoding .terrane project…");
+    await new Promise((r) => setTimeout(r, 20));
+    const t0 = performance.now();
+    const bytes = state.engine.saveProject();
+    const ms = performance.now() - t0;
+    download(`${(state.stats?.name || "terrane").replace(/[^a-zA-Z0-9_-]+/g, "_")}.terrane`, new Blob([bytes], { type: "application/octet-stream" }));
+    setMessage(`Project saved: ${bytes.length.toLocaleString("en-US")} bytes in ${ms.toFixed(0)} ms (project schema v2)`);
+  } catch (err) {
+    setMessage(String(err.message || err), true);
+  } finally {
+    setBusy(null);
+  }
+}
+
+$("file-open").addEventListener("change", async (ev) => {
+  const file = ev.target.files && ev.target.files[0];
+  ev.target.value = "";
+  if (!file) return;
+  setBusy("Opening .terrane project…");
+  await new Promise((r) => setTimeout(r, 20));
+  try {
+    const buf = new Uint8Array(await file.arrayBuffer());
+    const stats = state.engine.loadProject(buf);
+    applyStats(stats);
+    state.lastErosion = null;
+    if (state.panel === "erosion") renderPanel();
+    setMessage(`Opened ${file.name}: ${stats.width}×${stats.height}, ${Number(stats.cells).toLocaleString("en-US")} cells, project schema v2`);
+  } catch (err) {
+    setMessage(`Could not open ${file.name}: ${err.message || err}`, true);
+  } finally {
+    setBusy(null);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Status dialog and theme
+// ---------------------------------------------------------------------------
+function buildStatusBody() {
+  const s = state.stats;
+  const ver = state.engine ? state.engine.version : "?";
+  $("status-body").innerHTML = `
+    <p><strong>Terrane Web</strong> runs the repository's own <code>terrane-core</code> ${esc(ver)} compiled to WebAssembly (${state.engine ? (state.engine.wasmBytes / 1024).toFixed(0) + " KB" : "?"}) and draws with ${esc(state.backend)}. Current grid: ${s ? `${s.width}×${s.height} (${Number(s.cells).toLocaleString("en-US")} cells)` : "none yet"}.</p>
+    <h3>What works</h3>
+    <ul>
+      <li><strong>Generators:</strong> the five core presets (alpine, island, canyon, badlands, dunes) and custom fBm, ridged, billow and domain-warped fBm, with seed, grid 64–512, world size, height scale and sea level.</li>
+      <li><strong>Erosion:</strong> hydraulic erosion (droplets, capacity, erosion and deposition rates, inertia, gravity, evaporation, min slope, brush radius, max steps, wave size, seed) and thermal erosion (talus angle, iterations, rate). Erosion maps are stored and shown in the Map view.</li>
+      <li><strong>Brush:</strong> raise, lower, smooth and flatten with radius and strength, painted by dragging on the Terrain or Map view; undo and redo.</li>
+      <li><strong>Views:</strong> lit 3D terrain mesh, 3D wireframe mesh, and 2D map layers (shaded, height, normal, colour, flow, sediment, erosion, deposition, wetness) in WebGL 2, with a WebGL 1 fallback (<code>?gl=1</code>).</li>
+      <li><strong>Export:</strong> PNG map from <code>terrane-core</code>, PNG viewport snapshot, OBJ and binary STL meshes, <code>.terrane</code> project save (schema v2) and open.</li>
+    </ul>
+    <h3>Missing against the desktop app</h3>
+    <ul>
+      <li>wgpu offscreen renderer (colour render with materials and objects) and the tile render farm.</li>
+      <li>Node graph editor, masks, splat maps, material layers, colour/albedo stack, textures, rivers, roads, pads, protect masks and mesh objects with CSG.</li>
+      <li>Extended erosion processes (fluvial, coastal, wind, glacial, snow, debris), stratification hardness, erosion protection and WASM plugins.</li>
+      <li>EXR, TIFF, GeoTIFF, RAW and glTF/GLB scene export; OBJ/STL/glTF import; native file dialogs.</li>
+      <li>Terminal-style 8192 grid and large grids: the browser build caps the grid at 512 to stay responsive in WebAssembly on one thread.</li>
+    </ul>
+    <h3>Not tested</h3>
+    <ul>
+      <li>A hardware GPU, Firefox, Safari, iOS or a physical phone. The browser check runs in headless Chromium with SwiftShader (software GL).</li>
+      <li>Undo history and generated terrains are kept in memory only; reloading the page starts fresh.</li>
+    </ul>`;
+}
+
+function openModal(id) { $(id).hidden = false; }
+function closeModal(id) { $(id).hidden = true; }
+
+function currentTheme() {
+  return document.documentElement.getAttribute("data-color-mode") || "dark";
+}
+function applyTheme(mode) {
+  document.documentElement.setAttribute("data-color-mode", mode);
+  try { localStorage.setItem("terrane-web-theme", mode); } catch (e) {}
+  const eff = mode === "auto" ? (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark") : mode;
+  $("theme-icon").innerHTML = icon(eff === "light" ? "sun" : "moon", 16);
+  $("theme-toggle").title = `Colour mode: ${mode}`;
+}
+function cycleTheme() {
+  const cur = currentTheme();
+  const next = cur === "dark" ? "light" : cur === "light" ? "auto" : "dark";
+  applyTheme(next);
+}
+
+// ---------------------------------------------------------------------------
+// Boot
+// ---------------------------------------------------------------------------
+function wireStaticUi() {
+  document.querySelectorAll("[data-icon]").forEach((el) => {
+    el.innerHTML = icon(el.getAttribute("data-icon"), 16);
+  });
+  $("brand-icon").innerHTML = `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M2 19 L8.5 7.5 L12 12 L15.5 5 L22 19 Z"/></svg>`;
+  applyTheme(currentTheme());
+  for (const b of document.querySelectorAll(".tw-rail-btn")) {
+    b.addEventListener("click", () => selectPanel(b.dataset.panel));
+  }
+  for (const t of document.querySelectorAll(".tw-view-tab")) {
+    t.addEventListener("click", () => switchView(t.dataset.view));
+  }
+  $("map-kind").addEventListener("change", (ev) => {
+    state.mapKind = ev.target.value;
+    refreshMap();
+    draw();
+  });
+  $("btn-open").addEventListener("click", () => $("file-open").click());
+  $("btn-export").addEventListener("click", () => selectPanel("export"));
+  $("btn-status").addEventListener("click", () => { buildStatusBody(); openModal("modal-status"); });
+  $("banner-status-link").addEventListener("click", () => { buildStatusBody(); openModal("modal-status"); });
+  $("theme-toggle").addEventListener("click", cycleTheme);
+  $("btn-zoom-in").addEventListener("click", () => { state.camera.dist = Math.max(1.05, state.camera.dist * 0.86); });
+  $("btn-zoom-out").addEventListener("click", () => { state.camera.dist = Math.min(6, state.camera.dist * 1.16); });
+  $("btn-reset-cam").addEventListener("click", () => resetCamera());
+  $("btn-undo").addEventListener("click", () => doUndo());
+  $("btn-redo").addEventListener("click", () => doRedo());
+  $("btn-generate-quick").addEventListener("click", () => doGenerate());
+  for (const el of document.querySelectorAll("[data-close]")) {
+    el.addEventListener("click", () => closeModal("modal-" + el.getAttribute("data-close")));
+  }
+  window.addEventListener("keydown", (ev) => {
+    const tag = (ev.target && ev.target.tagName) || "";
+    if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+    if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "z") {
+      ev.preventDefault();
+      if (ev.shiftKey) doRedo(); else doUndo();
+    } else if (ev.key.toLowerCase() === "r") {
+      resetCamera();
+    } else if (ev.key === "Escape") {
+      closeModal("modal-status");
+    }
+  });
+}
+
+async function boot() {
+  wireStaticUi();
+  try {
+    initGL();
+  } catch (err) {
+    setMessage("WebGL could not start: " + (err.message || err), true);
+    $("canvas-msg").textContent = "WebGL is not available in this browser.";
+    $("canvas-msg").hidden = false;
+  }
+  updateStatus();
+  try {
+    state.engine = await enginePromise;
+    const build = await fetch("build.json").then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    if (build) $("build-id").textContent = `${build.version} · ${build.commit}`;
+    // Build the opening terrain (alpine preset at 256²).
+    setMessage("Generating the opening alpine terrain with terrane-core…");
+    const stats = state.engine.generate(currentGenParams());
+    state.lastMs = 0;
+    applyStats(stats);
+    setMessage(`Ready: Terrane core ${state.engine.version} in WebAssembly (${(state.engine.wasmBytes / 1024).toFixed(0)} KB) · ${state.backend}`);
+    selectPanel("generate");
+    draw();
+  } catch (err) {
+    setMessage("Could not start Terrane Web: " + (err.message || err), true);
+  }
+}
+
+// Test hook for web/scripts/check-web.mjs (reads state only; actions go through the UI).
+window.__terrane = {
+  status: () => ({
+    ready: state.ready,
+    backend: state.backend,
+    coreVersion: state.engine ? state.engine.version : "",
+    wasmBytes: state.engine ? state.engine.wasmBytes : 0,
+    view: state.view,
+    mapKind: state.mapKind,
+    panel: state.panel,
+    gridW: state.gridW,
+    gridH: state.gridH,
+    cells: state.gridW * state.gridH,
+    stats: state.stats,
+    lastMs: state.lastMs,
+    lastError: state.lastError,
+    message: state.message,
+    camera: { ...state.camera },
+    brush: { ...state.brush },
+    seaLevelM: state.stats?.seaLevelM,
+    heightScaleM: state.stats?.heightScaleM,
+    mapBytes: state.mapData ? state.mapData.raster.length : 0,
+    mapW: state.mapData ? state.mapData.width : 0,
+    mapMean: state.mapData ? state.mapData.raster.reduce((a, b) => a + b, 0) / (state.mapData.raster.length || 1) : -1,
+  }),
+  renderNow: () => readPixelStats(),
+  heightSum: () => {
+    if (!state.height) return 0;
+    let s = 0;
+    for (let i = 0; i < state.height.length; i++) s += state.height[i];
+    return s;
+  },
+  heightSample: (u, v) => sampleHeight(u, v),
+  viewportPoint: (u, v) => {
+    // Return a client point inside the canvas for a normalized map position
+    // (used only by the check to aim a real pointer drag).
+    const rect = canvas.getBoundingClientRect();
+    if (state.view === "map") {
+      const w = rect.width;
+      const h = rect.height;
+      if (w >= h) {
+        const side = h;
+        const x0 = (w - side) / 2;
+        return { x: rect.left + x0 + u * side, y: rect.top + v * side };
+      }
+      const side = w;
+      const y0 = (h - side) / 2;
+      return { x: rect.left + u * side, y: rect.top + y0 + v * side };
+    }
+    return { x: rect.left + rect.width * 0.5, y: rect.top + rect.height * 0.5 };
+  },
+};
+
+boot();

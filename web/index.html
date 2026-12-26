@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en" data-color-mode="dark" data-light-theme="light" data-dark-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Terrane Web — free browser terrain studio</title>
+<meta name="description" content="Terrane Web: a free browser terrain studio. Real procedural generators, hydraulic and thermal erosion, brush edits, maps, mesh and PNG/project export. terrane-core in WebAssembly, WebGL viewport. No install, no account.">
+<link rel="canonical" href="https://opencodepers.github.io/terrane/">
+<meta property="og:title" content="Terrane Web — free browser terrain studio">
+<meta property="og:description" content="Shape terrain, erode it, paint it and export PNG, OBJ, STL or a .terrane project. Terrane's own core in your phone or desktop browser.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://opencodepers.github.io/terrane/">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="vendor/primer.css">
+<link rel="stylesheet" href="vendor/primer-primitives-dark.css">
+<link rel="stylesheet" href="vendor/primer-primitives-light.css">
+<link rel="stylesheet" href="vendor/fonts.css">
+<link rel="stylesheet" href="src/app.css">
+<script>
+  (function () {
+    try {
+      var m = localStorage.getItem("terrane-web-theme");
+      if (m === "dark" || m === "light" || m === "auto") document.documentElement.setAttribute("data-color-mode", m);
+    } catch (e) {}
+  })();
+</script>
+</head>
+<body>
+<header class="tw-header">
+  <div class="tw-header-inner">
+    <a class="tw-brand" href="https://github.com/opencodepers/terrane" title="Terrane on GitHub">
+      <span class="tw-mark" id="brand-icon"></span>
+      <span class="tw-brand-name">Terrane</span>
+      <span class="Label Label--accent">Web</span>
+    </a>
+    <span class="tw-build" id="build-id" title="Browser build identifier">web</span>
+    <div class="tw-header-tools">
+      <button class="btn btn-sm" id="btn-open" type="button" title="Open a .terrane project from this device">
+        <span data-icon="upload"></span><span class="tw-btn-label">Open</span>
+      </button>
+      <button class="btn btn-sm" id="btn-export" type="button" title="Export a PNG map, OBJ/STL mesh or .terrane project">
+        <span data-icon="download"></span><span class="tw-btn-label">Export</span>
+      </button>
+      <button class="btn btn-sm" id="btn-status" type="button" title="What works, what is missing, what is untested">
+        <span data-icon="info"></span><span class="tw-btn-label">Status</span>
+      </button>
+      <button class="btn btn-sm tw-theme-btn" id="theme-toggle" type="button" aria-label="Switch colour mode" title="Colour mode: dark">
+        <span id="theme-icon"></span>
+      </button>
+    </div>
+    <input type="file" id="file-open" accept=".terrane,application/octet-stream" hidden>
+  </div>
+  <div class="tw-banner" role="note">
+    <span class="tw-banner-dot" id="banner-dot" aria-hidden="true"></span>
+    <span id="banner-text">Loading terrane-core in WebAssembly…</span>
+    <button class="tw-link-btn" id="banner-status-link" type="button">What works and what is missing</button>
+  </div>
+</header>
+
+<main class="tw-main" id="main">
+  <nav class="tw-rail" id="rail" aria-label="Workspace panels">
+    <button class="tw-rail-btn is-active" type="button" data-panel="generate" title="Generate terrain" aria-label="Generate terrain">
+      <span data-icon="image"></span><span class="tw-rail-label">Generate</span>
+    </button>
+    <button class="tw-rail-btn" type="button" data-panel="erosion" title="Erosion" aria-label="Erosion">
+      <span data-icon="zap"></span><span class="tw-rail-label">Erosion</span>
+    </button>
+    <button class="tw-rail-btn" type="button" data-panel="brush" title="Brush" aria-label="Brush">
+      <span data-icon="gear"></span><span class="tw-rail-label">Brush</span>
+    </button>
+    <button class="tw-rail-btn" type="button" data-panel="views" title="Views and maps" aria-label="Views and maps">
+      <span data-icon="table"></span><span class="tw-rail-label">Views</span>
+    </button>
+    <button class="tw-rail-btn" type="button" data-panel="export" title="Export" aria-label="Export">
+      <span data-icon="download"></span><span class="tw-rail-label">Export</span>
+    </button>
+  </nav>
+
+  <section class="tw-panel" id="panel" aria-label="Tool panel">
+    <div class="Box tw-panel-box">
+      <div class="Box-header tw-box-head">
+        <h2 class="Box-title"><span id="panel-icon"></span> <span id="panel-title">Generate</span></h2>
+        <span class="Label" id="panel-chip">terrane-core</span>
+      </div>
+      <div class="tw-panel-scroll" id="panel-body"></div>
+    </div>
+  </section>
+
+  <section class="tw-stage" aria-label="Terrain viewport">
+    <div class="Box tw-viewport-box">
+      <div class="tw-viewport-top">
+        <div class="tw-view-tabs" role="tablist" aria-label="View mode">
+          <button class="tw-view-tab is-active" type="button" role="tab" aria-selected="true" data-view="terrain">Terrain</button>
+          <button class="tw-view-tab" type="button" role="tab" aria-selected="false" data-view="map">Map</button>
+          <button class="tw-view-tab" type="button" role="tab" aria-selected="false" data-view="mesh">Mesh</button>
+        </div>
+        <div class="tw-view-tools">
+          <label class="tw-map-pick" id="map-pick-wrap" for="map-kind">
+            <span class="sr-only">Map layer</span>
+            <select id="map-kind" class="form-select form-select-sm" aria-label="Map layer">
+              <option value="shaded">Shaded</option>
+              <option value="height">Height</option>
+              <option value="normal">Normal</option>
+              <option value="colour">Colour</option>
+              <option value="flow">Flow</option>
+              <option value="sediment">Sediment</option>
+              <option value="erosion">Erosion</option>
+              <option value="deposition">Deposition</option>
+              <option value="wetness">Wetness</option>
+            </select>
+          </label>
+          <span class="Label tw-grid-chip" id="stat-grid">256²</span>
+        </div>
+      </div>
+      <div class="tw-canvas-wrap" id="canvas-wrap">
+        <canvas id="viewport" aria-label="Terrain viewport"></canvas>
+        <div class="tw-canvas-hint" id="canvas-hint">Drag to orbit · wheel to zoom · double-click to reset camera</div>
+        <div class="tw-zoom-btns" aria-label="Camera zoom">
+          <button class="tw-zoom-btn" id="btn-zoom-in" type="button" aria-label="Zoom in" title="Zoom in">+</button>
+          <button class="tw-zoom-btn" id="btn-zoom-out" type="button" aria-label="Zoom out" title="Zoom out">−</button>
+        </div>
+        <div class="tw-canvas-msg" id="canvas-msg" hidden></div>
+        <div class="tw-busy" id="busy-msg" hidden></div>
+      </div>
+      <div class="tw-transport">
+        <div class="tw-transport-buttons">
+          <button class="btn btn-sm" id="btn-undo" type="button" title="Undo (Ctrl+Z)" disabled>
+            <span data-icon="undo"></span><span class="tw-btn-label">Undo</span>
+          </button>
+          <button class="btn btn-sm" id="btn-redo" type="button" title="Redo (Ctrl+Shift+Z)" disabled>
+            <span data-icon="redo"></span><span class="tw-btn-label">Redo</span>
+          </button>
+          <span class="tw-btn-sep" aria-hidden="true"></span>
+          <button class="btn btn-sm" id="btn-reset-cam" type="button" title="Reset the camera (R)">
+            <span data-icon="sync"></span><span class="tw-btn-label">Reset view</span>
+          </button>
+          <span class="tw-btn-sep" aria-hidden="true"></span>
+          <button class="btn btn-primary btn-sm" id="btn-generate-quick" type="button" title="Generate terrain with the current settings">
+            <span data-icon="play"></span><span class="tw-btn-label">Generate</span>
+          </button>
+        </div>
+        <div class="tw-readout" aria-live="off">
+          <span>cells <b id="stat-cells">–</b></span>
+          <span>min <b id="stat-min">–</b> max <b id="stat-max">–</b></span>
+          <span>mean <b id="stat-mean">–</b></span>
+          <span>step <b id="stat-step">–</b> ms</span>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="tw-status" id="status-line" aria-label="Status line">
+  <span class="tw-status-item" id="status-solver">Terrane core —</span>
+  <span class="tw-status-item" id="status-grid">grid —</span>
+  <span class="tw-status-item" id="status-backend">renderer —</span>
+  <span class="tw-status-item tw-status-limits" id="status-limits">limits —</span>
+</footer>
+
+<div class="tw-modal" id="modal-status" hidden>
+  <div class="tw-modal-backdrop" data-close="status"></div>
+  <div class="Box tw-modal-box tw-status-box" role="dialog" aria-modal="true" aria-labelledby="status-title">
+    <div class="Box-header tw-box-head">
+      <h2 class="Box-title" id="status-title"><span data-icon="info"></span> About this web build</h2>
+      <button class="btn btn-sm tw-icon-only" type="button" data-close="status" aria-label="Close status dialog"><span data-icon="x"></span></button>
+    </div>
+    <div class="Box-body tw-modal-body" id="status-body"></div>
+  </div>
+</div>
+
+<div class="tw-toast" id="toast" role="status" aria-live="polite" hidden></div>
+<script type="module" src="src/app.js"></script>
+</body>
+</html>

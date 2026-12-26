@@ -5,3 +5,7 @@
 /scratch
 .DS_Store
 !crates/terrane-core/tests/fixtures/*.terrane
+
+# Browser app
+/web/node_modules/
+/web/dist/

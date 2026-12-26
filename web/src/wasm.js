@@ -1,0 +1,104 @@
+// Loader for the Terrane WebAssembly core (crates/terrane-web).
+//
+// Plain Rust compiled to wasm32-unknown-unknown with no imports and no
+// wasm-bindgen. JSON requests go in through a shared input buffer; results
+// come back as bytes or text in the output buffer. Views are copied right
+// after each call because a growing memory detaches old ArrayBuffers.
+
+export async function loadEngine(url) {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`could not load terrane-core (${response.status} ${response.statusText})`);
+  const bytes = await response.arrayBuffer();
+  const { instance } = await WebAssembly.instantiate(bytes, {});
+  const ex = instance.exports;
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+  const memory = () => ex.memory.buffer;
+
+  function writeInput(data) {
+    const buf = typeof data === "string" ? encoder.encode(data) : data;
+    const ptr = ex.tw_input_ptr(buf.length);
+    new Uint8Array(memory(), ptr, buf.length).set(buf);
+    return buf.length;
+  }
+
+  function message() {
+    const len = ex.tw_message_len();
+    if (!len) return "";
+    return decoder.decode(new Uint8Array(memory(), ex.tw_message_ptr(), len));
+  }
+
+  function outputBytes() {
+    return new Uint8Array(memory(), ex.tw_output_ptr(), ex.tw_output_len()).slice();
+  }
+
+  function outputText() {
+    return decoder.decode(outputBytes());
+  }
+
+  function call(code) {
+    if (code !== 0) throw new Error(message() || "terrane-core rejected the call");
+  }
+
+  function jsonCall(fn, input) {
+    if (input !== undefined) writeInput(input);
+    call(fn());
+    return JSON.parse(outputText());
+  }
+
+  const version = decoder.decode(new Uint8Array(memory(), ex.tw_version_ptr(), ex.tw_version_len()));
+
+  return {
+    wasmBytes: bytes.byteLength,
+    version,
+
+    generate(params) {
+      return jsonCall(ex.tw_new, JSON.stringify(params));
+    },
+    erode(params) {
+      return jsonCall(ex.tw_erode, JSON.stringify(params));
+    },
+    brush(params) {
+      return jsonCall(ex.tw_brush, JSON.stringify(params));
+    },
+    map(name) {
+      writeInput(name);
+      call(ex.tw_map());
+      const meta = JSON.parse(outputText());
+      const raster = new Uint8Array(memory(), ex.tw_raster_ptr(), ex.tw_raster_len()).slice();
+      return { ...meta, raster };
+    },
+    height() {
+      const n = ex.tw_height_len();
+      return new Float32Array(memory(), ex.tw_height_ptr(), n).slice();
+    },
+    stats() {
+      return jsonCall(ex.tw_stats);
+    },
+    undo() {
+      return jsonCall(ex.tw_undo);
+    },
+    redo() {
+      return jsonCall(ex.tw_redo);
+    },
+    exportPng(name) {
+      writeInput(name);
+      call(ex.tw_export_png());
+      return outputBytes();
+    },
+    exportMesh(params) {
+      writeInput(JSON.stringify(params));
+      call(ex.tw_export_mesh());
+      return outputBytes();
+    },
+    saveProject() {
+      writeInput("");
+      call(ex.tw_save_project());
+      return outputBytes();
+    },
+    loadProject(bytes) {
+      return jsonCall(ex.tw_load_project, bytes);
+    },
+    lastMessage: message,
+  };
+}

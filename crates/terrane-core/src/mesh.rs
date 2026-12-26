@@ -3,6 +3,7 @@
 use crate::heightfield::Heightfield;
 use crate::objects::scene_meshes;
 use crate::{MeshObject, Result, TerraneError};
+use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
@@ -73,6 +74,23 @@ pub fn export_obj_scene(
     path: &Path,
     stride: usize,
 ) -> Result<()> {
+    let text = export_obj_string(hf, objects, stride)?;
+    let file = File::create(path)?;
+    let mut w = BufWriter::with_capacity(1 << 20, file);
+    w.write_all(text.as_bytes())?;
+    w.flush()?;
+    Ok(())
+}
+
+/// Build a Wavefront OBJ mesh as text (y up, metres).
+///
+/// Same content as [`export_obj_scene`] writes, for callers without a
+/// filesystem (the browser build).
+pub fn export_obj_string(
+    hf: &Heightfield,
+    objects: &[MeshObject],
+    stride: usize,
+) -> Result<String> {
     hf.validate()?;
     check_stride(stride)?;
     let meshes = scene_meshes(hf, objects)?;
@@ -94,28 +112,28 @@ pub fn export_obj_scene(
     let object_verts: usize = meshes.iter().map(|m| m.vertices.len()).sum();
     let object_tris: usize = meshes.iter().map(|m| m.triangles.len()).sum();
 
-    let file = File::create(path)?;
-    let mut w = BufWriter::with_capacity(1 << 20, file);
+    let mut out = String::with_capacity(count * 80);
     writeln!(
-        w,
+        out,
         "# Terrane {} {}x{} stride {} vertices {}",
         crate::VERSION,
         hf.width,
         hf.height,
         stride,
         count + object_verts
-    )?;
-    writeln!(w, "o terrain")?;
+    )
+    .unwrap();
+    writeln!(out, "o terrain").unwrap();
     for &y in &ys {
         for &x in &xs {
             let v = vertex(hf, x, y);
-            writeln!(w, "v {:.4} {:.4} {:.4}", v[0], v[1], v[2])?;
+            writeln!(out, "v {:.4} {:.4} {:.4}", v[0], v[1], v[2]).unwrap();
         }
     }
     for &y in &ys {
         for &x in &xs {
             let n = normal(hf, x, y, dx, dz);
-            writeln!(w, "vn {:.5} {:.5} {:.5}", n[0], n[1], n[2])?;
+            writeln!(out, "vn {:.5} {:.5} {:.5}", n[0], n[1], n[2]).unwrap();
         }
     }
     for r in 0..rows - 1 {
@@ -125,19 +143,19 @@ pub fn export_obj_scene(
             let cc = a + cols;
             let d = cc + 1;
             // Counter-clockwise when seen from above (y up).
-            writeln!(w, "f {a}//{a} {cc}//{cc} {b}//{b}")?;
-            writeln!(w, "f {b}//{b} {cc}//{cc} {d}//{d}")?;
+            writeln!(out, "f {a}//{a} {cc}//{cc} {b}//{b}").unwrap();
+            writeln!(out, "f {b}//{b} {cc}//{cc} {d}//{d}").unwrap();
         }
     }
     if !meshes.is_empty() {
-        writeln!(w, "# objects {object_tris}")?;
+        writeln!(out, "# objects {object_tris}").unwrap();
     }
     let mut vbase = count;
     let mut nbase = count;
     for m in &meshes {
-        writeln!(w, "o {}", m.name)?;
+        writeln!(out, "o {}", m.name).unwrap();
         for v in &m.vertices {
-            writeln!(w, "v {:.4} {:.4} {:.4}", v[0], v[1], v[2])?;
+            writeln!(out, "v {:.4} {:.4} {:.4}", v[0], v[1], v[2]).unwrap();
         }
         let mut face_normals: Vec<[f32; 3]> = Vec::with_capacity(m.triangles.len());
         for t in &m.triangles {
@@ -153,20 +171,19 @@ pub fn export_obj_scene(
             face_normals.push([nx / len, ny / len, nz / len]);
         }
         for n in &face_normals {
-            writeln!(w, "vn {:.5} {:.5} {:.5}", n[0], n[1], n[2])?;
+            writeln!(out, "vn {:.5} {:.5} {:.5}", n[0], n[1], n[2]).unwrap();
         }
         for (i, t) in m.triangles.iter().enumerate() {
             let a = vbase + t[0] as usize + 1;
             let b = vbase + t[1] as usize + 1;
             let c = vbase + t[2] as usize + 1;
             let n = nbase + i + 1;
-            writeln!(w, "f {a}//{n} {b}//{n} {c}//{n}")?;
+            writeln!(out, "f {a}//{n} {b}//{n} {c}//{n}").unwrap();
         }
         vbase += m.vertices.len();
         nbase += m.triangles.len();
     }
-    w.flush()?;
-    Ok(())
+    Ok(out)
 }
 
 /// Export a heightfield as a binary STL mesh (y up, metres).
@@ -183,6 +200,23 @@ pub fn export_stl_scene(
     path: &Path,
     stride: usize,
 ) -> Result<()> {
+    let bytes = export_stl_bytes(hf, objects, stride)?;
+    let file = File::create(path)?;
+    let mut w = BufWriter::with_capacity(1 << 20, file);
+    w.write_all(&bytes)?;
+    w.flush()?;
+    Ok(())
+}
+
+/// Build a binary STL mesh as bytes (y up, metres).
+///
+/// Same content as [`export_stl_scene`] writes, for callers without a
+/// filesystem (the browser build).
+pub fn export_stl_bytes(
+    hf: &Heightfield,
+    objects: &[MeshObject],
+    stride: usize,
+) -> Result<Vec<u8>> {
     hf.validate()?;
     check_stride(stride)?;
     let meshes = scene_meshes(hf, objects)?;
@@ -202,17 +236,16 @@ pub fn export_stl_scene(
     let object_tris: usize = meshes.iter().map(|m| m.triangles.len()).sum();
     let tris = ((cols - 1) * (rows - 1) * 2 + object_tris) as u32;
 
-    let file = File::create(path)?;
-    let mut w = BufWriter::with_capacity(1 << 20, file);
+    let mut buf = Vec::with_capacity(84 + tris as usize * 50);
     let mut header = [0u8; 80];
     let title = format!("Terrane {} binary STL", crate::VERSION);
     let tb = title.as_bytes();
     let n = tb.len().min(80);
     header[..n].copy_from_slice(&tb[..n]);
-    w.write_all(&header)?;
-    w.write_all(&tris.to_le_bytes())?;
+    buf.extend_from_slice(&header);
+    buf.extend_from_slice(&tris.to_le_bytes());
 
-    let mut write_tri = |a: [f32; 3], b: [f32; 3], c: [f32; 3]| -> std::io::Result<()> {
+    let mut write_tri = |a: [f32; 3], b: [f32; 3], c: [f32; 3]| {
         let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
         let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
         let nx = u[1] * v[2] - u[2] * v[1];
@@ -221,11 +254,11 @@ pub fn export_stl_scene(
         let len = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-12);
         let nrm = [nx / len, ny / len, nz / len];
         for p in [nrm, a, b, c] {
-            w.write_all(&p[0].to_le_bytes())?;
-            w.write_all(&p[1].to_le_bytes())?;
-            w.write_all(&p[2].to_le_bytes())?;
+            buf.extend_from_slice(&p[0].to_le_bytes());
+            buf.extend_from_slice(&p[1].to_le_bytes());
+            buf.extend_from_slice(&p[2].to_le_bytes());
         }
-        w.write_all(&0u16.to_le_bytes())
+        buf.extend_from_slice(&0u16.to_le_bytes());
     };
 
     for r in 0..rows - 1 {
@@ -234,8 +267,8 @@ pub fn export_stl_scene(
             let b = vertex(hf, xs[c + 1], ys[r]);
             let cc = vertex(hf, xs[c], ys[r + 1]);
             let d = vertex(hf, xs[c + 1], ys[r + 1]);
-            write_tri(a, cc, b)?;
-            write_tri(b, cc, d)?;
+            write_tri(a, cc, b);
+            write_tri(b, cc, d);
         }
     }
     for m in &meshes {
@@ -244,10 +277,9 @@ pub fn export_stl_scene(
                 m.vertices[t[0] as usize],
                 m.vertices[t[1] as usize],
                 m.vertices[t[2] as usize],
-            )?;
+            );
         }
     }
     let _ = (dx, dz);
-    w.flush()?;
-    Ok(())
+    Ok(buf)
 }

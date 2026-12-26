@@ -6,6 +6,7 @@ members = [
     "crates/terrane-cli",
     "crates/terrane-mcp",
     "crates/terrane-app",
+    "crates/terrane-web",
 ]
 
 [workspace.package]

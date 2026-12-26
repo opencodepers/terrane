@@ -1,6 +1,6 @@
 # Terrane
 
-**A free, MIT, native terrain studio: procedural heightfields, hydraulic and thermal erosion plus fluvial, coastal, wind, glacial, snow and debris-flow processes, road and river carving with erosion protection, a normal-map generator, STL and OBJ mesh import, sandboxed WASM plugin nodes, editable masks, splat maps, PNG textures, an albedo colour layer stack, baked material channels, mesh objects with CSG (union, subtract and intersect between meshes and terrain) and native OS file dialogs, prompt-to-heightmap plans (offline keyword rules plus an optional local model), 16-bit/32-bit EXR, TIFF and GeoTIFF exports, tiled builds and a tile render farm, node graph, brush tools, a GitHub Primer desktop editor with light/dark themes, material layers and weight thumbnails, a flow/sediment map viewer, flat-pad protection, OBJ/STL/glTF/GLB import, scene glTF/GLB export, maps, meshes and offscreen renders. Rust + wgpu. No web wrapper, no Python.**
+**A free, MIT, native terrain studio: procedural heightfields, hydraulic and thermal erosion plus fluvial, coastal, wind, glacial, snow and debris-flow processes, road and river carving with erosion protection, a normal-map generator, STL and OBJ mesh import, sandboxed WASM plugin nodes, editable masks, splat maps, PNG textures, an albedo colour layer stack, baked material channels, mesh objects with CSG (union, subtract and intersect between meshes and terrain) and native OS file dialogs, prompt-to-heightmap plans (offline keyword rules plus an optional local model), 16-bit/32-bit EXR, TIFF and GeoTIFF exports, tiled builds and a tile render farm, node graph, brush tools, a GitHub Primer desktop editor with light/dark themes, material layers and weight thumbnails, a flow/sediment map viewer, flat-pad protection, OBJ/STL/glTF/GLB import, scene glTF/GLB export, maps, meshes and offscreen renders. Rust + wgpu, plus a free browser build in WebAssembly. No Python.**
 
 [![CI](https://github.com/opencodepers/terrane/actions/workflows/ci.yml/badge.svg)](https://github.com/opencodepers/terrane/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/opencodepers/terrane)](https://github.com/opencodepers/terrane/releases)
@@ -8,6 +8,31 @@
 [![Rust 1.88](https://img.shields.io/badge/rust-1.88-orange.svg)](rust-toolchain.toml)
 
 ![Prompt-built mountain ridge with a carved river valley](examples/renders/prompt-mountain-river.png)
+
+## Try it in your browser
+
+**Live web app:** <https://opencodepers.github.io/terrane/> — free, no account,
+no install. It runs this repository's own `terrane-core` 1.3.0 compiled to
+WebAssembly (1,208,375 bytes) and draws with WebGL 2 (WebGL 1 fallback with
+`?gl=1`): the real generators, hydraulic and thermal erosion, brush edits with
+undo/redo, map layers, mesh views, PNG/OBJ/STL export and `.terrane` project
+save/open. Build steps and the honest missing list: [web/README.md](web/README.md).
+
+![Terrane Web in the dark theme: the generation panel, the 3D terrain viewport and the status line with solver version, grid, renderer and limits](web/checks/desktop-dark-1440.png)
+
+![Terrane Web on a phone in the light theme](web/checks/phone-light-390.png)
+
+`node web/scripts/check-web.mjs` drives headless Chromium with real pointer,
+keyboard and download events at 1440 and 390 px, dark and light, plus WebGL 1:
+30 checks, all passing. Screenshots and the JSON report are in
+[web/checks/](web/checks/report.json). See
+[docs/releases/web-1.3.0-web.1.md](docs/releases/web-1.3.0-web.1.md) for the
+numbers from this machine. The browser build has no feature parity with the
+desktop app: the wgpu renderer, node graph, masks, splat maps, material layers,
+rivers, roads, pads, mesh objects and CSG, extended erosion processes,
+EXR/TIFF/GeoTIFF/glTF exports, imports, CLI and MCP server are missing and
+listed in the app's Status dialog.
+
 
 ## What it is
 
@@ -934,7 +959,9 @@ Hardware GPU timing (render or editor) has **not** been measured.
 - [docs/SPEC.md](docs/SPEC.md) - formats (v1 to v6, project schema v2), prompt plans, interchange rasters, tile sets, carving, mesh object, texture, albedo, mask and splat schema, graph schema, brush formulas, algorithms and guarantees
 - [docs/INTERCHANGE.md](docs/INTERCHANGE.md) - EXR/TIFF/GeoTIFF headers and limits, tiled builds, split/combine and the render farm
 - [docs/PROMPT.md](docs/PROMPT.md) - prompt rules, presets, local model setup, disclosure and proposal schema
-- [docs/ROADMAP.md](docs/ROADMAP.md) - what shipped, through the v1.3.0 milestone
+- [web/README.md](web/README.md) - the browser build: what works, what is missing, build, serve and check
+- [docs/releases/web-1.3.0-web.1.md](docs/releases/web-1.3.0-web.1.md) - Terrane Web 1.3.0-web.1 release notes (tag `web-v1.3.0`)
+- [docs/ROADMAP.md](docs/ROADMAP.md) - what shipped, through the v1.3.0 milestone and the web build
 - [docs/PARITY.md](docs/PARITY.md) - honest big-tool and EmberGen-style parity checklist with evidence and known gaps
 - [docs/FORMAT.md](docs/FORMAT.md) - stable `.terrane` project format v2 JSON schema, binary layout, validation and v1-v5 migration
 - [docs/CHANGELOG.md](docs/CHANGELOG.md) - release notes for 1.3.0, 1.2.0, 1.1.0, 1.0.0, 0.8.0, 0.7.0, 0.6.0, 0.5.0, 0.4.0, 0.3.0, 0.2.0 and 0.1.0

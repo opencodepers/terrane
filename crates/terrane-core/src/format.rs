@@ -190,7 +190,11 @@ pub fn save_project(path: &Path, project: &Project) -> Result<()> {
     write_project(path, project)
 }
 
-fn write_project(path: &Path, project: &Project) -> Result<()> {
+/// Encode a project as `.terrane` project schema v2 (envelope 6) bytes.
+///
+/// The same bytes [`save_project`] writes; used by the browser build, which
+/// has no filesystem. Validate the result with [`parse_project`].
+pub fn encode_project(project: &Project) -> Result<Vec<u8>> {
     let hf = &project.heightfield;
     hf.validate()?;
     if let Some(g) = &project.graph {
@@ -342,6 +346,11 @@ fn write_project(path: &Path, project: &Project) -> Result<()> {
     let checksum = crc32fast::hash(&buf);
     buf.extend_from_slice(&checksum.to_le_bytes());
 
+    Ok(buf)
+}
+
+fn write_project(path: &Path, project: &Project) -> Result<()> {
+    let buf = encode_project(project)?;
     let file = File::create(path)?;
     let mut writer = BufWriter::with_capacity(1 << 20, file);
     writer.write_all(&buf)?;

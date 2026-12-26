@@ -5,6 +5,46 @@ All notable changes to Terrane are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 Terrane uses [Semantic Versioning](https://semver.org/).
 
+## [1.3.0-web.1] - 2026-12-26
+
+First browser build: **Terrane Web**, live at <https://opencodepers.github.io/terrane/>
+(tag `web-v1.3.0`). Desktop crate versions and the `.terrane` format are
+unchanged.
+
+### Added
+
+- **`crates/terrane-web`**: `cdylib` for `wasm32-unknown-unknown` around
+  `terrane-core` with a plain C ABI (`tw_*`, no wasm-bindgen): presets and
+  generators, hydraulic and thermal erosion, brush edits with stroke-level
+  undo/redo, map rasters, height statistics, PNG/OBJ/STL export, `.terrane`
+  project save/open. `cargo test -p terrane-web` passes; local release wasm is
+  1,208,375 bytes.
+- **`web/`**: single-screen Primer workspace with fixed rail, custom
+  scrollbars, dark/light/auto themes, one status line (solver version, grid,
+  renderer backend, limits), lit 3D terrain mesh, wireframe, 2D map layers,
+  brush on Terrain or Map view, PNG map/viewport snapshot, OBJ, STL and
+  `.terrane` save/open. WebGL 2 with a WebGL 1 fallback (`?gl=1`).
+- **CI and deployment**: `web` job in `ci.yml` (wasm build, Playwright/Chromium
+  browser check, screenshots and report artifact) and `pages.yml` deploying
+  `web/dist` to GitHub Pages.
+- **Docs**: [web/README.md](../web/README.md) (what works, what is missing,
+  build/serve/check), `docs/releases/web-1.3.0-web.1.md`, roadmap browser
+  section checked off with evidence and new gaps, `AGENTS.md`.
+
+### Changed
+
+- `terrane-core` gained three additive helpers shared with the existing desktop
+  writers: `format::encode_project` (refactored from `write_project`),
+  `mesh::export_obj_string` and `mesh::export_stl_bytes` (refactored from the
+  existing exporters, same bytes).
+
+### Fixed
+
+- Terrane Web: after opening a `.terrane` project while the Map view was
+  showing, the map canvas stayed black because an enabled vertex attribute
+  still pointed at a deleted mesh buffer and WebGL rejected the draw call.
+  `draw()` now disables unused attribute arrays before each draw.
+
 ## [1.3.0] - 2026-12-21
 
 Twelfth release: **Material layers, protection and glTF scenes**. Project

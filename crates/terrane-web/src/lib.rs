@@ -1,0 +1,785 @@
+//! Terrane Web: a small C ABI around `terrane-core` for the browser build.
+//!
+//! The desktop editor is a wgpu application. This crate runs the repository's
+//! own core (procedural generators, hydraulic and thermal erosion, brush
+//! edits, scalar maps, PNG/OBJ/STL/project encoders) as plain Rust compiled to
+//! `wasm32-unknown-unknown`, with no imports and no wasm-bindgen. Input JSON
+//! goes into a shared buffer; field data and bytes come back as pointers the
+//! page wraps in typed array views over the module memory.
+
+use serde_json::{json, Value};
+use std::sync::Mutex;
+use terrane_core::format::encode_project;
+use terrane_core::generator::{FbmParams, Generator, Pipeline};
+use terrane_core::heightfield::{Heightfield, Meta};
+use terrane_core::{erosion, maps, presets, Project};
+
+const MIN_GRID: usize = 64;
+const MAX_GRID: usize = 512;
+const MAX_UNDO: usize = 8;
+
+struct State {
+    project: Project,
+    undo: Vec<Project>,
+    redo: Vec<Project>,
+    input: Vec<u8>,
+    output: Vec<u8>,
+    raster: Vec<u8>,
+    raster_w: usize,
+    raster_h: usize,
+    message: String,
+    ready: bool,
+}
+
+impl State {
+    fn new() -> Self {
+        let hf = Heightfield::new(16, 16, 0.5, Meta::default())
+            .expect("16x16 default heightfield is valid");
+        State {
+            project: Project::new(hf),
+            undo: Vec::new(),
+            redo: Vec::new(),
+            input: Vec::new(),
+            output: Vec::new(),
+            raster: Vec::new(),
+            raster_w: 0,
+            raster_h: 0,
+            message: String::new(),
+            ready: false,
+        }
+    }
+
+    fn height(&self) -> &Heightfield {
+        &self.project.heightfield
+    }
+
+    fn undo_limit(&self) -> usize {
+        if self.height().cells() > 256 * 256 {
+            MAX_UNDO / 2
+        } else {
+            MAX_UNDO
+        }
+    }
+
+    fn snapshot(&mut self) {
+        let limit = self.undo_limit();
+        if self.undo.len() >= limit {
+            self.undo.remove(0);
+        }
+        self.undo.push(self.project.clone());
+        self.redo.clear();
+    }
+
+    fn stats(&self) -> Value {
+        let hf = self.height();
+        let cells = hf.cells();
+        let mut min = f32::INFINITY;
+        let mut max = f32::NEG_INFINITY;
+        let mut sum = 0.0f64;
+        for &v in &hf.data {
+            if v < min {
+                min = v;
+            }
+            if v > max {
+                max = v;
+            }
+            sum += v as f64;
+        }
+        let has_maps = hf.maps.erosion.len() == cells
+            && hf.maps.deposition.len() == cells
+            && hf.maps.flow.len() == cells
+            && hf.maps.wetness.len() == cells;
+        let max_of = |v: &[f32]| -> f32 {
+            if v.len() == cells {
+                v.iter().cloned().fold(0.0f32, f32::max)
+            } else {
+                0.0
+            }
+        };
+        json!({
+            "ok": true,
+            "coreVersion": terrane_core::VERSION,
+            "name": hf.meta.name,
+            "width": hf.width,
+            "height": hf.height,
+            "cells": cells,
+            "min": if min.is_finite() { min } else { 0.0 },
+            "max": if max.is_finite() { max } else { 0.0 },
+            "mean": if cells > 0 { (sum / cells as f64) as f32 } else { 0.0 },
+            "worldSizeM": hf.meta.world_size_m,
+            "heightScaleM": hf.meta.height_scale_m,
+            "seaLevelM": hf.meta.sea_level_m,
+            "seed": hf.meta.seed,
+            "hasMaps": has_maps,
+            "maxErosion": max_of(&hf.maps.erosion),
+            "maxDeposition": max_of(&hf.maps.deposition),
+            "maxFlow": max_of(&hf.maps.flow),
+            "maxWetness": max_of(&hf.maps.wetness),
+            "maxSediment": max_of(&hf.maps.sediment),
+            "undo": self.undo.len(),
+            "redo": self.redo.len(),
+            "gridLimit": [MIN_GRID, MAX_GRID],
+            "undoLimit": self.undo_limit(),
+            "message": self.message,
+        })
+    }
+}
+
+static STATE: Mutex<Option<State>> = Mutex::new(None);
+
+fn with_state<T>(f: impl FnOnce(&mut State) -> Result<T, String>) -> Option<T> {
+    let mut guard = match STATE.lock() {
+        Ok(g) => g,
+        Err(p) => p.into_inner(),
+    };
+    let state = guard.get_or_insert_with(State::new);
+    match f(state) {
+        Ok(v) => Some(v),
+        Err(e) => {
+            state.message = e;
+            None
+        }
+    }
+}
+
+fn f32_of(v: &Value, key: &str, default: f32) -> f32 {
+    v.get(key)
+        .and_then(Value::as_f64)
+        .map(|x| x as f32)
+        .filter(|x| x.is_finite())
+        .unwrap_or(default)
+}
+
+fn u32_of(v: &Value, key: &str, default: u32) -> u32 {
+    v.get(key)
+        .and_then(Value::as_f64)
+        .map(|x| x.round().clamp(0.0, u32::MAX as f64) as u32)
+        .unwrap_or(default)
+}
+
+fn u64_of(v: &Value, key: &str, default: u64) -> u64 {
+    v.get(key)
+        .and_then(Value::as_f64)
+        .map(|x| x.round().max(0.0) as u64)
+        .unwrap_or(default)
+}
+
+fn parse_json(bytes: &[u8]) -> Result<Value, String> {
+    if bytes.is_empty() {
+        return Ok(json!({}));
+    }
+    serde_json::from_slice(bytes).map_err(|e| format!("invalid JSON input: {e}"))
+}
+
+fn build_generator(v: &Value, seed: u64) -> Result<Generator, String> {
+    let kind = v
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("fbm")
+        .to_ascii_lowercase();
+    let frequency = f32_of(v, "frequency", 3.0);
+    let octaves = u32_of(v, "octaves", 7);
+    let lacunarity = f32_of(v, "lacunarity", 2.0);
+    let gain = f32_of(v, "gain", 0.5);
+    let offset = f32_of(v, "offset", 0.0);
+    let gen = match kind.as_str() {
+        "fbm" => Generator::Fbm(FbmParams {
+            seed,
+            frequency,
+            octaves,
+            lacunarity,
+            gain,
+            offset,
+        }),
+        "ridged" => Generator::Ridged(terrane_core::generator::RidgedParams {
+            seed,
+            frequency,
+            octaves,
+            lacunarity,
+            gain,
+            offset,
+        }),
+        "billow" => Generator::Billow(terrane_core::generator::BillowParams {
+            seed,
+            frequency,
+            octaves,
+            lacunarity,
+            gain,
+            offset,
+        }),
+        "domain_warp" => {
+            let source = Generator::Fbm(FbmParams {
+                seed: seed.wrapping_add(17),
+                frequency,
+                octaves,
+                lacunarity,
+                gain,
+                offset,
+            });
+            Generator::DomainWarp(terrane_core::generator::DomainWarpParams {
+                source: Box::new(source),
+                seed,
+                warp_strength: f32_of(v, "warpStrength", 0.09),
+                warp_frequency: f32_of(v, "warpFrequency", 2.0),
+                warp_octaves: u32_of(v, "warpOctaves", 4),
+            })
+        }
+        other => {
+            return Err(format!(
+                "unknown generator '{other}' (browser build has fbm, ridged, billow, domain_warp)"
+            ))
+        }
+    };
+    Ok(gen)
+}
+
+fn apply_new(state: &mut State, input: &Value) -> Result<Value, String> {
+    let size = u32_of(input, "size", 256) as usize;
+    if !(MIN_GRID..=MAX_GRID).contains(&size) {
+        return Err(format!(
+            "grid size {size} is outside the browser build limit ({MIN_GRID}..={MAX_GRID})"
+        ));
+    }
+    let seed = u64_of(input, "seed", 7);
+    let hf = if let Some(preset_name) = input.get("preset").and_then(Value::as_str) {
+        let p =
+            presets::preset(preset_name, Some(seed)).map_err(|e| format!("preset error: {e}"))?;
+        let meta = Meta {
+            name: input
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or(preset_name)
+                .to_string(),
+            seed,
+            ..p.meta
+        };
+        p.pipeline
+            .run(size, size, meta)
+            .map_err(|e| format!("generator error: {e}"))?
+    } else {
+        let gen_json = input.get("generator").cloned().unwrap_or_else(|| json!({}));
+        let generator = build_generator(&gen_json, seed)?;
+        let pipeline = Pipeline {
+            generator,
+            operations: Vec::new(),
+        };
+        let mut meta = Meta {
+            name: input
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("Untitled")
+                .to_string(),
+            seed,
+            ..Meta::default()
+        };
+        meta.world_size_m = f32_of(&gen_json, "worldSizeM", 4096.0);
+        meta.height_scale_m = f32_of(&gen_json, "heightScaleM", 900.0);
+        meta.sea_level_m = f32_of(&gen_json, "seaLevelM", 0.0);
+        pipeline
+            .run(size, size, meta)
+            .map_err(|e| format!("generator error: {e}"))?
+    };
+    state.project = Project::new(hf);
+    state.undo.clear();
+    state.redo.clear();
+    state.ready = true;
+    state.message = format!(
+        "Generated {}x{} with Terrane core {}",
+        size,
+        size,
+        terrane_core::VERSION
+    );
+    Ok(state.stats())
+}
+
+fn apply_erode(state: &mut State, input: &Value) -> Result<Value, String> {
+    if !state.ready {
+        return Err("no terrain yet: generate one first".to_string());
+    }
+    let h = input.get("hydraulic").cloned().unwrap_or(Value::Null);
+    let t = input.get("thermal").cloned().unwrap_or(Value::Null);
+    let hydraulic = h.as_object().map(|_| erosion::ErosionParams {
+        droplets: u32_of(&h, "droplets", 40_000).max(1),
+        inertia: f32_of(&h, "inertia", 0.05),
+        capacity: f32_of(&h, "capacity", 4.0),
+        erosion_rate: f32_of(&h, "erosionRate", 0.3),
+        deposition_rate: f32_of(&h, "depositionRate", 0.3),
+        evaporation: f32_of(&h, "evaporation", 0.01),
+        gravity: f32_of(&h, "gravity", 4.0),
+        min_slope: f32_of(&h, "minSlope", 0.01),
+        brush_radius: f32_of(&h, "brushRadius", 3.0),
+        seed: u64_of(&h, "seed", 7),
+        max_steps: u32_of(&h, "maxSteps", 64).max(1),
+        wave_size: u32_of(&h, "waveSize", 512).max(1),
+    });
+    let thermal = t.as_object().map(|_| erosion::ThermalParams {
+        talus_angle_deg: f32_of(&t, "talusAngleDeg", 36.0),
+        iterations: u32_of(&t, "iterations", 20).max(1),
+        rate: f32_of(&t, "rate", 0.35),
+    });
+    if hydraulic.is_none() && thermal.is_none() {
+        return Err("erosion needs hydraulic or thermal settings".to_string());
+    }
+    state.snapshot();
+    let mut reports = serde_json::Map::new();
+    if let Some(params) = &hydraulic {
+        let report = erosion::erode_hydraulic(&mut state.project.heightfield, params)
+            .map_err(|e| format!("hydraulic erosion failed: {e}"))?;
+        reports.insert(
+            "hydraulic".to_string(),
+            serde_json::to_value(report).map_err(|e| e.to_string())?,
+        );
+    }
+    if let Some(params) = &thermal {
+        let report = erosion::erode_thermal(&mut state.project.heightfield, params, None)
+            .map_err(|e| format!("thermal erosion failed: {e}"))?;
+        reports.insert(
+            "thermal".to_string(),
+            serde_json::to_value(report).map_err(|e| e.to_string())?,
+        );
+    }
+    state.message = "Erosion applied".to_string();
+    let mut out = state.stats();
+    if let Some(obj) = out.as_object_mut() {
+        obj.insert("erosion".to_string(), Value::Object(reports));
+        obj.insert("ok".to_string(), Value::Bool(true));
+    }
+    Ok(out)
+}
+
+fn apply_brush(state: &mut State, input: &Value) -> Result<Value, String> {
+    if !state.ready {
+        return Err("no terrain yet: generate one first".to_string());
+    }
+    let tool_name = input.get("tool").and_then(Value::as_str).unwrap_or("raise");
+    let tool =
+        terrane_core::BrushTool::parse(tool_name).map_err(|e| format!("brush tool error: {e}"))?;
+    let stroke = terrane_core::BrushStroke {
+        tool,
+        x: f32_of(input, "x", 0.5),
+        y: f32_of(input, "y", 0.5),
+        radius: f32_of(input, "radius", 0.15),
+        strength: f32_of(input, "strength", 0.2),
+        target: input
+            .get("target")
+            .and_then(Value::as_f64)
+            .map(|v| v as f32),
+    };
+    stroke
+        .validate()
+        .map_err(|e| format!("brush input error: {e}"))?;
+    // `begin: false` continues a drag stroke under the snapshot taken by the
+    // first dab, so one drag is one undo step.
+    let begin = input.get("begin").and_then(Value::as_bool).unwrap_or(true);
+    if begin {
+        state.snapshot();
+    }
+    let report = terrane_core::apply_brush(&mut state.project.heightfield, &stroke)
+        .map_err(|e| format!("brush failed: {e}"))?;
+    state.message = format!(
+        "Brush {}: {} cells changed",
+        report.tool, report.changed_cells
+    );
+    let mut out = state.stats();
+    if let Some(obj) = out.as_object_mut() {
+        obj.insert(
+            "brush".to_string(),
+            serde_json::to_value(report).map_err(|e| e.to_string())?,
+        );
+        obj.insert("ok".to_string(), Value::Bool(true));
+    }
+    Ok(out)
+}
+
+fn rgba_map(hf: &Heightfield, kind: maps::MapKind) -> (usize, usize, Vec<u8>) {
+    let (channels, data) = match maps::render_map(hf, kind, false) {
+        Ok(v) => v,
+        Err(_) => return (0, 0, Vec::new()),
+    };
+    let w = hf.width;
+    let h = hf.height;
+    let cells = w * h;
+    let mut rgba = Vec::with_capacity(cells * 4);
+    if channels == 1 {
+        for &v in data.iter().take(cells) {
+            rgba.extend_from_slice(&[v, v, v, 255]);
+        }
+    } else {
+        for px in data.chunks_exact(3).take(cells) {
+            rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
+        }
+    }
+    (w, h, rgba)
+}
+
+fn map_action(state: &mut State, kind_name: &str) -> Result<Value, String> {
+    if !state.ready {
+        return Err("no terrain yet: generate one first".to_string());
+    }
+    let kind = maps::MapKind::parse(kind_name).map_err(|e| format!("map error: {e}"))?;
+    let (w, h, rgba) = rgba_map(state.height(), kind);
+    if w == 0 {
+        return Err(format!("could not render map '{kind_name}'"));
+    }
+    state.raster = rgba;
+    state.raster_w = w;
+    state.raster_h = h;
+    state.message = format!("Map {} rendered ({}x{})", kind.name(), w, h);
+    Ok(json!({
+        "ok": true,
+        "map": kind.name(),
+        "width": w,
+        "height": h,
+        "bytes": state.raster.len(),
+    }))
+}
+
+fn export_png(state: &mut State, kind_name: &str) -> Result<(), String> {
+    if !state.ready {
+        return Err("no terrain yet: generate one first".to_string());
+    }
+    let kind = maps::MapKind::parse(kind_name).map_err(|e| format!("map error: {e}"))?;
+    let (w, h, rgba) = rgba_map(state.height(), kind);
+    if w == 0 {
+        return Err(format!("could not render map '{kind_name}'"));
+    }
+    let png = maps::encode_rgba8_png(w, h, &rgba).map_err(|e| format!("PNG error: {e}"))?;
+    state.output = png;
+    state.message = format!("PNG {} exported ({}x{})", kind.name(), w, h);
+    Ok(())
+}
+
+fn export_mesh_bytes(state: &mut State, input: &Value) -> Result<(), String> {
+    if !state.ready {
+        return Err("no terrain yet: generate one first".to_string());
+    }
+    let format = input
+        .get("format")
+        .and_then(Value::as_str)
+        .unwrap_or("obj")
+        .to_ascii_lowercase();
+    let max_vertices = u32_of(input, "maxVertices", 65_536).max(2) as usize;
+    let hf = state.height();
+    let stride = terrane_core::mesh_stride(hf.width, hf.height, max_vertices);
+    match format.as_str() {
+        "obj" => {
+            let text = terrane_core::export_obj_string(hf, &[], stride)
+                .map_err(|e| format!("OBJ export failed: {e}"))?;
+            state.message = format!("OBJ exported ({} bytes, stride {stride})", text.len());
+            state.output = text.into_bytes();
+        }
+        "stl" => {
+            let bytes = terrane_core::export_stl_bytes(hf, &[], stride)
+                .map_err(|e| format!("STL export failed: {e}"))?;
+            state.message = format!("STL exported ({} bytes, stride {stride})", bytes.len());
+            state.output = bytes;
+        }
+        other => return Err(format!("unknown mesh format '{other}' (use obj or stl)")),
+    }
+    Ok(())
+}
+
+// Pointer and length exports for the shared buffers.
+#[no_mangle]
+pub extern "C" fn tw_version_ptr() -> *const u8 {
+    terrane_core::VERSION.as_ptr()
+}
+
+#[no_mangle]
+pub extern "C" fn tw_version_len() -> usize {
+    terrane_core::VERSION.len()
+}
+
+#[no_mangle]
+pub extern "C" fn tw_input_ptr(len: usize) -> *mut u8 {
+    let n = len.min(64 << 20);
+    with_state(|s| {
+        s.input.clear();
+        s.input.resize(n, 0);
+        Ok(s.input.as_mut_ptr())
+    })
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "C" fn tw_output_ptr() -> *const u8 {
+    with_state(|s| Ok(s.output.as_ptr())).unwrap_or(std::ptr::null())
+}
+
+#[no_mangle]
+pub extern "C" fn tw_output_len() -> usize {
+    with_state(|s| Ok(s.output.len())).unwrap_or(0)
+}
+
+#[no_mangle]
+pub extern "C" fn tw_message_ptr() -> *const u8 {
+    with_state(|s| Ok(s.message.as_ptr())).unwrap_or(std::ptr::null())
+}
+
+#[no_mangle]
+pub extern "C" fn tw_message_len() -> usize {
+    with_state(|s| Ok(s.message.len())).unwrap_or(0)
+}
+
+#[no_mangle]
+pub extern "C" fn tw_ready() -> u32 {
+    with_state(|s| Ok(u32::from(s.ready))).unwrap_or(0)
+}
+
+#[no_mangle]
+pub extern "C" fn tw_raster_ptr() -> *const u8 {
+    with_state(|s| Ok(s.raster.as_ptr())).unwrap_or(std::ptr::null())
+}
+
+#[no_mangle]
+pub extern "C" fn tw_raster_len() -> usize {
+    with_state(|s| Ok(s.raster.len())).unwrap_or(0)
+}
+
+#[no_mangle]
+pub extern "C" fn tw_raster_width() -> usize {
+    with_state(|s| Ok(s.raster_w)).unwrap_or(0)
+}
+
+#[no_mangle]
+pub extern "C" fn tw_raster_height() -> usize {
+    with_state(|s| Ok(s.raster_h)).unwrap_or(0)
+}
+
+#[no_mangle]
+pub extern "C" fn tw_height_ptr() -> *const f32 {
+    with_state(|s| Ok(s.height().data.as_ptr())).unwrap_or(std::ptr::null())
+}
+
+#[no_mangle]
+pub extern "C" fn tw_height_len() -> usize {
+    with_state(|s| Ok(s.height().data.len())).unwrap_or(0)
+}
+
+fn finish_json(result: Option<Value>) -> u32 {
+    match result {
+        Some(v) => {
+            let text = v.to_string();
+            with_state(|s| {
+                s.output = text.into_bytes();
+                Ok(())
+            });
+            0
+        }
+        None => 1,
+    }
+}
+
+fn read_input(state: &State) -> Result<Value, String> {
+    parse_json(&state.input)
+}
+
+#[no_mangle]
+pub extern "C" fn tw_new() -> u32 {
+    let r = with_state(|s| {
+        let input = read_input(s)?;
+        apply_new(s, &input)
+    });
+    finish_json(r)
+}
+
+#[no_mangle]
+pub extern "C" fn tw_erode() -> u32 {
+    let r = with_state(|s| {
+        let input = read_input(s)?;
+        apply_erode(s, &input)
+    });
+    finish_json(r)
+}
+
+#[no_mangle]
+pub extern "C" fn tw_brush() -> u32 {
+    let r = with_state(|s| {
+        let input = read_input(s)?;
+        apply_brush(s, &input)
+    });
+    finish_json(r)
+}
+
+#[no_mangle]
+pub extern "C" fn tw_map() -> u32 {
+    // Input is the plain map name, e.g. "shaded" or "flow".
+    let r = with_state(|s| {
+        let name = String::from_utf8_lossy(&s.input).trim().to_string();
+        map_action(s, &name)
+    });
+    finish_json(r)
+}
+
+// Binary exports keep their bytes in `output`; the status text goes in `message`.
+#[no_mangle]
+pub extern "C" fn tw_export_png() -> u32 {
+    match with_state(|s| {
+        let name = String::from_utf8_lossy(&s.input).trim().to_string();
+        export_png(s, &name)
+    }) {
+        Some(()) => 0,
+        None => 1,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn tw_export_mesh() -> u32 {
+    match with_state(|s| {
+        let input = read_input(s)?;
+        export_mesh_bytes(s, &input)
+    }) {
+        Some(()) => 0,
+        None => 1,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn tw_save_project() -> u32 {
+    match with_state(|s| {
+        if !s.ready {
+            return Err("no terrain yet: generate one first".to_string());
+        }
+        let bytes = encode_project(&s.project).map_err(|e| format!("project save failed: {e}"))?;
+        s.output = bytes;
+        s.message = format!("Project saved ({} bytes)", s.output.len());
+        Ok(())
+    }) {
+        Some(()) => 0,
+        None => 1,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn tw_load_project() -> u32 {
+    let r = with_state(|s| {
+        let bytes = s.input.clone();
+        let project = terrane_core::format::parse_project(&bytes)
+            .map_err(|e| format!("project load failed: {e}"))?;
+        s.project = project;
+        s.undo.clear();
+        s.redo.clear();
+        s.ready = true;
+        s.message = format!(
+            "Project loaded: {}x{}, schema v2",
+            s.height().width,
+            s.height().height
+        );
+        Ok(s.stats())
+    });
+    finish_json(r)
+}
+
+#[no_mangle]
+pub extern "C" fn tw_stats() -> u32 {
+    let r = with_state(|s| Ok(s.stats()));
+    finish_json(r)
+}
+
+#[no_mangle]
+pub extern "C" fn tw_undo() -> u32 {
+    let r = with_state(|s| {
+        let prev = s.undo.pop().ok_or_else(|| "nothing to undo".to_string())?;
+        let cur = std::mem::replace(&mut s.project, prev);
+        s.redo.push(cur);
+        s.message = "Undo".to_string();
+        Ok(s.stats())
+    });
+    finish_json(r)
+}
+
+#[no_mangle]
+pub extern "C" fn tw_redo() -> u32 {
+    let r = with_state(|s| {
+        let next = s.redo.pop().ok_or_else(|| "nothing to redo".to_string())?;
+        let cur = std::mem::replace(&mut s.project, next);
+        s.undo.push(cur);
+        s.message = "Redo".to_string();
+        Ok(s.stats())
+    });
+    finish_json(r)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn send(json_text: &str) {
+        with_state(|s| {
+            s.input = json_text.as_bytes().to_vec();
+            Ok(())
+        });
+    }
+
+    fn out() -> Value {
+        with_state(|s| serde_json::from_slice::<Value>(&s.output).map_err(|e| e.to_string()))
+            .unwrap()
+    }
+
+    #[test]
+    fn generate_brush_undo_erosion_and_exports_work() {
+        send(r#"{"preset":"alpine","size":64,"seed":7,"name":"Test"}"#);
+        assert_eq!(tw_new(), 0);
+        let st = out();
+        assert_eq!(st["width"], 64);
+        assert_eq!(st["cells"], 4096);
+        assert_eq!(st["coreVersion"], terrane_core::VERSION);
+
+        let before = with_state(|s| Ok(s.height().data.clone())).unwrap();
+        send(r#"{"tool":"raise","x":0.5,"y":0.5,"radius":0.2,"strength":0.8}"#);
+        assert_eq!(tw_brush(), 0);
+        let after = with_state(|s| Ok(s.height().data.clone())).unwrap();
+        assert_ne!(before, after);
+        assert_eq!(out()["undo"], 1);
+
+        assert_eq!(tw_undo(), 0);
+        let undone = with_state(|s| Ok(s.height().data.clone())).unwrap();
+        assert_eq!(before, undone);
+        assert_eq!(tw_redo(), 0);
+        let redone = with_state(|s| Ok(s.height().data.clone())).unwrap();
+        assert_eq!(after, redone);
+
+        send(
+            r#"{"hydraulic":{"droplets":200,"maxSteps":32,"seed":3},"thermal":{"iterations":3,"talusAngleDeg":36,"rate":0.35}}"#,
+        );
+        assert_eq!(tw_erode(), 0);
+        let er = out();
+        assert_eq!(er["hasMaps"], true);
+        assert!(er["erosion"]["hydraulic"]["droplets"].as_u64().unwrap() >= 1);
+
+        send("flow");
+        assert_eq!(tw_map(), 0);
+        let mp = out();
+        assert_eq!(mp["width"], 64);
+        assert_eq!(mp["height"], 64);
+        assert_eq!(with_state(|s| Ok(s.raster.len())).unwrap(), 64 * 64 * 4);
+
+        send("shaded");
+        assert_eq!(tw_export_png(), 0);
+        let png = with_state(|s| Ok(s.output.clone())).unwrap();
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+
+        send(r#"{"format":"obj","maxVertices":4096}"#);
+        assert_eq!(tw_export_mesh(), 0);
+        let obj = String::from_utf8(with_state(|s| Ok(s.output.clone())).unwrap()).unwrap();
+        assert!(obj.contains("o terrain"));
+        assert!(obj.contains("f "));
+
+        send(r#"{"format":"stl","maxVertices":4096}"#);
+        assert_eq!(tw_export_mesh(), 0);
+        let stl = with_state(|s| Ok(s.output.clone())).unwrap();
+        let tris = u32::from_le_bytes([stl[80], stl[81], stl[82], stl[83]]);
+        assert_eq!(stl.len(), 84 + tris as usize * 50);
+
+        assert_eq!(tw_save_project(), 0);
+        let project_bytes = with_state(|s| Ok(s.output.clone())).unwrap();
+        assert!(project_bytes.len() > 64);
+        with_state(|s| {
+            s.input = project_bytes;
+            Ok(())
+        });
+        assert_eq!(tw_load_project(), 0);
+        assert_eq!(out()["name"], "Test");
+        assert_eq!(out()["width"], 64);
+    }
+}

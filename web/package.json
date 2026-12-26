@@ -1,0 +1,15 @@
+{
+  "name": "terrane-web",
+  "version": "1.3.0-web.1",
+  "private": true,
+  "type": "module",
+  "description": "Browser app for Terrane: the repo's terrane-core generators, erosion, brush edits, maps and exporters in WebAssembly, a WebGL viewport and the Primer workspace.",
+  "scripts": {
+    "build": "node scripts/build-web.mjs",
+    "serve": "node scripts/serve-web.mjs 4174",
+    "check": "node scripts/check-web.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.66.1"
+  }
+}

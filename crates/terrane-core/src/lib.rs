@@ -54,7 +54,7 @@ pub use erosion_extra::{
     erode_wind, erode_wind_masked, CoastalParams, DebrisParams, FluvialParams, GlacialParams,
     ProcessParams, ProcessReport, SnowParams, WindParams,
 };
-pub use format::{load, load_project, save, save_project, Project};
+pub use format::{encode_project, load, load_project, save, save_project, Project};
 pub use generator::{apply_op, apply_ops, generate, Generator, Op, OpInputs, Operand, Pipeline};
 pub use gltf::{
     export_glb_scene, export_gltf_scene, export_scene, export_scene_maps, load_gltf_file,
@@ -73,7 +73,10 @@ pub use materials::{
     bake_material_roughness, default_material_layers, ensure_materials, export_material_maps,
     packed_splat_maps, validate_materials, MaterialLayer, PackedSplatMap,
 };
-pub use mesh::{export_obj, export_obj_scene, export_stl, export_stl_scene, mesh_stride};
+pub use mesh::{
+    export_obj, export_obj_scene, export_obj_string, export_stl, export_stl_bytes,
+    export_stl_scene, mesh_stride,
+};
 pub use objects::{
     load_obj_file, load_stl_file, object_footprint_mask, parse_obj, parse_stl, parse_stl_ascii,
     parse_stl_binary, render_meshes, scene_meshes, validate_objects, MeshObject, MeshObjectKind,

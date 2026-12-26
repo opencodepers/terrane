@@ -227,20 +227,30 @@ Known gaps and honest limits of 1.0.0 (not promised for a later milestone):
 - No hardware GPU benchmark has been measured yet; users run `scripts/bench-gpu.sh` on their own machines.
 - Constructive solid geometry for mesh objects, erosion masks that protect roads and rivers, a normal-map generator, STL import and native OS file pickers are not in 1.0.0. (Erosion protection, the normal-map generator and STL import shipped in v1.1.0.)
 
-## Browser application (planned; not shipped unless checked off)
+## Browser application (shipped web build 1.3.0-web.1; see evidence below)
 
 The native desktop application remains the primary full-capability product. A continuously updated browser version is also a product goal, not merely a marketing page or static demo.
 
-- [ ] Establish a real browser application with its own documented build and deployment pipeline.
-- [ ] Keep the browser build continuously updated from approved changes to this repository; use preview deployments for testing and a stable release channel for users.
-- [ ] Show the browser app's version/build identifier and make release status clear.
-- [ ] Support browser-native project creation, editing, saving, import and export wherever the underlying feature can run safely in a browser.
-- [ ] Use WebAssembly and WebGPU where they are supported and appropriate; provide a clear fallback or explain the limitation when a browser lacks a required capability.
-- [ ] Keep browser work local-first. Do not make an account, subscription, paid service or cloud storage mandatory.
-- [ ] Add browser-specific automated tests and smoke tests, including project round-trips and representative workflows.
-- [ ] Track browser support and limitations explicitly. Do not mark a feature complete merely because the desktop implementation exists; verify it in the browser build.
-- [ ] Preserve the native desktop application and its existing workflows. Browser limitations must not silently reduce desktop functionality.
-- [ ] Do not claim desktop/browser feature parity until each relevant workflow has been tested in both environments.
+Shipped 2026-12-26: <https://opencodepers.github.io/terrane/>, tag `web-v1.3.0`, source in `web/` and `crates/terrane-web/`. The page runs the repository's `terrane-core` 1.3.0 as WebAssembly (1,208,375 bytes) with WebGL 2 and a WebGL 1 fallback: generators and presets, hydraulic and thermal erosion, brush edits with stroke-level undo/redo, map layers, mesh views, PNG/OBJ/STL export and `.terrane` project save/open. Proof: `web/scripts/check-web.mjs` (30/30 checks in headless Chromium at 1440 and 390 px, dark and light, plus `?gl=1`; see `web/checks/report.json` and the screenshots in `web/checks/`), the `web` job in `ci.yml`, the Pages workflow, and `docs/releases/web-1.3.0-web.1.md`. It does not have feature parity with the desktop app: the wgpu renderer, node graph, masks, splat maps, material layers, colour stacks, textures, rivers, roads, pads, protect masks, mesh objects with CSG, extended erosion processes, plugins, EXR/TIFF/GeoTIFF/RAW/glTF export, OBJ/STL/glTF import, native file dialogs, prompt plans, CLI, MCP server and tile render farm are missing and listed in the app's Status dialog and `web/README.md`. Grids are capped at 512×512 and undo holds 8 steps in memory. Hardware GPU, Firefox, Safari, iOS and a physical phone are untested.
+
+- [x] Establish a real browser application with its own documented build and deployment pipeline. (proof: `web/README.md`, `web/scripts/build-web.mjs`, `.github/workflows/pages.yml` deploying `web/dist`; live at <https://opencodepers.github.io/terrane/>)
+- [ ] Keep the browser build continuously updated from approved changes to this repository; use preview deployments for testing and a stable release channel for users. (partial: Pages rebuilds on every push to main that touches `web/`, the WASM crates or the lockfile; no separate preview deployment channel yet)
+- [x] Show the browser app's version/build identifier and make release status clear. (proof: header pill `1.3.0-web.1 · <commit>`, status line with solver version, grid, renderer and limits, Status dialog with what works, what is missing and what is not tested)
+- [x] Support browser-native project creation, editing, saving, import and export wherever the underlying feature can run safely in a browser. (proof: presets and custom generators, erosion, brush edits with undo/redo, `.terrane` v2 save/open through `terrane-core`'s own reader/writer, PNG map, PNG view, OBJ, STL; asserted in `check-web.mjs`)
+- [x] Use WebAssembly and WebGPU where they are supported and appropriate; provide a clear fallback or explain the limitation when a browser lacks a required capability. (proof: Rust/WASM core in `crates/terrane-web`; WebGL 2 mesh and map views with a WebGL 1 fallback; missing WebGL shows a message; no WebGPU renderer on the web side, stated in the Status dialog)
+- [x] Keep browser work local-first. Do not make an account, subscription, paid service or cloud storage mandatory. (proof: static site, no network calls at runtime; `check-web.mjs` runs against the local static server)
+- [x] Add browser-specific automated tests and smoke tests, including project round-trips and representative workflows. (proof: `web/scripts/check-web.mjs`: 30 checks covering generators, erosion, brush edits, undo/redo, maps, mesh views, PNG/OBJ/STL/project exports, 1440 and 390 px, dark and light, WebGL 1, console errors; `.terrane` save → open round-trip asserted)
+- [x] Track browser support and limitations explicitly. Do not mark a feature complete merely because the desktop implementation exists; verify it in the browser build. (proof: `web/README.md` "What works" / "What is missing against the desktop app", the in-app Status dialog, the Limits section of `docs/releases/web-1.3.0-web.1.md`)
+- [x] Preserve the native desktop application and its existing workflows. Browser limitations must not silently reduce desktop functionality. (proof: desktop crates and app unchanged apart from three additive helper refactors in `terrane-core` that produce the same bytes; the `.terrane` format is unchanged)
+- [x] Do not claim desktop/browser feature parity until each relevant workflow has been tested in both environments. (proof: limits are listed in the app, README and release notes; no parity is claimed; hardware GPU, Firefox, Safari, iOS and physical phones are untested)
+
+### New gaps found by the browser build
+
+- [ ] Run long erosion and large grids in a Web Worker or with wasm threads so the UI stays responsive; the current build runs single-threaded and caps the grid at 512×512.
+- [ ] Persist the working terrain and undo history in browser storage (IndexedDB) so a reload does not start from a fresh alpine preset.
+- [ ] Bring the desktop feature set to the browser where it can run safely: node graph, masks/splat/material layers, rivers/roads/pads/protect masks, mesh objects and CSG, extended erosion processes.
+- [ ] Add browser import/export for the remaining interchange formats (EXR/TIFF/GeoTIFF/RAW, glTF/GLB scene export, OBJ/STL/glTF import) and native-style file dialogs.
+- [ ] Add a hardware-GPU, Firefox, Safari and iOS Safari browser test result to the check evidence; the current evidence is headless Chromium with SwiftShader only.
 
 ### Agent instructions
 

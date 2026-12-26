@@ -75,3 +75,49 @@ jobs:
             echo "::error::windowed smoke exit $rc: $msg"
             exit $rc
           fi
+
+  web:
+    name: Web app (WASM core + browser check)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # rust-toolchain.toml pins 1.88.0, so install that toolchain with the
+      # wasm32 target instead of relying on the default stable toolchain.
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.88.0"
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build the WebAssembly core
+        run: cargo build --release --locked -p terrane-web --target wasm32-unknown-unknown
+
+      - name: Install web dependencies and Chromium
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+
+      - name: Build the browser app
+        run: node web/scripts/build-web.mjs
+
+      # Serves web/dist and drives real Chromium: generators, erosion, brush
+      # edits, undo/redo, maps, mesh views, PNG/OBJ/STL/project exports,
+      # 1440 and 390 px, dark and light, the WebGL 1 fallback and the console.
+      - name: Browser check
+        run: node web/scripts/check-web.mjs
+
+      - name: Upload screenshots and report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-checks
+          path: web/checks/

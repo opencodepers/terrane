@@ -1,0 +1,198 @@
+{
+  "app": "terrane-web",
+  "checkedAt": "2026-12-26T00:33:04.016Z",
+  "node": "v24.22.1",
+  "platform": "linux x64",
+  "browser": "chromium 161.0.8219.4",
+  "passed": 30,
+  "failed": 0,
+  "total": 30,
+  "results": [
+    {
+      "name": "boot: terrane-core 1.3.0 in WebAssembly, WebGL 2, 256×256 opening terrain",
+      "ok": true,
+      "detail": "core 1.3.0, wasm 1208375 bytes, WebGL 2, 256×256, cells 65536"
+    },
+    {
+      "name": "status line names solver version, grid, renderer backend and limits",
+      "ok": true,
+      "detail": "Terrane core 1.3.0 (wasm32) grid 256×256 (65,536 cells) renderer WebGL 2 limits: grid 64–512 · hydraulic + thermal erosion only · undo 8 steps · no masks, splat, materials, objects, node gra"
+    },
+    {
+      "name": "terrain viewport draws real pixels",
+      "ok": true,
+      "detail": "mean 45.98, bright 6287 of 1022×639"
+    },
+    {
+      "name": "preset generator: island at 128² with seed 21",
+      "ok": true,
+      "detail": "grid 128×128, cells 16384, mean 0.2121, 16 ms"
+    },
+    {
+      "name": "custom generator: ridged fBm at 128²",
+      "ok": true,
+      "detail": "mean 0.4483, min 0.048, max 0.914, 3 ms"
+    },
+    {
+      "name": "alpine preset restored at 256²",
+      "ok": true,
+      "detail": "62 ms, mean 0.4733"
+    },
+    {
+      "name": "hydraulic + thermal erosion runs terrane-core and stores maps",
+      "ok": true,
+      "detail": "max erosion 1.1768, max flow 222.733, max sediment 1.2627, 1195 ms"
+    },
+    {
+      "name": "map view draws real flow and sediment maps from the core",
+      "ok": true,
+      "detail": "flow mean 67.78, sediment mean 59.68"
+    },
+    {
+      "name": "mesh view draws the wireframe",
+      "ok": true,
+      "detail": "mean 36.56, bright 3935"
+    },
+    {
+      "name": "brush raise drag changes heights through apply_brush and adds undo steps",
+      "ok": true,
+      "detail": "height sum 31001.38 → 32271.84, undo 2, 1195 ms"
+    },
+    {
+      "name": "undo restores the pre-brush heights",
+      "ok": true,
+      "detail": "height sum back to 31001.38 (undo 1, redo 1)"
+    },
+    {
+      "name": "repeated undo reaches the start of history",
+      "ok": true,
+      "detail": "redo stack 2"
+    },
+    {
+      "name": "redo replays history in order: erosion state, then the brush stroke",
+      "ok": true,
+      "detail": "height sum 31001.38 → 32271.84 (painted was 32271.84)"
+    },
+    {
+      "name": "PNG map export is a real PNG at the grid size",
+      "ok": true,
+      "detail": "terrane-shaded.png, 205808 bytes, 256×256"
+    },
+    {
+      "name": "PNG viewport snapshot downloads a PNG",
+      "ok": true,
+      "detail": "terrane-map-shaded.png, 473519 bytes"
+    },
+    {
+      "name": "OBJ mesh export comes from terrane-core's OBJ writer",
+      "ok": true,
+      "detail": "9,036,978 bytes, 65536 vertices"
+    },
+    {
+      "name": "STL mesh export is a valid binary STL",
+      "ok": true,
+      "detail": "6,502,584 bytes, 130,050 triangles"
+    },
+    {
+      "name": "project save writes a .terrane file",
+      "ok": true,
+      "detail": "Terrane.terrane, 1,310,966 bytes, magic TERRA"
+    },
+    {
+      "name": "saved .terrane project opens again through the core project reader",
+      "ok": true,
+      "detail": "message: Opened 1798245179179-Terrane.terrane: 256×256, 65,536 cells, project schema v2"
+    },
+    {
+      "name": "status dialog states what works, what is missing and what is untested",
+      "ok": true,
+      "detail": "1944 characters"
+    },
+    {
+      "name": "theme toggles dark and light Primer colours",
+      "ok": true,
+      "detail": "rgb(13, 17, 23) → rgb(255, 255, 255)"
+    },
+    {
+      "name": "desktop layout: no sideways scroll and no clipped text",
+      "ok": true,
+      "detail": "scrollWidth 1440/1440, page height 900/900, issues none"
+    },
+    {
+      "name": "desktop page has no console errors",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "phone: boots at 390 px with WebGL and a real terrain",
+      "ok": true,
+      "detail": "WebGL 2, 256×256, mean 53.46"
+    },
+    {
+      "name": "phone layout: no sideways scroll and no clipped text",
+      "ok": true,
+      "detail": "scrollWidth 390/390, issues none"
+    },
+    {
+      "name": "phone: real brush drag and undo work",
+      "ok": true,
+      "detail": "height sum 31017.94 → 31365.43 → undo 31017.94"
+    },
+    {
+      "name": "phone layout in light theme: still no sideways scroll",
+      "ok": true,
+      "detail": "scrollWidth 390, issues none"
+    },
+    {
+      "name": "phone page has no console errors",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "WebGL 1 fallback renders the 3D terrain and a map",
+      "ok": true,
+      "detail": "WebGL 1, terrain mean 45.98, map mean 91.33"
+    },
+    {
+      "name": "WebGL 1 page has no console errors",
+      "ok": true,
+      "detail": ""
+    }
+  ],
+  "numbers": {
+    "erosion": {
+      "droplets": 4000,
+      "thermalIterations": 4,
+      "ms": 1195.2,
+      "maxErosion": 1.1768274307250977,
+      "maxFlow": 222.73316955566406
+    },
+    "pngPng": {
+      "name": "terrane-shaded.png",
+      "bytes": 205808,
+      "width": 256,
+      "height": 256
+    },
+    "obj": {
+      "bytes": 9036978
+    },
+    "stl": {
+      "bytes": 6502584,
+      "triangles": 130050
+    },
+    "project": {
+      "name": "Terrane.terrane",
+      "bytes": 1310966
+    },
+    "desktop": {
+      "wasmBytes": 1208375,
+      "coreVersion": "1.3.0",
+      "openingGrid": "256×256",
+      "cells": 65536
+    },
+    "backend": {
+      "webgl2": "ANGLE SwiftShader in this check",
+      "webgl1Fallback": true
+    }
+  }
+}
