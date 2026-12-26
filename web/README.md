@@ -16,8 +16,9 @@ No install, no account, no server: a static site that runs the repository's own
   release build is 1,243,053 bytes (1,214 KB), SHA-256
   `76232e105f3789024ae800979d5e60e19b65d019b03edafde977221458e6840d`; it is the
   same wasm binary as 1.3.0-web.4 because no Rust source changed in
-  1.3.0-web.5. The live Pages build for 1.3.0-web.5 is recorded after deploy
-  (the previous live build, 1.3.0-web.4, was 1,369,947 bytes).
+  1.3.0-web.5. The live Pages build for 1.3.0-web.5 is 1,369,947 bytes (same
+  wasm binary as 1.3.0-web.4; SHA-256
+  `1b7524606e49d003a23ba4e011bbb5441347b1621a0fec4383b26b4a60f8089f`).
 - **Worker:** `web/src/engine-worker.js` owns the wasm module and runs every
   `terrane-core` call off the main thread; `web/src/engine-client.js` is the
   Promise-based client the page awaits. The page keeps rendering and taking
@@ -267,9 +268,9 @@ software GL):
 
 - Core `terrane-core` 1.3.0 in WebAssembly, local release 1,243,053 bytes,
   SHA-256 `76232e105f3789024ae800979d5e60e19b65d019b03edafde977221458e6840d`
-  (same wasm as 1.3.0-web.4); live Pages build for 1.3.0-web.5 recorded after
-  deploy (previous live build 1.3.0-web.4 was 1,369,947 bytes); opening grid
-  256×256 (65,536 cells), WebGL 2 (WebGL 1 fallback passes too).
+  (same wasm as 1.3.0-web.4); live Pages build for 1.3.0-web.5 is 1,369,947
+  bytes (same wasm binary); opening grid 256×256 (65,536 cells), WebGL 2
+  (WebGL 1 fallback passes too).
 - Hydraulic erosion: 4,000 droplets; thermal erosion: 4 iterations; 108.3 ms.
 - 1.3.0-web.5 final check run (this machine, headless Chromium SwiftShader):
   2048×2048 generation 6,631 ms; one brush dab 3,975 ms; 2,000 droplets + 2

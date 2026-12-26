@@ -101,8 +101,8 @@ and wasm peak for the viewer's machine. No frame-rate claim is made.
 - Local release wasm: **1,243,053 bytes**, SHA-256
   `76232e105f3789024ae800979d5e60e19b65d019b03edafde977221458e6840d` (same wasm
   binary as 1.3.0-web.4; no Rust source changed).
-- Live Pages build for 1.3.0-web.5: **recorded after deploy** in
-  `web/README.md` (the previous live build, 1.3.0-web.4, was 1,369,947 bytes).
+- Live Pages build for 1.3.0-web.5: **1,369,947 bytes**, SHA-256
+  `1b7524606e49d003a23ba4e011bbb5441347b1621a0fec4383b26b4a60f8089f` (same wasm binary as 1.3.0-web.4).
 
 ## Limits
 

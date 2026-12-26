@@ -13,8 +13,8 @@ plan, three save slots and `.tses` session export/import** at
 crate versions and the `.terrane` format are unchanged; no Rust source changed,
 so the wasm binary is the same as 1.3.0-web.4 (local release 1,243,053 bytes,
 SHA-256 `76232e105f3789024ae800979d5e60e19b65d019b03edafde977221458e6840d`;
-live Pages size recorded after deploy; the previous live build, 1.3.0-web.4,
-was 1,369,947 bytes).
+live Pages build 1,369,947 bytes, SHA-256
+`1b7524606e49d003a23ba4e011bbb5441347b1621a0fec4383b26b4a60f8089f`, the same wasm binary as 1.3.0-web.4).
 
 ### Added
 
