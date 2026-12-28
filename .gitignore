@@ -8,4 +8,5 @@
 
 # Browser app
 /web/node_modules/
+/tools/spectrum2/node_modules/
 /web/dist/
