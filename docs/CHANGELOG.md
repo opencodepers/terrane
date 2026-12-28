@@ -5,6 +5,61 @@ All notable changes to Terrane are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 Terrane uses [Semantic Versioning](https://semver.org/).
 
+## [1.3.1] and [1.3.0-web.11] - 2026-12-28
+
+**Adobe Spectrum 2 rebuild (design turn)** on desktop and web, with a full
+visual design audit.
+
+### Added
+
+- `tools/spectrum2/generate.mjs`: committed generator reading pinned
+  `@adobe/spectrum-tokens` **15.9.1** (Apache-2.0) and motion values from
+  `@react-spectrum/s2` 1.9.0; writes `web/src/spectrum-tokens.css` and
+  `crates/terrane-app/src/spectrum_tokens.rs` (2736 tokens: 707 colour ×2,
+  977 scale ×2, 1040 plain, 5 easings, 7 durations). `--check` fails when
+  either file is stale. Lines are emitted rustfmt-stable.
+- `web/src/s2.css`: S2 components (Button, ActionButton, Slider, NumberField,
+  TextField, SearchField, Picker, Tabs, Switch, Checkbox, Tooltip, Card,
+  Section, InlineAlert, StatusLight, Toast, Dialog, CloseButton, Link,
+  Divider, scrollbar, focus ring), token-only values.
+- `web/gallery.html`: S2 proof gallery, dark and light side by side.
+- `web/scripts/check-spectrum2.mjs`: fails on stale tokens, hard-coded
+  colour/font size/spacing/radius/outline outside the token file, unresolved
+  `var(--s2-*)`, interactive controls without an S2 class, wrong font order or
+  missing OFL files. CI adds a `spectrum2` job; `ci.yml` has concurrency
+  cancel-in-progress.
+- `docs/SPECTRUM2.md`, `docs/DESIGN_AUDIT.md`, `docs/measurements/` before and
+  after images (1440 and 390, dark and light), gallery images, release notes
+  `docs/releases/v1.3.1.md` and `docs/releases/web-1.3.0-web.11.md`.
+
+### Changed
+
+- **Web:** Primer CSS removed; the mockup layout replaces the old toolbar and
+  rail (top toolbar tools, left column with filter/layer cards/parameters/two-
+  column action grid, centre viewport with floating bar and hint, right node
+  graph panel, thin status bar); mobile stacks and scrolls. Fonts: Adobe Clean
+  → Source Sans 3 → Inter, the free two self-hosted with OFL files.
+- **Desktop:** `theme.rs` rewritten on the generated S2 tokens (Primer colours,
+  radii and fonts removed; S2 roles, radii 4/8/10, type 12/14/18/20, Source
+  Sans 3 embedded); `layout()` uses mockup proportions (20/50/30, 48px top
+  bar). New Rust tests: `spectrum2_roles_match_tokens_in_both_themes`,
+  `spacing_radius_and_type_follow_spectrum2_scale`,
+  `spectrum2_layout_matches_mockup_proportions`. Versions 1.3.0 → **1.3.1**
+  (web package 1.3.0-web.10 → **1.3.0-web.11**).
+- **Sizes:** local release wasm **1,400,723 bytes** (1,367.9 KB), SHA-256
+  `7f08d75185d5ab1d9c44080ddfc10a4844d4606bd8c2b5fadd250b5c40fd8ee2`; live
+  Pages wasm size is recorded below once the Pages deploy has run.
+
+### Known gaps (stated in docs/SPECTRUM2.md, docs/DESIGN_AUDIT.md)
+
+- Desktop widgets still use the original hand-drawn geometry with S2 tokens;
+  they are not yet rebuilt to S2 component specs, and the desktop top bar
+  keeps its file-info block instead of the mockup project block.
+- Desktop snapshots and README desktop screenshots were not re-captured (no
+  Vulkan/GL runtime on the build VM); egui_kittest is not applicable to the
+  winit + wgpu app, so Rust unit tests guard layout and tokens.
+- No hardware GPU, no Mac, no real phones.
+
 ## [1.3.0-web.10] - 2026-12-26
 
 **Terrane Web: deliberate worker recycle after large session operations** at

@@ -1,0 +1,111 @@
+# Terrane Spectrum 2 design audit
+
+A visual audit of every Terrane screen in the web build (1440×900 desktop and
+390×844 mobile, dark and light) after the Spectrum 2 rebuild, plus the desktop
+app changes that could be checked from this machine. Images are in
+`docs/measurements/`.
+
+Method: the app and the gallery were driven in headless Chromium (Playwright)
+with the real wasm core, at 1440×900 and 390×844, in dark and light; each
+state was screenshotted and compared against the S2 component specs and the
+mockup (`terrane-layout.png`). The automated layout scan in
+`web/scripts/check-web.mjs` (sideways scroll, clipped text) ran on every page
+pass. Desktop was checked by reading code and by Rust unit tests only (see
+"What was not checked").
+
+## Layout: what changed and why
+
+The mockup replaces the old toolbar and panel arrangement. Both web and
+desktop now use the same five regions in the same order.
+
+| Region | Share | Why it is there |
+| --- | --- | --- |
+| Top toolbar | 48px tall | Left: workspace icon buttons (theme, code, docs). Then the tool row New, Open, Save, Clear, Undo, Redo, Shade, Eval, Prompt, Materials, Map, Render, Export, Light in the order of the work: file → edit → view/analysis → generation → output. Right: a small project block (name, version · commit) with two small icon buttons (theme, info). Desktop-only tools are disabled with S2 Tooltips saying "Desktop app only", so the web page never offers a control it cannot fulfil. |
+| Left column | 20% (288px at 1440) | Search first, then the layer cards (the five editing steps Generate, Erosion, Brush, Views and maps, Export), then the selected step's parameters, then a two-column grid of the common actions. It is the "what am I editing" column: pick a step, tune it, act. The action grid is at the bottom so it sits next to the status bar and under the user's hand after tuning. |
+| Centre viewport | 50% (720px at 1440) | Terrain is the primary content, so it gets the largest region. The Terrain/Map/Mesh tabs sit at its top-left; the camera hint and the floating action bar (Reset view, Generate, undo, redo) sit at the bottom centre where the eye already rests. The hint line is under the bar. Zoom +/− and fit are on the right edge of the viewport. |
+| Right column | 30% (432px at 1440) | Node-graph panel: header field (search nodes) and small buttons top right (settings, fit), the graph canvas with nodes joined by wires, and a bottom row of small buttons (−, +, fit) with the read-only note on the right. The graph is a secondary but wide surface; 30% fits node titles without covering the terrain. |
+| Status bar | thin, bottom | Left: runtime, grid, backend, save state and timing in small detail-size fields; right: limits and what the browser supports. It is the last row, full width, so long engine text never pushes the panels. |
+
+Why a fixed five-region shell instead of collapsible docks: the same shell is
+drawn by the wgpu desktop renderer and the web layout, and the mockup fixes the
+proportions. At widths under 768px the regions stack (viewport first, then
+layers, then graph) because a three-column workspace is unusable on a phone.
+
+Reasons for smaller choices:
+
+- Layer cards have a square thumbnail, a title and two detail lines exactly as
+  the mockup, because the detail lines are how a user tells Generate from
+  Erosion at a glance without opening the panel.
+- The top toolbar's tool buttons show an icon and a short label. Icon-only was
+  tried in the old build and failed: Save and Export, Shade and Eval were not
+  distinguishable. The three workspace buttons on the far left stay icon-only
+  because they are not part of the tool flow.
+- The theme toggle and info button live in the project block (top right), not
+  in the tool row, so the tool row reads as the mockup's sequence of tools and
+  the project block reads as "about this project".
+- The banner line under the toolbar shows readiness and the "What works and
+  what is missing" link; errors and notices use the same line with an S2
+  StatusLight dot instead of a modal, except the status dialog which is an S2
+  Dialog.
+
+## Findings and fixes
+
+### Web
+
+| # | Finding (before) | Fix | Evidence |
+| --- | --- | --- | --- |
+| W1 | Primer stylesheet and Primer primitives (`web/vendor/primer*.css`) drove every colour and control; the UI looked like GitHub, not Spectrum 2. | Deleted the Primer CSS. Added the generated S2 token layer and rewrote every control as an S2 component in `web/src/s2.css`; `check-spectrum2.mjs` forbids hard-coded values and unstyled controls. | `before-desktop-dark-1440.png` → `after-desktop-dark-1440.png`; `before-desktop-light-1440.png` → `after-desktop-light-1440.png`; `before-mobile-dark-390.png` → `after-mobile-dark-390.png`; `before-mobile-light-390.png` → `after-mobile-light-390.png` |
+| W2 | Fonts were Noto Sans / Noto Sans Mono, not the S2 stack. | Removed Noto. Declared Adobe Clean → Source Sans 3 → Inter; bundled Source Sans 3 and Inter with OFL files; Source Sans 3 draws on machines without Adobe Clean. | After images (type is Source Sans 3 in the headless run) |
+| W3 | Buttons, switches, toasts and slider thumbs were rectangular: the token `corner-radius-full` is the unitless ratio `0.5`, so `border-radius: var(--s2-corner-radius-full)` was invalid CSS and fell back to 0. | Added one documented alias `--s2-radius-pill: var(--s2-spacing-700)` (48px) and used it for pills. Whitelisted it in the checker and documented why. All S2 pills are now round. | `gallery-desktop-1440.png` (Button, Switch, Toast, Slider thumb round) |
+| W4 | Toolbar: the "Light" tool button was clipped at 1440px ("Li…"), because padding was 8px per side plus an icon gap. | Reduced tool-row padding to `spacing-75` and gap to `spacing-25`. All 14 tools are fully readable at 1440 and 1024. | `after-desktop-dark-1440.png`, `after-desktop-light-1440.png` |
+| W5 | Left column: layer-card detail lines were ellipsised mid-word ("…wetness…", "…raise, lower, smooth, fla…") and the grid-size hint was cut ("runs…"). The layout scan flagged both as clipped text. | Removed ellipsis clipping from card details, field hints, banner text and status fields; shortened the default card detail copy; hints wrap to a second line. | `after-desktop-light-1440.png` |
+| W6 | Mobile (390px): only the banner, toolbar, viewport, filter field and graph were visible; layer cards, parameters, action grid and status bar collapsed to zero height because the columns were flex children of a 100vh box with overflow hidden. | Mobile layout is now a normal scrolling document: columns stack viewport → layers → graph, panels are unclipped, status bar wraps. Full-page height grows to the content. | `after-mobile-dark-390.png`, `after-mobile-light-390.png` |
+| W7 | Status line text (limits) was one long clipped nowrap line. | Status fields wrap on mobile and on desktop the two limit sentences wrap naturally; nothing is cut. | After images |
+| W8 | Graph nodes were plain boxes with no focus state, and the graph toolbar buttons were hand-styled. | Nodes are S2 Cards with a focus ring on selection; graph buttons are quiet S2 ActionButtons (S). | `after-desktop-dark-1440.png` graph |
+| W9 | Light theme: several dark-theme roles were reused (e.g. focus and selected rings too pale on layer-1), so states were hard to see in light. | Re-mapped roles to the S2 light tokens: selected card `gray-100` over layer 1, accent focus ring `focus-indicator-color` light, `neutral-content` text; contrast checked on every capture. | `after-desktop-light-1440.png`, gallery light half |
+| W10 | Gallery: no S2 proof page existed. | Added `web/gallery.html`: every component in dark and light side by side with token count/version; mobile stacks dark over light. | `gallery-desktop-1440.png`, `gallery-mobile-390.png` |
+
+States checked in the gallery and the app (dark and light): default, hover
+(captured on toolbar and cards in earlier passes), down, keyboard focus ring
+(shown on the "Focus ring (Tab)" button and on the focused node), disabled
+(Undo/Redo and the desktop-only tools), invalid field, selected tab, checked
+and unchecked switch/checkbox, slider at two positions, tooltip on disabled
+tools, toast, dialog and backdrop, inline alert (info/notice/negative).
+
+Responsive widths checked: 1440×900 and 390×844 (screenshots), plus the
+browser suite's 1024 and 2048 viewports for the layout scan.
+
+### Desktop
+
+| # | Finding (before) | Fix | Verified |
+| --- | --- | --- | --- |
+| D1 | `theme.rs` was a port of `@primer/primitives` 9.1.1: 60 colour roles, Primer radii/type/spacing, Inter embedded. | Rewrote `theme.rs` on the generated `spectrum_tokens.rs`: every role is one S2 light/dark semantic token; spacing, border width, radii, type sizes, line-height factor and motion come from S2 global tokens on the desktop scale. Removed the Primer tests and wording. | Rust unit tests `spectrum2_roles_match_tokens_in_both_themes`, `spacing_radius_and_type_follow_spectrum2_scale` |
+| D2 | Text was Inter at Primer sizes 12/14/16/20. | `font.rs` embeds Source Sans 3 Regular/SemiBold and builds the atlas at S2 sizes 12/14/18/20. | `cargo check -p terrane-app --tests` + `embedded_font_covers_printable_ascii` |
+| D3 | Layout: left column fixed 292px, right fixed 420px, so at 1440 the viewport was 728px but the columns did not match the mockup proportions. | `layout()` uses the mockup split: left 20%, viewport 50%, right 30%, with clamps at 260/300 for the 960px minimum window (260 / 400 / 300) and at 420/620 for very wide windows. | Rust test `spectrum2_layout_matches_mockup_proportions` at 1440, 960 and 1920 |
+| D4 | Help text and status messages said "Primer". | Changed to "Spectrum 2". | Grep of `crates/terrane-app/src` |
+
+Still open on desktop, listed honestly rather than claimed as done: the
+widgets in `main.rs` are still drawn by the original immediate-mode functions;
+they take S2 colours, radii and type through `theme.rs`, but their anatomy is
+not yet rebuilt to the S2 component specs (pill buttons, S2 switch/slider/field
+shapes, focus rings on every desktop control), and the desktop top bar keeps
+its existing file-info block rather than the mockup's project block with two
+small buttons.
+
+## What was not checked
+
+- **Desktop rendering**: this VM has no Vulkan/GL runtime libraries and no root
+  to install them, so `terrane-app --snapshot` could not run. The desktop app
+  was compiled (`cargo check -p terrane-app --tests`) and unit-tested, but no
+  desktop screenshot was taken and the README desktop screenshots were **not**
+  refreshed in this turn. The desktop visual result is unverified.
+- **egui_kittest snapshots**: the desktop app is winit + wgpu, not egui, so
+  egui_kittest does not apply; the Rust layout/token unit tests above are the
+  desktop regression guard. Snapshot image tests on the existing offscreen path
+  still need a machine with a GPU or software Vulkan.
+- **Hardware**: no hardware GPU (headless Chromium used SwiftShader/ANGLE
+  software GL), no Mac, no real phones. Mobile was emulated at 390×844 in
+  Chromium only (no touch input, no Safari/iOS).
+- **Adobe Clean**: not licensed here, so every screenshot shows Source Sans 3,
+  not Adobe Clean. The "Adobe Clean first" branch of the stack was checked by
+  the checker reading the declared stack, not visually.

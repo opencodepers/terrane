@@ -1,6 +1,6 @@
 # Terrane
 
-**A free, MIT, native terrain studio: procedural heightfields, hydraulic and thermal erosion plus fluvial, coastal, wind, glacial, snow and debris-flow processes, road and river carving with erosion protection, a normal-map generator, STL and OBJ mesh import, sandboxed WASM plugin nodes, editable masks, splat maps, PNG textures, an albedo colour layer stack, baked material channels, mesh objects with CSG (union, subtract and intersect between meshes and terrain) and native OS file dialogs, prompt-to-heightmap plans (offline keyword rules plus an optional local model), 16-bit/32-bit EXR, TIFF and GeoTIFF exports, tiled builds and a tile render farm, node graph, brush tools, a GitHub Primer desktop editor with light/dark themes, material layers and weight thumbnails, a flow/sediment map viewer, flat-pad protection, OBJ/STL/glTF/GLB import, scene glTF/GLB export, maps, meshes and offscreen renders. Rust + wgpu, plus a free browser build in WebAssembly. No Python.**
+**A free, MIT, native terrain studio: procedural heightfields, hydraulic and thermal erosion plus fluvial, coastal, wind, glacial, snow and debris-flow processes, road and river carving with erosion protection, a normal-map generator, STL and OBJ mesh import, sandboxed WASM plugin nodes, editable masks, splat maps, PNG textures, an albedo colour layer stack, baked material channels, mesh objects with CSG (union, subtract and intersect between meshes and terrain) and native OS file dialogs, prompt-to-heightmap plans (offline keyword rules plus an optional local model), 16-bit/32-bit EXR, TIFF and GeoTIFF exports, tiled builds and a tile render farm, node graph, brush tools, an Adobe Spectrum 2 desktop editor with light/dark themes, material layers and weight thumbnails, a flow/sediment map viewer, flat-pad protection, OBJ/STL/glTF/GLB import, scene glTF/GLB export, maps, meshes and offscreen renders. Rust + wgpu, plus a free browser build in WebAssembly. No Python.**
 
 [![CI](https://github.com/opencodepers/terrane/actions/workflows/ci.yml/badge.svg)](https://github.com/opencodepers/terrane/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/opencodepers/terrane)](https://github.com/opencodepers/terrane/releases)
@@ -47,7 +47,7 @@ Version 1.3.0 is **Material layers, protection and glTF scenes**:
   colour, roughness and optional stored colour, roughness and normal textures.
   Weight maps are stored as `splat:<name>` payload channels; automatic weights
   come from per-layer slope, height and curvature rules; the splat brush paints
-  weight planes by hand in the viewport. The Primer **Material layers** panel
+  weight planes by hand in the viewport. The **Material layers** panel
   (`--materials-panel`, `--select-material NAME`) lists layers with live
   weight-map thumbnails and add, reorder, mute, delete, texture, auto and
   export actions (all undoable and saved). CLI `terrane material
@@ -91,7 +91,7 @@ with BSP mesh CSG, terrain CSG, native OS file dialogs, live viewport objects,
 selection outline and gizmo, and editable object transforms.
 
 Version 1.1.0 was **Erosion guard, normal maps and STL import**, plus the
-first full GitHub Primer desktop UI (project schema v2 unchanged).
+first full desktop UI (project schema v2 unchanged).
 
 Version 1.0.0 was **Parity with the big tools**, the Terrane 1.0 milestone:
 
@@ -139,7 +139,7 @@ Version 1.0.0 was **Parity with the big tools**, the Terrane 1.0 milestone:
   the Material layers panel in dark and light, Map viewer flow and sediment,
   the sediment map, protected pad, glTF round-trip scene, mesh CSG, terrain
   CSG and the Objects panel, plus the normal map, protect mask, protected
-  road, STL monument, Primer light editor, full node set, Tile node panel,
+  road, STL monument, light editor, full node set, Tile node panel,
   editor render path and migrated v5 project scenes.
 - Still here from 0.8.0 to 0.1.0: the six extended erosion/surface processes,
   sandboxed WASM plugins, EXR/TIFF/GeoTIFF exports, tiled builds, split/combine
@@ -179,13 +179,19 @@ output) at 512x512, with masks `highlands`, `slope`, `valley` and a five-materia
 splat map (`grass`, `rock`, `sand`, `snow`, `dirt`) whose Material layers panel
 opens with five weight-map thumbnails.
 
-- **Look and theme**: the editor uses the GitHub Primer design system in
-  native Rust: light and dark colour roles from `@primer/primitives`, 4px
-  spacing, 1px borders, Primer buttons, focus rings and inset rows, vendored
-  Inter 4.1 type (12/14/16/20px regular and semibold) and 47 real
-  `@primer/octicons` SVG icons. Toggle the theme with the top-bar button or
-  `Ctrl+Shift+T`; `--theme light|dark` selects it for snapshots and startup.
-  The terrain viewport keeps the Meridian data colours.
+- **Look and theme**: the editor uses the Adobe Spectrum 2 design system in
+  native Rust: light and dark colour roles generated from
+  `@adobe/spectrum-tokens` 15.9.1 (`tools/spectrum2/generate.mjs` writes
+  `crates/terrane-app/src/spectrum_tokens.rs` and
+  `web/src/spectrum-tokens.css`), S2 spacing, radii (4/8/10px), 1px borders,
+  focus rings and inset rows, S2 desktop type sizes (12/14/18/20px) drawn
+  with vendored Source Sans 3 (Inter as fallback; Adobe Clean first in the web
+  stack where installed) and 47 real `@primer/octicons` SVG icons. Toggle the
+  theme with the top-bar button or `Ctrl+Shift+T`; `--theme light|dark`
+  selects it for snapshots and startup. The layout follows the mockup
+  (left column 1/5, viewport 1/2, node graph 3/10, 48px top bar). The terrain
+  viewport keeps the Meridian data colours. Details and the remaining
+  desktop gaps: [docs/SPECTRUM2.md](docs/SPECTRUM2.md).
 - **Viewport**: Orbit tool (1) drags to orbit; with any brush tool, left-drag
   paints and right-drag orbits. Shift+right-drag pans, the wheel zooms. Tools:
   Orbit, Raise, Lower, Smooth, Flatten, Mask, Splat, River, Road, Object
@@ -250,7 +256,7 @@ opens with five weight-map thumbnails.
   display, or `--open project.terrane --view texture --colour-layer NAME`);
   add `--view terrain|mask|splat|texture|river|road|objects`, `--mask-name
   NAME`, `--material NAME`, `--colour-layer NAME`, `--objects-panel`,
-  `--theme light|dark` (Primer UI theme, default dark) and `--tool` to choose
+  `--theme light|dark` (Spectrum 2 UI theme, default dark) and `--tool` to choose
   the state. Prompt panel flags: `--prompt-panel`,
   `--prompt TEXT` (offline proposal by default), `--prompt-seed N`, and
   explicit loopback `--prompt-model-endpoint URL` / `--prompt-model NAME`.
@@ -483,10 +489,13 @@ for the erosion, plugin, compatibility and project schemas.
 All 74 PNG images come from the release binaries through
 [`scripts/build-showcase.sh`](scripts/build-showcase.sh). The editor images are
 rendered by `terrane-app --snapshot` with the same layout and draw code as the
-window and the Primer theme; `editor-rendered-export.png` comes from
-`terrane-app --render-out`, and `gpu-bench-vm.txt` is the recorded output of
-`scripts/bench-gpu.sh` on the 1.0.0 VM (llvmpipe only; no hardware GPU result
-exists yet).
+window. **Note (1.3.1):** the desktop showcase images below (`editor-*.png`)
+were captured with the 1.3.0 build, before the Spectrum 2 theme and the mockup
+layout; they were not re-captured in 1.3.1 because the build machine has no
+Vulkan/GL runtime for the offscreen snapshot. `editor-rendered-export.png`
+comes from `terrane-app --render-out`, and `gpu-bench-vm.txt` is the recorded
+output of `scripts/bench-gpu.sh` on the 1.0.0 VM (llvmpipe only; no hardware
+GPU result exists yet).
 
 New in 1.3.0 (Material layers panel, Map viewer, sediment map, protected pad
 and glTF round-trip):
@@ -508,7 +517,7 @@ and glTF round-trip):
 | ![glTF round-trip](examples/renders/gltf-roundtrip.png) |
 
 New in 1.2.0 (mesh CSG, terrain CSG and the Objects panel with live viewport
-objects, selection outline and gizmo in Primer dark and light):
+objects, selection outline and gizmo in the 1.3.0 dark and light theme; not re-captured in 1.3.1):
 
 | Mesh CSG result scene (subtract, union, duplicate) | Terrain CSG (subtract crater, union mesa) |
 | --- | --- |
@@ -519,7 +528,7 @@ objects, selection outline and gizmo in Primer dark and light):
 | ![Objects panel dark](examples/renders/editor-objects-csg-dark.png) | ![Objects panel light](examples/renders/editor-objects-csg-light.png) |
 
 New in 1.1.0 (normal map, protect mask, protected erosion, STL import and the
-Primer light theme):
+the 1.3.0 light theme; not re-captured in 1.3.1):
 
 | Normal map (alpine after erosion, strength 2.0) | Protect mask from the carved road corridors |
 | --- | --- |
@@ -529,7 +538,7 @@ Primer light theme):
 | --- | --- |
 | ![Protected road](examples/renders/protected-road.png) | ![STL monument](examples/renders/stl-monument.png) |
 
-Primer light theme (`terrane-app --snapshot --theme light`):
+the 1.3.0 light theme (`terrane-app --snapshot --theme light`; not re-captured in 1.3.1):
 
 ![Editor light theme](examples/renders/editor-light.png)
 
@@ -704,7 +713,7 @@ process start, load and save; renders and snapshots on llvmpipe):
 | Same with `--protect --protect-margin-m 2 --protect-feather-m 12` | 6,035 ms (includes building the protect mask) |
 | `object add --kind stl` ASCII obelisk (5 vertices, 6 triangles), 1024x1024 incl. save | 19 ms |
 | `render` 1440x900 colour with protected road, llvmpipe | 813 ms |
-| Editor `--snapshot` 1440x900 with 4 objects, Primer dark / light theme, llvmpipe | 679 ms / 658 ms wall |
+| Editor `--snapshot` 1440x900 with 4 objects, dark / light theme (1.3.0 run), llvmpipe | 679 ms / 658 ms wall |
 
 Earlier releases (0.1.0 to 1.0.0) were measured on the **Freebuff cloud VM
 `tl9amwnysw`**: 2 online vCPUs of an AMD Ryzen 7 3800X, 3.8 GiB RAM, Linux
@@ -898,7 +907,7 @@ Hardware GPU timing (render or editor) has **not** been measured.
   tested on Linux under Xvfb only: the `--smoke` run and offscreen snapshots /
   renders (llvmpipe). The v1.3.0 Material layers panel, Map viewer, Protect tool, flat pads,
   glTF import/export and v1.2.0 Objects panel, transform fields, CSG controls,
-  selection outline, live viewport objects and Primer theme were verified by
+  selection outline, live viewport objects and the light/dark theme were verified by
   unit tests, synthetic GPU tests and 1440x900 snapshots in both themes; the native OS file dialogs, theme toggle and click-to-edit fields
   were not clicked by hand in a desktop window. It was **not**
   interacted with on a real display or on a hardware GPU. Orbit/pan/zoom
