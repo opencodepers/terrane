@@ -742,7 +742,9 @@ function setMessage(text, isError = false) {
   state.message = text;
   state.lastError = isError ? text : "";
   $("banner-text").textContent = text;
-  $("banner-dot").parentElement.classList.toggle("is-error", isError);
+  const light = $("banner-dot").parentElement;
+  light.classList.toggle("s2-StatusLight--negative", isError);
+  light.classList.toggle("s2-StatusLight--positive", !isError);
   $("toast").hidden = true;
 }
 
@@ -1606,9 +1608,12 @@ function updateReadout() {
   $("stat-max").textContent = Number(s.max).toFixed(3);
   $("stat-mean").textContent = Number(s.mean).toFixed(3);
   $("stat-step").textContent = state.lastMs ? state.lastMs.toFixed(0) : "–";
-  $("stat-grid").textContent = `${s.width}×${s.height}`;
-  $("btn-undo").disabled = !(s.undo > 0);
-  $("btn-redo").disabled = !(s.redo > 0);
+  const noUndo = !(s.undo > 0);
+  const noRedo = !(s.redo > 0);
+  for (const id of ["btn-undo", "tb-undo", "act-undo"]) { const b = $(id); if (b) b.disabled = noUndo; }
+  for (const id of ["btn-redo", "tb-redo", "act-redo"]) { const b = $(id); if (b) b.disabled = noRedo; }
+  updateLayerCards();
+  drawGraph();
 }
 
 function updateStatus() {
@@ -1624,6 +1629,9 @@ function updateStatus() {
     $("status-backend").innerHTML = `renderer <b>${esc(state.backend)}</b>`;
     $("status-limits").textContent = "limits: grid 64–2048 · hydraulic + thermal erosion only · core calls run in a Web Worker";
   }
+  if ($("project-name")) $("project-name").textContent = state.gen.name || "Terrane";
+  updateLayerCards();
+  drawGraph();
   updatePersistUi();
 }
 
@@ -1880,21 +1888,34 @@ const PANEL_META = {
 };
 
 function rowRange(id, label, value, min, max, step, hint = "", digits = 2) {
-  return `<div class="tw-row">
-    <div class="tw-row-head"><label for="${id}">${label}</label><span class="tw-row-hint">${hint}</span></div>
-    <div class="tw-row-inputs">
-      <input class="tw-range" type="range" id="${id}" data-bind="num" min="${min}" max="${max}" step="${step}" value="${value}">
-      <input class="form-control input-sm tw-num" type="number" id="${id}-n" aria-label="${label} value" min="${min}" max="${max}" step="${step}" value="${value}">
+  return `<div class="s2-Field tw-row">
+    <div class="s2-Field-head"><label class="s2-Field-label" for="${id}">${label}</label><span class="s2-Field-hint">${hint}</span></div>
+    <div class="s2-Field-controls">
+      <input class="s2-Slider tw-range" type="range" id="${id}" data-bind="num" min="${min}" max="${max}" step="${step}" value="${value}" aria-label="${label}">
+      <input class="s2-NumberField tw-num" type="number" id="${id}-n" aria-label="${label} value" min="${min}" max="${max}" step="${step}" value="${value}">
     </div>
   </div>`;
 }
 function rowSelect(id, label, value, options, hint = "") {
-  return `<div class="tw-row">
-    <div class="tw-row-head"><label for="${id}">${label}</label><span class="tw-row-hint">${hint}</span></div>
-    <div class="tw-row-inputs single"><select class="form-select form-select-sm tw-select" id="${id}">${options
+  return `<div class="s2-Field tw-row">
+    <div class="s2-Field-head"><label class="s2-Field-label" for="${id}">${label}</label><span class="s2-Field-hint">${hint}</span></div>
+    <div class="s2-Field-controls s2-Field-controls--single"><div class="s2-Picker"><select class="s2-Picker-input" id="${id}">${options
       .map(([v, l]) => `<option value="${v}"${v === value ? " selected" : ""}>${l}</option>`)
-      .join("")}</select></div>
+      .join("")}</select></div></div>
   </div>`;
+}
+function rowText(id, label, value, hint = "", extra = "") {
+  return `<div class="s2-Field tw-row">
+    <div class="s2-Field-head"><label class="s2-Field-label" for="${id}">${label}</label><span class="s2-Field-hint">${hint}</span></div>
+    <div class="s2-Field-controls s2-Field-controls--single"><input class="s2-TextField" type="text" id="${id}" ${extra} value="${esc(value)}"></div>
+  </div>`;
+}
+function paintSliderFill(range) {
+  const min = Number(range.min || 0);
+  const max = Number(range.max || 100);
+  const v = Number(range.value);
+  const pct = max > min ? Math.min(100, Math.max(0, ((v - min) / (max - min)) * 100)) : 0;
+  range.style.setProperty("--s2-slider-fill", pct.toFixed(2) + "%");
 }
 
 function bindRange(id, obj, key, digits = 2) {
@@ -1907,7 +1928,9 @@ function bindRange(id, obj, key, digits = 2) {
     obj[key] = n;
     range.value = String(n);
     num.value = String(n);
+    paintSliderFill(range);
   };
+  paintSliderFill(range);
   range.addEventListener("input", () => set(range.value));
   num.addEventListener("change", () => set(num.value));
 }
@@ -1918,6 +1941,7 @@ function renderPanel() {
   $("panel-title").textContent = meta.title;
   $("panel-icon").innerHTML = icon(meta.icon, 16);
   $("panel-chip").textContent = meta.chip;
+  if ($("project-name")) $("project-name").textContent = state.gen.name || "Terrane";
   const body = $("panel-body");
   const g = state.gen;
   const e = state.ero;
@@ -1933,8 +1957,8 @@ function renderPanel() {
     ];
     body.innerHTML = `
       <div class="tw-section">
-        <div class="tw-section-title"><span data-icon="image"></span> Terrain source</div>
-        <p class="tw-section-note">Presets run the repository's own <code>presets::preset</code> pipelines (generator plus operations). Custom runs one <code>terrane-core</code> generator. Erosion is a separate step in the Erosion panel.</p>
+        <div class="s2-Section-header"><span data-icon="image"></span> Terrain source</div>
+        <p class="s2-Section-note">Presets run the repository's own <code>presets::preset</code> pipelines (generator plus operations). Custom runs one <code>terrane-core</code> generator. Erosion is a separate step in the Erosion panel.</p>
         ${rowSelect("gen-preset", "Source", g.preset, presetOptions)}
         ${g.preset === "custom" ? `
           ${rowSelect("gen-kind", "Generator", g.kind, [
@@ -1958,17 +1982,14 @@ function renderPanel() {
         ` : ""}
       </div>
       <div class="tw-section">
-        <div class="tw-section-title"><span data-icon="cpu"></span> Grid and seed</div>
+        <div class="s2-Section-header"><span data-icon="cpu"></span> Grid and seed</div>
         ${rowSelect("gen-size", "Grid size", String(g.size), [["64", "64 × 64"], ["128", "128 × 128"], ["256", "256 × 256"], ["384", "384 × 384"], ["512", "512 × 512"], ["768", "768 × 768"], ["1024", "1024 × 1024"], ["2048", "2048 × 2048 (more memory)"]], "browser limit 64–2048 · runs in a Web Worker")}
         ${rowRange("gen-seed", "Seed", g.seed, 1, 9999, 1, "deterministic", 0)}
-        <div class="tw-row">
-          <div class="tw-row-head"><label for="gen-name">Project name</label></div>
-          <div class="tw-row-inputs single"><input class="form-control input-sm" type="text" id="gen-name" maxlength="64" value="${esc(g.name)}"></div>
-        </div>
+        ${rowText("gen-name", "Project name", g.name, "", 'maxlength="64"')}
         <div class="tw-btn-row">
-          <button class="btn btn-primary btn-sm" id="btn-generate" type="button"><span data-icon="play"></span> Generate terrain</button>
+          <button class="s2-Button s2-Button--primary s2-Button--S" id="btn-generate" type="button"><span data-icon="play"></span> Generate terrain</button>
         </div>
-        <p class="tw-section-note">Generation measures the wall time of the <code>terrane-core</code> call and fits the WebGL mesh to the new grid.</p>
+        <p class="s2-Section-note">Generation measures the wall time of the <code>terrane-core</code> call and fits the WebGL mesh to the new grid.</p>
       </div>`;
     $("gen-preset").addEventListener("change", (ev) => { g.preset = ev.target.value; renderPanel(); });
     if (g.preset === "custom") {
@@ -1988,7 +2009,7 @@ function renderPanel() {
     }
     $("gen-size").addEventListener("change", (ev) => { g.size = Number(ev.target.value); });
     bindRange("gen-seed", g, "seed");
-    $("gen-name").addEventListener("input", (ev) => { g.name = ev.target.value; });
+    $("gen-name").addEventListener("input", (ev) => { g.name = ev.target.value; if ($("project-name")) $("project-name").textContent = g.name || "Terrane"; });
     $("btn-generate").addEventListener("click", () => doGenerate());
     return;
   }
@@ -1996,8 +2017,8 @@ function renderPanel() {
   if (panel === "erosion") {
     body.innerHTML = `
       <div class="tw-section">
-        <div class="tw-section-title"><span data-icon="zap"></span> Hydraulic erosion</div>
-        <p class="tw-section-note">Runs <code>erode_hydraulic</code> from <code>terrane-core</code> (droplet simulation) and stores erosion, deposition, flow, wetness and sediment maps.</p>
+        <div class="s2-Section-header"><span data-icon="zap"></span> Hydraulic erosion</div>
+        <p class="s2-Section-note">Runs <code>erode_hydraulic</code> from <code>terrane-core</code> (droplet simulation) and stores erosion, deposition, flow, wetness and sediment maps.</p>
         ${rowRange("ero-droplets", "Droplets", e.droplets, 1000, 150000, 1000, "more is slower", 0)}
         ${rowRange("ero-capacity", "Sediment capacity", e.capacity, 0.5, 10, 0.1)}
         ${rowRange("ero-erosion", "Erosion rate", e.erosionRate, 0.01, 1, 0.01)}
@@ -2012,16 +2033,16 @@ function renderPanel() {
         ${rowRange("ero-seed", "Erosion seed", e.seed, 1, 9999, 1, "", 0)}
       </div>
       <div class="tw-section">
-        <div class="tw-section-title"><span data-icon="gear"></span> Thermal erosion</div>
-        <div class="tw-row-toggle"><label for="ero-thermal">Run thermal erosion after hydraulic</label><input type="checkbox" id="ero-thermal"${e.useThermal ? " checked" : ""}></div>
+        <div class="s2-Section-header"><span data-icon="gear"></span> Thermal erosion</div>
+        <div class="s2-Field-row tw-row-toggle"><label for="ero-thermal">Run thermal erosion after hydraulic</label><input class="s2-Switch" type="checkbox" id="ero-thermal"${e.useThermal ? " checked" : ""}></div>
         ${rowRange("ero-talus", "Talus angle (deg)", e.talusAngleDeg, 20, 60, 1, "slope limit", 0)}
         ${rowRange("ero-titer", "Iterations", e.thermalIterations, 1, 100, 1, "", 0)}
         ${rowRange("ero-trate", "Rate", e.thermalRate, 0.05, 0.9, 0.05)}
         <div class="tw-btn-row">
-          <button class="btn btn-primary btn-sm" id="btn-erode" type="button"><span data-icon="zap"></span> Apply erosion</button>
+          <button class="s2-Button s2-Button--primary s2-Button--S" id="btn-erode" type="button"><span data-icon="zap"></span> Apply erosion</button>
         </div>
-        <div class="tw-info-box" id="erosion-report" hidden></div>
-        <p class="tw-section-note">Desktop only: masks, protect corridors, extended processes (fluvial, coastal, wind, glacial, snow, debris), stratification hardness and GPU erosion.</p>
+        <div class="s2-InlineAlert tw-info-box" id="erosion-report" hidden></div>
+        <p class="s2-Section-note">Desktop only: masks, protect corridors, extended processes (fluvial, coastal, wind, glacial, snow, debris), stratification hardness and GPU erosion.</p>
       </div>`;
     bindRange("ero-droplets", e, "droplets");
     bindRange("ero-capacity", e, "capacity");
@@ -2047,8 +2068,8 @@ function renderPanel() {
   if (panel === "brush") {
     body.innerHTML = `
       <div class="tw-section">
-        <div class="tw-section-title"><span data-icon="gear"></span> Height brush</div>
-        <p class="tw-section-note">Drag on the terrain or map to paint with <code>terrane-core</code>'s <code>apply_brush</code>. In the Terrain view, right-drag orbits while the brush is active; in the Map view, drag paints directly.</p>
+        <div class="s2-Section-header"><span data-icon="gear"></span> Height brush</div>
+        <p class="s2-Section-note">Drag on the terrain or map to paint with <code>terrane-core</code>'s <code>apply_brush</code>. In the Terrain view, right-drag orbits while the brush is active; in the Map view, drag paints directly.</p>
         ${rowSelect("brush-tool", "Tool", state.brush.tool, [
           ["raise", "Raise"],
           ["lower", "Lower"],
@@ -2058,11 +2079,11 @@ function renderPanel() {
         ${rowRange("brush-radius", "Radius", state.brush.radius, 0.02, 0.6, 0.01, "fraction of the tile")}
         ${rowRange("brush-strength", "Strength", state.brush.strength, 0.05, 1, 0.05)}
         <div class="tw-btn-row">
-          <button class="btn btn-sm" id="btn-brush-undo" type="button"><span data-icon="undo"></span> Undo</button>
-          <button class="btn btn-sm" id="btn-brush-redo" type="button"><span data-icon="redo"></span> Redo</button>
+          <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-brush-undo" type="button"><span data-icon="undo"></span> Undo</button>
+          <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-brush-redo" type="button"><span data-icon="redo"></span> Redo</button>
         </div>
-        <div class="tw-info-box" id="brush-report" hidden></div>
-        <p class="tw-section-note">Each dab is one undoable edit, including drag strokes. The undo history keeps up to 8 edits (4 above 256×256) and is saved locally with the terrain.</p>
+        <div class="s2-InlineAlert tw-info-box" id="brush-report" hidden></div>
+        <p class="s2-Section-note">Each dab is one undoable edit, including drag strokes. The undo history keeps up to 8 edits (4 above 256×256) and is saved locally with the terrain.</p>
       </div>`;
     $("brush-tool").addEventListener("change", (ev) => { state.brush.tool = ev.target.value; });
     bindRange("brush-radius", state.brush, "radius");
@@ -2077,19 +2098,19 @@ function renderPanel() {
     const s = state.stats;
     body.innerHTML = `
       <div class="tw-section">
-        <div class="tw-section-title"><span data-icon="table"></span> Views</div>
-        <p class="tw-section-note">The viewport top bar switches between <strong>Terrain</strong> (lit WebGL mesh), <strong>Map</strong> (top-down 2D map layer) and <strong>Mesh</strong> (wireframe). A map layer runs the repository's <code>maps::render_map</code>. Flow, sediment, erosion, deposition and wetness need erosion first.</p>
+        <div class="s2-Section-header"><span data-icon="table"></span> Views</div>
+        <p class="s2-Section-note">The viewport top bar switches between <strong>Terrain</strong> (lit WebGL mesh), <strong>Map</strong> (top-down 2D map layer) and <strong>Mesh</strong> (wireframe). A map layer runs the repository's <code>maps::render_map</code>. Flow, sediment, erosion, deposition and wetness need erosion first.</p>
         <div class="tw-btn-row">
-          <button class="btn btn-sm" id="btn-view-terrain" type="button">Terrain</button>
-          <button class="btn btn-sm" id="btn-view-map" type="button">Map</button>
-          <button class="btn btn-sm" id="btn-view-mesh" type="button">Mesh</button>
+          <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-view-terrain" type="button">Terrain</button>
+          <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-view-map" type="button">Map</button>
+          <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-view-mesh" type="button">Mesh</button>
         </div>
         <div class="tw-btn-row">
-          <button class="btn btn-sm" id="btn-reset-cam2" type="button"><span data-icon="sync"></span> Reset camera</button>
+          <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-reset-cam2" type="button"><span data-icon="sync"></span> Reset camera</button>
         </div>
       </div>
       <div class="tw-section">
-        <div class="tw-section-title"><span data-icon="info"></span> Current terrain</div>
+        <div class="s2-Section-header"><span data-icon="info"></span> Current terrain</div>
         <dl class="tw-kv">
           <dt>Grid</dt><dd>${s ? `${s.width} × ${s.height}` : "—"}</dd>
           <dt>Cells</dt><dd>${s ? Number(s.cells).toLocaleString("en-US") : "—"}</dd>
@@ -2104,8 +2125,8 @@ function renderPanel() {
         </dl>
       </div>
       <div class="tw-section">
-        <div class="tw-section-title"><span data-icon="image"></span> Map layers</div>
-        <p class="tw-section-note">Shaded relief, height, tangent-space normal (strength 1.0), colour, flow, sediment, erosion, deposition and wetness. Pick the layer in the viewport top bar while the Map view is active.</p>
+        <div class="s2-Section-header"><span data-icon="image"></span> Map layers</div>
+        <p class="s2-Section-note">Shaded relief, height, tangent-space normal (strength 1.0), colour, flow, sediment, erosion, deposition and wetness. Pick the layer in the viewport top bar while the Map view is active.</p>
       </div>`;
     $("btn-view-terrain").addEventListener("click", () => switchView("terrain"));
     $("btn-view-map").addEventListener("click", () => switchView("map"));
@@ -2117,62 +2138,59 @@ function renderPanel() {
   if (panel === "export") {
     body.innerHTML = `
       <div class="tw-section">
-        <div class="tw-section-title"><span data-icon="image"></span> PNG</div>
-        <p class="tw-section-note">Map PNGs are encoded by <code>terrane-core</code> from the current grid. The viewport snapshot is the WebGL view at the canvas size.</p>
+        <div class="s2-Section-header"><span data-icon="image"></span> PNG</div>
+        <p class="s2-Section-note">Map PNGs are encoded by <code>terrane-core</code> from the current grid. The viewport snapshot is the WebGL view at the canvas size.</p>
         ${rowSelect("export-map-kind", "Map layer", state.exportMapKind, [
           ["shaded", "Shaded relief"], ["height", "Height"], ["normal", "Normal"], ["colour", "Colour"],
           ["flow", "Flow"], ["sediment", "Sediment"], ["erosion", "Erosion"], ["deposition", "Deposition"], ["wetness", "Wetness"],
         ])}
         <div class="tw-btn-row">
-          <button class="btn btn-primary btn-sm" id="btn-export-png" type="button"><span data-icon="download"></span> Download PNG map</button>
-          <button class="btn btn-sm" id="btn-export-view" type="button"><span data-icon="image"></span> Download PNG view</button>
+          <button class="s2-Button s2-Button--primary s2-Button--S" id="btn-export-png" type="button"><span data-icon="download"></span> Download PNG map</button>
+          <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-export-view" type="button"><span data-icon="image"></span> Download PNG view</button>
         </div>
       </div>
       <div class="tw-section">
-        <div class="tw-section-title"><span data-icon="file-binary"></span> Mesh</div>
-        <p class="tw-section-note">OBJ and binary STL are written by <code>terrane-core</code>'s mesh exporters with a stride that fits the vertex budget.</p>
+        <div class="s2-Section-header"><span data-icon="file-binary"></span> Mesh</div>
+        <p class="s2-Section-note">OBJ and binary STL are written by <code>terrane-core</code>'s mesh exporters with a stride that fits the vertex budget.</p>
         ${rowSelect("export-mesh-max", "Vertex budget", String(state.meshMax), [["16384", "16,384 vertices"], ["65536", "65,536 vertices"], ["262144", "262,144 vertices"]])}
         <div class="tw-btn-row">
-          <button class="btn btn-sm" id="btn-export-obj" type="button"><span data-icon="download"></span> Download OBJ</button>
-          <button class="btn btn-sm" id="btn-export-stl" type="button"><span data-icon="download"></span> Download STL</button>
+          <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-export-obj" type="button"><span data-icon="download"></span> Download OBJ</button>
+          <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-export-stl" type="button"><span data-icon="download"></span> Download STL</button>
         </div>
       </div>
       <div class="tw-section">
-        <div class="tw-section-title"><span data-icon="file-binary"></span> Project</div>
-        <p class="tw-section-note">The <code>.terrane</code> file is encoded by the repository's project writer (schema v2, envelope 6) and opens in the desktop app. It holds the heightfield and erosion maps; masks, splat, materials, graph, rivers, roads and objects are desktop only.</p>
+        <div class="s2-Section-header"><span data-icon="file-binary"></span> Project</div>
+        <p class="s2-Section-note">The <code>.terrane</code> file is encoded by the repository's project writer (schema v2, envelope 6) and opens in the desktop app. It holds the heightfield and erosion maps; masks, splat, materials, graph, rivers, roads and objects are desktop only.</p>
         <div class="tw-btn-row">
-          <button class="btn btn-primary btn-sm" id="btn-save-project" type="button"><span data-icon="download"></span> Save .terrane</button>
-          <button class="btn btn-sm" id="btn-open-project" type="button"><span data-icon="upload"></span> Open .terrane</button>
+          <button class="s2-Button s2-Button--primary s2-Button--S" id="btn-save-project" type="button"><span data-icon="download"></span> Save .terrane</button>
+          <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-open-project" type="button"><span data-icon="upload"></span> Open .terrane</button>
         </div>
         <div class="tw-btn-row">
-          <button class="btn btn-sm" id="btn-copy-stats" type="button"><span data-icon="code"></span> Copy status JSON</button>
+          <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-copy-stats" type="button"><span data-icon="code"></span> Copy status JSON</button>
         </div>
-        <p class="tw-section-note">Not in the browser build: EXR, TIFF, GeoTIFF, RAW, glTF/GLB scene export, OBJ/STL import, WASM plugins, masks, splat maps, material layers and node graph.</p>
+        <p class="s2-Section-note">Not in the browser build: EXR, TIFF, GeoTIFF, RAW, glTF/GLB scene export, OBJ/STL import, WASM plugins, masks, splat maps, material layers and node graph.</p>
       </div>
       <div class="tw-section">
-        <div class="tw-section-title"><span data-icon="file-binary"></span> Local save</div>
-        <p class="tw-section-note">The current terrain and its undo/redo history are saved in this browser's IndexedDB after each edit and restored on reload. Slots have names: pick one by name, rename it, save the current terrain as a new slot, or delete it. Snapshots are stored separately, within a 512 MiB budget per slot (a session above the budget is refused before encoding, keeping the last save).</p>
-        <div class="tw-row">
-          <div class="tw-row-head"><label for="persist-slot">Save slot</label><span class="tw-row-hint">pick by name</span></div>
-          <div class="tw-row-inputs single"><select class="form-select form-select-sm tw-select" id="persist-slot"></select></div>
+        <div class="s2-Section-header"><span data-icon="file-binary"></span> Local save</div>
+        <p class="s2-Section-note">The current terrain and its undo/redo history are saved in this browser's IndexedDB after each edit and restored on reload. Slots have names: pick one by name, rename it, save the current terrain as a new slot, or delete it. Snapshots are stored separately, within a 512 MiB budget per slot (a session above the budget is refused before encoding, keeping the last save).</p>
+        <div class="s2-Field tw-row">
+          <div class="s2-Field-head"><label class="s2-Field-label" for="persist-slot">Save slot</label><span class="s2-Field-hint">pick by name</span></div>
+          <div class="s2-Field-controls s2-Field-controls--single"><div class="s2-Picker"><select class="s2-Picker-input" id="persist-slot"></select></div></div>
         </div>
-        <div class="tw-row">
-          <div class="tw-row-head"><label for="slot-name">Slot name</label><span class="tw-row-hint">rename or name a new slot</span></div>
-          <div class="tw-row-inputs single"><input class="form-control input-sm tw-slot-name" id="slot-name" type="text" maxlength="64" placeholder="e.g. Alpine ridge" autocomplete="off" spellcheck="false"></div>
-        </div>
+        ${rowText("slot-name", "Slot name", "", "rename or name a new slot", 'maxlength="64" placeholder="e.g. Alpine ridge" autocomplete="off" spellcheck="false" class="s2-TextField tw-slot-name"').replace('class="s2-TextField" type="text" id="slot-name"','type="text" id="slot-name"')}
         <div class="tw-btn-row">
-          <button class="btn btn-sm" id="btn-rename-slot" type="button">Rename slot</button>
-          <button class="btn btn-sm" id="btn-save-as-slot" type="button">Save as new slot</button>
-          <button class="btn btn-sm" id="btn-delete-slot" type="button"><span data-icon="trash"></span> Delete slot</button>
+          <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-rename-slot" type="button">Rename slot</button>
+          <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-save-as-slot" type="button">Save as new slot</button>
+          <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-delete-slot" type="button"><span data-icon="trash"></span> Delete slot</button>
         </div>
-        <div class="tw-info-box" id="persist-info">Local save: —</div>
-        <div class="tw-info-box" id="persist-slots">Slots: —</div>
-        <div class="tw-info-box" id="persist-memory">Wasm memory: —</div>
+        <div class="s2-InlineAlert tw-info-box" id="persist-info">Local save: —</div>
+        <div class="s2-InlineAlert tw-info-box" id="persist-slots">Slots: —</div>
+        <div class="s2-InlineAlert tw-info-box" id="persist-memory">Wasm memory: —</div>
         <div class="tw-btn-row">
-          <button class="btn btn-sm" id="btn-export-session" type="button"><span data-icon="download"></span> Export session</button>
-          <button class="btn btn-sm" id="btn-import-session" type="button"><span data-icon="upload"></span> Import session</button>
+          <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-export-session" type="button"><span data-icon="download"></span> Export session</button>
+          <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-import-session" type="button"><span data-icon="upload"></span> Import session</button>
         </div>
-        <p class="tw-section-note">Export session downloads the active slot's terrain and undo history as a part-based <code>.tses</code> file (format version 2: a JSON header plus the current, undo and redo snapshots encoded and written one at a time; same 512 MiB budget as the local slots, priced before encoding, so an over-budget session is refused with a message and nothing is downloaded). A 2048² session with four map-bearing undo snapshots (about 400 MiB) exports and imports. Import session reads both version 2 part-based files (each snapshot staged through the worker validator) and old version 1 single-blob <code>.tses</code> files (128 MiB cap), and restores the result into the active slot; bad or truncated files are refused with the current terrain intact. After a large export or import finishes and the engine is idle, the page recycles the Web Worker: it drops it, starts a new one and re-imports the current terrain and undo/redo stacks through the same part-based path, so idle wasm memory drops back to the live session footprint (the import peak itself is not lowered). Not in the browser build: a full project library or local saves synced between browsers or devices.</p>
+        <p class="s2-Section-note">Export session downloads the active slot's terrain and undo history as a part-based <code>.tses</code> file (format version 2: a JSON header plus the current, undo and redo snapshots encoded and written one at a time; same 512 MiB budget as the local slots, priced before encoding, so an over-budget session is refused with a message and nothing is downloaded). A 2048² session with four map-bearing undo snapshots (about 400 MiB) exports and imports. Import session reads both version 2 part-based files (each snapshot staged through the worker validator) and old version 1 single-blob <code>.tses</code> files (128 MiB cap), and restores the result into the active slot; bad or truncated files are refused with the current terrain intact. After a large export or import finishes and the engine is idle, the page recycles the Web Worker: it drops it, starts a new one and re-imports the current terrain and undo/redo stacks through the same part-based path, so idle wasm memory drops back to the live session footprint (the import peak itself is not lowered). Not in the browser build: a full project library or local saves synced between browsers or devices.</p>
       </div>`;
     $("btn-rename-slot").addEventListener("click", () => renameActiveSlot());
     $("btn-save-as-slot").addEventListener("click", () => saveAsNewSlot());
@@ -2202,13 +2220,153 @@ function selectPanel(name) {
   if (!PANEL_META[name]) return;
   state.panel = name;
   for (const b of document.querySelectorAll(".tw-rail-btn")) {
-    b.classList.toggle("is-active", b.dataset.panel === name);
+    const active = b.dataset.panel === name;
+    b.classList.toggle("is-active", active);
+    b.setAttribute("aria-selected", active ? "true" : "false");
   }
   canvas.classList.toggle("is-brush", name === "brush");
   $("canvas-hint").textContent = name === "brush"
     ? "Drag to paint · right-drag to orbit · wheel to zoom"
     : "Drag to orbit · wheel to zoom · double-click to reset camera";
   renderPanel();
+  updateLayerCards();
+  drawGraph();
+}
+
+// ---------------------------------------------------------------------------
+// Left column layer cards (thumbnail + title + two detail lines) and the
+// filter field above them. Cards replace the old 58px icon rail.
+// ---------------------------------------------------------------------------
+const LAYER_META = {
+  generate: { title: "Generate", icon: "image", line1: "Presets and custom generators", line2: "fBm, ridged, billow, warp" },
+  erosion: { title: "Erosion", icon: "zap", line1: "Hydraulic + thermal droplets", line2: "erosion, flow, sediment maps" },
+  brush: { title: "Brush", icon: "gear", line1: "Paint height: raise, smooth", line2: "lower, flatten · undoable" },
+  views: { title: "Views and maps", icon: "table", line1: "Terrain, Map and Mesh views", line2: "nine map layers · WebGL 2" },
+  export: { title: "Export", icon: "download", line1: "PNG, OBJ, STL, .terrane", line2: "local save slots and .tses" },
+};
+function layerDetail(panel) {
+  const s = state.stats;
+  const g = state.gen;
+  if (panel === "generate") return s ? `${g.preset === "custom" ? g.kind : g.preset} · ${s.width}×${s.height} · seed ${s.seed}` : LAYER_META.generate.line2;
+  if (panel === "erosion") return s && s.hasMaps ? `maps ready · max ${Number(s.maxErosion).toFixed(3)}` : LAYER_META.erosion.line2;
+  if (panel === "brush") return state.lastBrush ? `${state.lastBrush.tool} · ${state.lastBrush.changed_cells} cells changed` : LAYER_META.brush.line2;
+  if (panel === "views") return `view: ${state.view}${state.view === "map" ? " · " + state.mapKind : ""}`;
+  if (panel === "export") return LAYER_META.export.line2;
+  return "";
+}
+function renderLayerCards() {
+  const list = $("layer-list");
+  if (!list) return;
+  list.innerHTML = Object.entries(LAYER_META).map(([key, meta]) => `
+    <button class="s2-Card tw-rail-btn" type="button" role="option" data-panel="${key}" aria-selected="${state.panel === key ? "true" : "false"}">
+      <span class="s2-Card-thumbnail" aria-hidden="true"><span data-icon="${meta.icon}"></span></span>
+      <span class="s2-Card-body">
+        <span class="s2-Card-title">${esc(meta.title)}</span>
+        <span class="s2-Card-detail">${esc(meta.line1)}</span>
+        <span class="s2-Card-detail tw-layer-detail">${esc(layerDetail(key))}</span>
+      </span>
+    </button>`).join("");
+  for (const b of list.querySelectorAll(".tw-rail-btn")) {
+    b.addEventListener("click", () => selectPanel(b.dataset.panel));
+  }
+  for (const el of list.querySelectorAll("[data-icon]")) {
+    el.innerHTML = icon(el.getAttribute("data-icon"), 16);
+  }
+  updateLayerCards();
+}
+function updateLayerCards() {
+  const list = $("layer-list");
+  if (!list) return;
+  const q = ($("layer-filter") && $("layer-filter").value || "").trim().toLowerCase();
+  let shown = 0;
+  for (const card of list.querySelectorAll(".tw-rail-btn")) {
+    const key = card.dataset.panel;
+    const meta = LAYER_META[key];
+    const detail = layerDetail(key);
+    const d = card.querySelector(".tw-layer-detail");
+    if (d) d.textContent = detail;
+    const active = state.panel === key;
+    card.classList.toggle("is-active", active);
+    card.setAttribute("aria-selected", active ? "true" : "false");
+    const hay = `${meta.title} ${meta.line1} ${detail}`.toLowerCase();
+    const match = !q || hay.includes(q);
+    card.hidden = !match;
+    if (match) shown++;
+  }
+  let empty = list.querySelector(".tw-layer-empty");
+  if (!shown) {
+    if (!empty) {
+      empty = document.createElement("div");
+      empty.className = "tw-layer-empty";
+      empty.textContent = "No layer matches this filter.";
+      list.appendChild(empty);
+    }
+  } else if (empty) {
+    empty.remove();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Right column node graph: a read-only SVG of the browser pipeline.
+// Nodes reflect real state (generator preset, erosion maps, active view) and
+// wires show the data flow. The desktop app edits the full graph.
+// ---------------------------------------------------------------------------
+const graph = { scale: 1, tx: 0, ty: 0, filter: "" };
+function graphNodes() {
+  const s = state.stats;
+  const g = state.gen;
+  const ero = state.lastErosion;
+  const genLabel = g.preset === "custom" ? g.kind : g.preset;
+  return [
+    { id: "generator", title: "Generator", sub: `${genLabel} · ${s ? s.width + "×" + s.height : "—"}`, x: 14, y: 22, panel: "generate" },
+    { id: "erosion", title: "Erosion", sub: ero ? `${ero.hydraulic.droplets.toLocaleString("en-US")} droplets` : (s && s.hasMaps ? "maps present" : "not run yet"), x: 14, y: 118, panel: "erosion" },
+    { id: "brush", title: "Brush", sub: state.lastBrush ? `last: ${state.lastBrush.tool}` : "paint height", x: 14, y: 214, panel: "brush" },
+    { id: "maps", title: "Maps", sub: state.view === "map" ? `showing ${state.mapKind}` : (s && s.hasMaps ? "maps ready" : "needs erosion"), x: 162, y: 70, panel: "views" },
+    { id: "output", title: "Export", sub: "PNG · OBJ · STL", x: 162, y: 176, panel: "export" },
+  ];
+}
+const GRAPH_EDGES = [
+  ["generator", "maps"], ["erosion", "maps"], ["erosion", "output"], ["brush", "maps"], ["maps", "output"],
+];
+function drawGraph() {
+  const svg = $("graph-svg");
+  if (!svg) return;
+  const nodes = graphNodes();
+  const byId = Object.fromEntries(nodes.map((n) => [n.id, n]));
+  const q = graph.filter.trim().toLowerCase();
+  const W = 300, H = 320;
+  const wires = GRAPH_EDGES.map(([a, b]) => {
+    const na = byId[a], nb = byId[b];
+    const x1 = na.x + 122, y1 = na.y + 22;
+    const x2 = nb.x, y2 = nb.y + 22;
+    const mid = (x1 + x2) / 2;
+    const active = state.panel === na.panel || state.panel === nb.panel;
+    return `<path class="tw-wire${active ? " is-active" : ""}" d="M ${x1} ${y1} C ${mid} ${y1}, ${mid} ${y2}, ${x2} ${y2}"></path>`;
+  }).join("");
+  const boxes = nodes.map((n) => {
+    const match = q && (`${n.title} ${n.sub}`.toLowerCase().includes(q));
+    const active = state.panel === n.panel;
+    return `<g class="tw-node${active ? " is-active" : ""}${match ? " is-match" : ""}" data-panel="${n.panel}" transform="translate(${n.x} ${n.y})">
+      <rect width="122" height="44" rx="8"></rect>
+      <circle class="tw-node-port" cx="0" cy="22" r="3"></circle>
+      <text x="10" y="19">${esc(n.title)}</text>
+      <text class="tw-node-sub" x="10" y="34">${esc(n.sub.length > 17 ? n.sub.slice(0, 16) + "…" : n.sub)}</text>
+    </g>`;
+  }).join("");
+  svg.setAttribute("viewBox", `${-graph.tx / graph.scale} ${-graph.ty / graph.scale} ${W / graph.scale} ${H / graph.scale}`);
+  svg.innerHTML = `<g>${wires}${boxes}</g>`;
+  for (const node of svg.querySelectorAll(".tw-node")) {
+    node.addEventListener("click", () => selectPanel(node.dataset.panel));
+    node.style.cursor = "pointer";
+  }
+}
+function graphZoom(factor) {
+  graph.scale = Math.min(2.4, Math.max(0.6, graph.scale * factor));
+  drawGraph();
+}
+function graphFit() {
+  graph.scale = 1; graph.tx = 0; graph.ty = 0;
+  drawGraph();
 }
 
 function switchView(view) {
@@ -2375,18 +2533,62 @@ function cycleTheme() {
 // ---------------------------------------------------------------------------
 // Boot
 // ---------------------------------------------------------------------------
+function clearViewState() {
+  resetCamera();
+  switchView("terrain");
+  $("canvas-msg").hidden = true;
+  state.lastBrush = null;
+  updateBrushReport();
+  state.lastErosion = null;
+  updateErosionReport();
+  setMessage("View reset: camera back to default, Terrain view, brush and erosion reports cleared");
+  renderPanel();
+}
+
 function wireStaticUi() {
   document.querySelectorAll("[data-icon]").forEach((el) => {
     el.innerHTML = icon(el.getAttribute("data-icon"), 16);
   });
   $("brand-icon").innerHTML = `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M2 19 L8.5 7.5 L12 12 L15.5 5 L22 19 Z"/></svg>`;
   applyTheme(currentTheme());
-  for (const b of document.querySelectorAll(".tw-rail-btn")) {
-    b.addEventListener("click", () => selectPanel(b.dataset.panel));
-  }
+  renderLayerCards();
   for (const t of document.querySelectorAll(".tw-view-tab")) {
     t.addEventListener("click", () => switchView(t.dataset.view));
   }
+  $("layer-filter").addEventListener("input", updateLayerCards);
+  $("graph-filter").addEventListener("input", (ev) => { graph.filter = ev.target.value; drawGraph(); });
+  $("btn-graph-fit").addEventListener("click", graphFit);
+  $("btn-graph-centre").addEventListener("click", graphFit);
+  $("btn-graph-in").addEventListener("click", () => graphZoom(1.2));
+  $("btn-graph-out").addEventListener("click", () => graphZoom(1 / 1.2));
+  $("tb-new").addEventListener("click", async () => {
+    Object.assign(state.gen, { preset: "alpine", kind: "fbm", frequency: 3, octaves: 7, lacunarity: 2, gain: 0.5, warpStrength: 0.09, warpFrequency: 2, warpOctaves: 4, seed: 7, size: 256, name: "Terrane", worldSizeM: 4096, heightScaleM: 900, seaLevelM: 0 });
+    switchView("terrain");
+    selectPanel("generate");
+    await doGenerate();
+    renderPanel();
+  });
+  $("tb-save").addEventListener("click", () => saveProject());
+  $("tb-clear").addEventListener("click", () => clearViewState());
+  $("tb-undo").addEventListener("click", () => doUndo());
+  $("tb-redo").addEventListener("click", () => doRedo());
+  $("tb-map").addEventListener("click", () => { selectPanel("views"); switchView("map"); });
+  $("act-generate").addEventListener("click", () => doGenerate());
+  $("act-erode").addEventListener("click", () => { selectPanel("erosion"); doErode(); });
+  $("act-undo").addEventListener("click", () => doUndo());
+  $("act-redo").addEventListener("click", () => doRedo());
+  $("act-reset").addEventListener("click", () => resetCamera());
+  $("act-save").addEventListener("click", () => saveProject());
+  $("act-open").addEventListener("click", () => $("file-open").click());
+  $("act-png").addEventListener("click", () => exportPngMap(state.exportMapKind));
+  $("act-obj").addEventListener("click", () => exportMesh("obj"));
+  $("act-stl").addEventListener("click", () => exportMesh("stl"));
+  $("act-copy").addEventListener("click", () => {
+    navigator.clipboard?.writeText(JSON.stringify(window.__terrane.status(), null, 2)).catch(() => {});
+    setMessage("Status JSON copied");
+  });
+  $("act-clear").addEventListener("click", () => clearViewState());
+  drawGraph();
   $("map-kind").addEventListener("change", (ev) => {
     state.mapKind = ev.target.value;
     refreshMap();

@@ -1,0 +1,13 @@
+/* Gallery layout only: arrangement, no colours or sizes. */
+  html, body { margin: 0; padding: 0; }
+  body { font-family: var(--s2-font-family); background: var(--s2-background-base-color); }
+  .gal { display: grid; grid-template-columns: 1fr 1fr; }
+  .gal-pane { padding: var(--s2-spacing-300); background: var(--s2-background-base-color); color: var(--s2-neutral-content-color-default); font-size: var(--s2-body-size-s); line-height: var(--s2-body-line-height); min-width: 0; }
+  .gal-pane h1 { font-size: var(--s2-heading-size-xs); line-height: var(--s2-heading-line-height); margin: 0 0 var(--s2-spacing-200); }
+  .gal-pane h2 { font-size: var(--s2-detail-size-m); margin: var(--s2-spacing-300) 0 var(--s2-spacing-100); }
+  .gal-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2-spacing-100); margin-bottom: var(--s2-spacing-100); }
+  .gal-stack { display: flex; flex-direction: column; gap: var(--s2-spacing-100); }
+  .gal-scroll { height: calc(var(--s2-spacing-700) + var(--s2-spacing-100)); overflow: auto; padding: var(--s2-spacing-100); border: var(--s2-border-width-100) solid var(--s2-gray-200); border-radius: var(--s2-corner-radius-medium-default); }
+  .gal-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s2-spacing-200); }
+  .gal-tag { display: inline-block; padding: var(--s2-spacing-25) var(--s2-spacing-75); border-radius: var(--s2-corner-radius-small-default); background: var(--s2-gray-100); color: var(--s2-neutral-content-color-default); font-size: var(--s2-detail-size-s); }
+  @media (max-width: 899px) { .gal { grid-template-columns: 1fr; } .gal-grid { grid-template-columns: 1fr; } }
