@@ -45,7 +45,8 @@ visual design audit.
   bar). New Rust tests: `spectrum2_roles_match_tokens_in_both_themes`,
   `spacing_radius_and_type_follow_spectrum2_scale`,
   `spectrum2_layout_matches_mockup_proportions`. Versions 1.3.0 → **1.3.1**
-  (web package 1.3.0-web.10 → **1.3.0-web.11**).
+  (web package 1.3.0-web.10 → **1.3.0-web.11**); `terrane-core` reports
+  1.3.1 from the same workspace bump.
 - **Sizes:** local release wasm **1,400,723 bytes** (1,367.9 KB), SHA-256
   `7f08d75185d5ab1d9c44080ddfc10a4844d4606bd8c2b5fadd250b5c40fd8ee2`; live
   Pages wasm size is recorded below once the Pages deploy has run.

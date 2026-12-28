@@ -89,11 +89,11 @@ struct Layout {
 fn layout(w: f32, h: f32) -> Layout {
     // Terrane mockup proportions: left column 1/5, centre viewport 1/2,
     // right node-graph column 3/10 of the width. The clamps keep the columns
-    // usable at the 960px minimum window (260 / 400 / 300) and stop them from
+    // usable at the 960px minimum window (270 / 290 / 400) and stop them from
     // growing past a readable measure on very wide windows.
     let top_h = 48.0;
-    let left_w = (w * 0.20).clamp(260.0, 420.0);
-    let right_w = (w * 0.30).clamp(300.0, 620.0);
+    let left_w = (w * 0.20).clamp(270.0, 420.0);
+    let right_w = (w * 0.30).clamp(400.0, 620.0);
     let top = Rect {
         x: 0.0,
         y: 0.0,
@@ -8357,7 +8357,7 @@ mod tests {
         assert_eq!(l.right.right(), 1440.0);
         // Minimum window: columns clamp and never overlap.
         let m = layout(MIN_W, MIN_H);
-        assert!(m.left.w >= 260.0 && m.right.w >= 300.0 && m.viewport.w >= 400.0);
+        assert!(m.left.w >= 270.0 && m.right.w >= 400.0 && m.viewport.w >= 280.0);
         assert!(m.left.right() <= m.viewport.x + 0.01 && m.viewport.right() <= m.right.x + 0.01);
         // Wide window keeps the 20/50/30 split.
         let wide = layout(1920.0, 1080.0);

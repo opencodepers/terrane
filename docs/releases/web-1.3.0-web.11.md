@@ -2,8 +2,8 @@
 
 Released 2026-12-28 at <https://opencodepers.github.io/terrane/>, tag
 `web-v1.3.0-web.11`. Source in `web/`, generator in `tools/spectrum2/`.
-`terrane-core` stays 1.3.0; the `.tses` version 2 format, the 512 MiB per-slot
-budget, the 1,024 MiB grid budget and the 4096²/8192² limits are unchanged.
+`terrane-core` moves to 1.3.1 with the workspace version; the `.tes` version 2
+format is unchanged, the 512 MiB per-slot budget, the 1,024 MiB grid budget and the 4096²/8192² limits are unchanged.
 
 ## What changed
 
