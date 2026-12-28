@@ -3,6 +3,9 @@
 Terrane ships in small, honest releases. Each release is cut only when its list
 is implemented, tested, measured and documented. Dates are not promised.
 
+
+The root [design.md](../design.md) defines the Spectrum 2 implementation and visual QA contract for both desktop and web. It reinforces the existing workbench, snapshot and audit gate without marking outstanding audit items complete.
+
 ## v0.1.0 - Heightfield core and erosion (shipped 2026-12-18)
 
 - [x] Dense float32 heightfields, 16x16 to 8192x8192, metadata, deterministic seeds

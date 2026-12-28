@@ -831,3 +831,8 @@ whose textures are the baked albedo, combined normal and packed roughness, plus
 named splat weight PNGs and packed splat PNGs, and one node/mesh per placed
 object. `extras.terrane` records the terrain mesh/material and texture
 references so tools can find the splat maps again.
+
+
+## Visual quality guide (2026-12-28)
+
+The root `design.md` formalises the current Spectrum 2 token and primitive requirements and the visual audit workflow. It preserves the existing desktop/web architecture and does not bypass the design-system gate in `AGENTS.md`.

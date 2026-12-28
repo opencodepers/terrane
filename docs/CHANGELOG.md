@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- Added root `design.md` as the contributor-facing Spectrum 2 standard for precise geometry, icon alignment, workbench coverage and close-up screenshot QA.
+
 All notable changes to Terrane are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
