@@ -1,10 +1,14 @@
-//! Embedded Inter text renderer for the editor UI.
+//! Embedded text renderer for the editor UI on the Spectrum 2 font stack.
 //!
-//! Inter Regular and SemiBold (SIL OFL 1.1, see `assets/Inter-LICENSE.txt`)
-//! are rasterised at runtime with `fontdue` into an R8 glyph atlas. The type
-//! scale follows Primer's typography tokens: 12px / 16px line for captions and
-//! small body text, 14px / 20px line for body and controls, 16px and 20px
-//! semibold for titles. No system font is required.
+//! The S2 stack is "Adobe Clean" (licensed, used where the machine has it and
+//! never redistributed) then Source Sans 3 then Inter. The desktop app embeds
+//! Source Sans 3 Regular and SemiBold (SIL OFL 1.1, see
+//! `assets/SourceSans3-OFL.txt`) and rasterises them at runtime with `fontdue`
+//! into an R8 glyph atlas; Inter (also OFL, `assets/Inter-LICENSE.txt`) stays
+//! in the repository as the fallback face. So Source Sans 3 draws the desktop
+//! UI. The type scale follows S2 desktop tokens: detail-size-s 12, body-size-s
+//! 14, heading-size-xs 18 and heading-size-s 20, with the S2 body line height
+//! factor 1.5. No system font is required.
 
 use fontdue::{Font, FontSettings};
 use std::collections::HashMap;
@@ -17,11 +21,12 @@ pub const REGULAR: u8 = 0;
 #[allow(dead_code)]
 pub const SEMIBOLD: u8 = 1;
 
-/// Supported type sizes in px (Primer caption/body/title scale).
-pub const SIZES: [u32; 4] = [12, 14, 16, 20];
+/// Supported type sizes in px (S2 detail-size-s, body-size-s, heading-size-xs,
+/// heading-size-s on the desktop scale).
+pub const SIZES: [u32; 4] = [12, 14, 18, 20];
 
-const REGULAR_TTF: &[u8] = include_bytes!("../assets/Inter-Regular.ttf");
-const SEMIBOLD_TTF: &[u8] = include_bytes!("../assets/Inter-SemiBold.ttf");
+const REGULAR_TTF: &[u8] = include_bytes!("../assets/SourceSans3-Regular.ttf");
+const SEMIBOLD_TTF: &[u8] = include_bytes!("../assets/SourceSans3-Semibold.ttf");
 
 /// One rasterised glyph, positioned relative to the line box.
 #[derive(Clone, Copy, Debug)]
@@ -58,7 +63,7 @@ pub fn atlas() -> &'static TextAtlas {
     A.get_or_init(build_atlas)
 }
 
-/// Snap a requested size to the nearest supported Primer size.
+/// Snap a requested size to the nearest supported S2 size.
 pub fn size_key(size: f32) -> u32 {
     let mut best = SIZES[0];
     let mut best_d = f32::MAX;
@@ -74,9 +79,9 @@ pub fn size_key(size: f32) -> u32 {
 
 fn build_atlas() -> TextAtlas {
     let regular = Font::from_bytes(REGULAR_TTF, FontSettings::default())
-        .expect("embedded Inter Regular parses");
+        .expect("embedded Source Sans 3 Regular parses");
     let semibold = Font::from_bytes(SEMIBOLD_TTF, FontSettings::default())
-        .expect("embedded Inter SemiBold parses");
+        .expect("embedded Source Sans 3 Semibold parses");
     let fonts = [regular, semibold];
 
     struct Pending {

@@ -431,7 +431,7 @@ pub struct Editor {
     pub show_objects_panel: bool,
     /// True when the Prompt panel is open.
     pub show_prompt_panel: bool,
-    /// Active UI colour theme (Primer light or dark).
+    /// Active UI colour theme (Spectrum 2 light or dark).
     pub theme: ThemeMode,
     /// Description typed into the Prompt panel.
     pub prompt_text: String,

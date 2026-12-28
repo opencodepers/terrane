@@ -1,6 +1,7 @@
 //! Immediate-mode 2D renderer for the editor UI (panels, text, Octicons,
-//! rounded Primer surfaces, graph and the viewport image). One instanced quad
-//! pipeline draws everything.
+//! Spectrum 2 rounded surfaces, graph and the viewport image). One instanced
+//! quad pipeline draws everything. Colours come from `theme` (generated S2
+//! tokens).
 
 use crate::font;
 use crate::icons;
@@ -415,7 +416,7 @@ impl UiRenderer {
         self.rect(x + w - t, y + t, t, h - 2.0 * t, color);
     }
 
-    /// Push a filled rounded rectangle (Primer radius, default 6px).
+    /// Push a filled rounded rectangle (S2 medium radius, 8px).
     pub fn rounded_rect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, color: [f32; 4]) {
         if w <= 0.0 || h <= 0.0 {
             return;

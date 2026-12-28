@@ -9,6 +9,7 @@ mod dialog;
 mod editor;
 mod font;
 mod icons;
+mod spectrum_tokens;
 mod theme;
 mod ui;
 
@@ -86,9 +87,13 @@ struct Layout {
 }
 
 fn layout(w: f32, h: f32) -> Layout {
+    // Terrane mockup proportions: left column 1/5, centre viewport 1/2,
+    // right node-graph column 3/10 of the width. The clamps keep the columns
+    // usable at the 960px minimum window (260 / 400 / 300) and stop them from
+    // growing past a readable measure on very wide windows.
     let top_h = 48.0;
-    let left_w = 292.0_f32.min(w * 0.30);
-    let right_w = 420.0_f32.min(w * 0.42);
+    let left_w = (w * 0.20).clamp(260.0, 420.0);
+    let right_w = (w * 0.30).clamp(300.0, 620.0);
     let top = Rect {
         x: 0.0,
         y: 0.0,
@@ -2936,7 +2941,7 @@ fn palette_icon(name: &str) -> &'static str {
     }
 }
 
-/// Draw a Primer button (radius 6px, 1px border, 12px semibold label).
+/// Draw an S2 Button (medium radius 8px, 1px border, 12px semibold label).
 #[allow(clippy::too_many_arguments)]
 fn draw_button(
     ui: &mut UiRenderer,
@@ -3864,7 +3869,7 @@ fn draw_ui(
         draw_map_panel(ui, editor, l, s, pointer);
     }
     if !editor.objects_panel_visible() && !editor.show_materials_panel && !editor.show_map_panel {
-        // Primer Box: Masks / Splats overlay panel.
+        // S2 overlay panel: Masks / Splats.
         let mp = mask_panel_rect(l);
         let mpr = mp.scaled(s);
         ui.rounded_rect(
@@ -3931,7 +3936,7 @@ fn draw_ui(
             );
         }
 
-        // Primer Box: Colour / Texture overlay panel.
+        // S2 overlay panel: Colour / Texture.
         let cp = colour_panel_rect(l);
         let cpr = cp.scaled(s);
         ui.rounded_rect(
@@ -4679,7 +4684,7 @@ fn draw_ui(
         lx += 12.0 * s + tw + 14.0 * s;
     }
 
-    // Modal dialog (Primer dialog: 12px radius, backdrop, inset text field).
+    // Modal dialog (S2 dialog: large radius 10px, backdrop, inset text field).
     if let Some(m) = modal {
         ui.rect(0.0, 0.0, l.w * s, l.h * s, col4(t.overlay_backdrop));
         let bw = 560.0_f32.min(l.w - 80.0);
@@ -6296,7 +6301,7 @@ impl WindowState {
             TopAction::Export => self.begin_file_dialog(DialogKind::ExportObj),
             TopAction::Theme => {
                 self.editor.theme = self.editor.theme.toggled();
-                self.editor.status = format!("Theme: {} (Primer)", self.editor.theme.as_str());
+                self.editor.status = format!("Theme: {} (Spectrum 2)", self.editor.theme.as_str());
                 self.mark_interacting();
             }
         }
@@ -7623,11 +7628,11 @@ fn print_help() {
     println!(
         "terrane-app {APP_VERSION} - Terrane interactive editor and node graph\n\n\
 Usage:\n  terrane-app [options]\n\n\
-Options:\n  --open PATH          Open a .terrane project at startup\n  --width N            Window or snapshot width (default {DEFAULT_W})\n  --height N           Window or snapshot height (default {DEFAULT_H})\n  --backend NAME       auto, vulkan or gl (default auto)\n  --theme NAME         light or dark Primer UI theme (default dark)\n  --snapshot PATH      Render the editor UI offscreen to a PNG and exit
+Options:\n  --open PATH          Open a .terrane project at startup\n  --width N            Window or snapshot width (default {DEFAULT_W})\n  --height N           Window or snapshot height (default {DEFAULT_H})\n  --backend NAME       auto, vulkan or gl (default auto)\n  --theme NAME         light or dark Spectrum 2 UI theme (default dark)\n  --snapshot PATH      Render the editor UI offscreen to a PNG and exit
   --render-out PATH    Headless: render the project terrain to a PNG and exit (size from --width/--height)
   --export-obj PATH    Headless: export the project terrain (and objects) as OBJ and exit
   --max-vertices N     Vertex budget for --export-obj (default 750000)\n  --select ID          Select a graph node in snapshot mode\n  --tool NAME          orbit, raise, lower, smooth, flatten, mask, splat, river, road, object or protect\n  --view NAME          terrain, mask, splat, texture, river, road or objects viewport view\n  --mask-name NAME     Active mask layer for mask view and painting\n  --material NAME      Active splat material for assignment and painting\n  --colour-layer NAME  Active albedo layer in the Colour panel (Texture view)\n  --select-object NAME Select a mesh object and show its viewport outline\n  --objects-panel      Show the Objects panel in the left panel (snapshot or window)\n  --materials-panel    Show the Material layers panel in the left panel\n  --select-material NAME Select a material layer for the Material layers panel\n  --map-panel          Show the Map viewer panel (flow, sediment, erosion, deposition, wetness, normal, height, shaded)\n  --map-view NAME      Map shown in the Map viewer (default flow)\n  --prompt-panel       Show the Prompt panel in the left panel (snapshot or window)\n  --prompt TEXT        Type TEXT in the Prompt panel and propose a plan (offline by default)\n  --prompt-seed N      Seed for the Prompt proposal (default 7)\n  --prompt-model-endpoint URL  Explicit loopback OpenAI-compatible endpoint for the Prompt panel\n  --prompt-model NAME  Model name sent to the Prompt endpoint (default local-model)\n  --bench-preview      Benchmark the offscreen preview path and exit\n  --frames N           Frame count for --smoke or --bench-preview\n  --smoke              Open the window, render a few frames, test brush/undo, exit\n  --version            Print the version\n  --help               Print this help\n\n\
-Controls:\n  Right-drag orbit, Shift+right-drag pan, wheel zoom, 1-7 tools, V cycles view\n  Left-drag paints height, mask or splat with the active brush, or orbits with Orbit\n  Graph: drag nodes, drag from a port to a port to connect, right-click a link to delete\n  Ctrl+Z undo, Ctrl+Shift+Z / Ctrl+Y redo, Ctrl+S save, Ctrl+O open, Ctrl+N new\n  G evaluate graph, M colour/shaded, R reset camera, Delete removes selected node\n  Ctrl+Shift+T toggles the Primer light/dark theme"
+Controls:\n  Right-drag orbit, Shift+right-drag pan, wheel zoom, 1-7 tools, V cycles view\n  Left-drag paints height, mask or splat with the active brush, or orbits with Orbit\n  Graph: drag nodes, drag from a port to a port to connect, right-click a link to delete\n  Ctrl+Z undo, Ctrl+Shift+Z / Ctrl+Y redo, Ctrl+S save, Ctrl+O open, Ctrl+N new\n  G evaluate graph, M colour/shaded, R reset camera, Delete removes selected node\n  Ctrl+Shift+T toggles the Spectrum 2 light/dark theme"
     );
 }
 
@@ -8217,7 +8222,7 @@ mod tests {
     }
 
     #[test]
-    fn theme_flag_and_toggle_switch_primer_roles() {
+    fn theme_flag_and_toggle_switch_spectrum2_roles() {
         let args = parse_args_from(&["--theme".into(), "light".into()]).unwrap();
         assert_eq!(args.theme, ThemeMode::Light);
         let bad = parse_args_from(&["--theme".into(), "sepia".into()]);
@@ -8331,5 +8336,37 @@ mod tests {
         assert!(!top_icon(TopAction::Materials, &loaded).is_empty());
         assert_eq!(top_label(TopAction::MapPanel, &loaded), "Map");
         assert_eq!(top_label(TopAction::Materials, &loaded), "Materials");
+    }
+
+    /// Spectrum 2 rebuild: the desktop layout follows 25tonsna's mockup
+    /// (left column 1/5, centre viewport 1/2, right node-graph column 3/10,
+    /// 48px top bar) and the theme uses the generated S2 tokens.
+    #[test]
+    fn spectrum2_layout_matches_mockup_proportions() {
+        let l = layout(1440.0, 900.0);
+        assert_eq!(l.top.h, 48.0);
+        assert!((l.left.w - 288.0).abs() < 0.5, "left {}", l.left.w);
+        assert!(
+            (l.viewport.w - 720.0).abs() < 0.5,
+            "viewport {}",
+            l.viewport.w
+        );
+        assert!((l.right.w - 432.0).abs() < 0.5, "right {}", l.right.w);
+        assert_eq!(l.left.right(), l.viewport.x);
+        assert_eq!(l.viewport.right(), l.right.x);
+        assert_eq!(l.right.right(), 1440.0);
+        // Minimum window: columns clamp and never overlap.
+        let m = layout(MIN_W, MIN_H);
+        assert!(m.left.w >= 260.0 && m.right.w >= 300.0 && m.viewport.w >= 400.0);
+        assert!(m.left.right() <= m.viewport.x + 0.01 && m.viewport.right() <= m.right.x + 0.01);
+        // Wide window keeps the 20/50/30 split.
+        let wide = layout(1920.0, 1080.0);
+        assert!((wide.left.w - 384.0).abs() < 0.5);
+        assert!((wide.right.w - 576.0).abs() < 0.5);
+        // Theme constants are the S2 desktop scale.
+        assert_eq!(theme::FONT_BODY, 14.0);
+        assert_eq!(theme::FONT_TITLE_SMALL, 18.0);
+        assert_eq!(theme::RADIUS_MEDIUM, 8.0);
+        assert_eq!(theme::SPACE_2, 8.0);
     }
 }

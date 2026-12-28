@@ -196,6 +196,18 @@ function uniqueRs(n, suffix) {
   return `${key}_${c}`;
 }
 
+// Emit one Rust const so that rustfmt leaves it unchanged: lines longer than
+// 100 columns wrap after the `=`, with the trailing comment on the value line.
+function rsLine(name, type, value, comment) {
+  const head = `pub const ${name}: ${type} =`;
+  const tail = comment !== undefined ? ` // ${comment}` : "";
+  const full = `${head} ${value};${tail}`;
+  // rustfmt counts the code without the trailing comment: a line stays on one
+  // line when the code fits in 100 columns, however long the comment is.
+  if (`${head} ${value};`.length <= 100) return full;
+  return `${head}\n    ${value};${tail}`;
+}
+
 function parseColour(v) {
   let m = /^rgb\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*\)$/.exec(v);
   if (m) return [Math.round(+m[1]), Math.round(+m[2]), Math.round(+m[3]), 255];
@@ -258,10 +270,10 @@ for (const n of colourNames) {
     const px = parseColour(v);
     if (!px) {
       // A few light/dark tokens are unitless values (for example opacity); emit them as text.
-      rs.push(`pub const ${uniqueRs(n, "_" + theme)}: &str = "${String(v).replace(/"/g, '\\"')}"; // ${v}`);
+      rs.push(rsLine(uniqueRs(n, "_" + theme), "&str", `"${String(v).replace(/"/g, '\\"')}"`, String(v)));
       continue;
     }
-    rs.push(`pub const ${uniqueRs(n, "_" + theme)}: [u8; 4] = [${px.join(", ")}]; // ${v}`);
+    rs.push(rsLine(uniqueRs(n, "_" + theme), "[u8; 4]", `[${px.join(", ")}]`, String(v)));
   }
 }
 rs.push("");
@@ -271,10 +283,10 @@ for (const n of scaleNames) {
     const v = scaleValue(n, scale.toLowerCase());
     const f = parseF32(v);
     if (f === null) {
-      rs.push(`pub const ${uniqueRs(n, "_" + scale)}: &str = "${String(v).replace(/"/g, '\\"')}"; // ${v}`);
+      rs.push(rsLine(uniqueRs(n, "_" + scale), "&str", `"${String(v).replace(/"/g, '\\"')}"`, String(v)));
     } else {
       const lit = Number.isInteger(f) ? `${f}.0` : String(f);
-      rs.push(`pub const ${uniqueRs(n, "_" + scale)}: f32 = ${lit}; // ${v}`);
+      rs.push(rsLine(uniqueRs(n, "_" + scale), "f32", lit, String(v)));
     }
   }
 }
@@ -287,7 +299,7 @@ for (const n of plainNames) {
     rs.push(`pub const ${uniqueRs(n, "")}: &str = "${String(v).replace(/\\/g, "\\\\").replace(/"/g, '\\"')}";`);
   } else {
     const lit = Number.isInteger(f) ? `${f}.0` : String(f);
-    rs.push(`pub const ${uniqueRs(n, "")}: f32 = ${lit}; // ${v}`);
+    rs.push(rsLine(uniqueRs(n, ""), "f32", lit, String(v)));
   }
 }
 rs.push("");
