@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- Added root `design.md` as the contributor-facing Spectrum 2 standard for precise geometry, icon alignment, workbench coverage and close-up screenshot QA.
+- Added root `design.md` for the Spectrum 2 visual standard and expanded root `AGENTS.md` into the full engineering contract for terrain correctness, desktop/browser parity, testing, data/security, reliability, performance, accessibility and visual QA.
 
 All notable changes to Terrane are documented in this file.
 
