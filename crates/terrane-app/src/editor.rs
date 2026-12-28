@@ -433,6 +433,8 @@ pub struct Editor {
     pub show_prompt_panel: bool,
     /// Active UI colour theme (Spectrum 2 light or dark).
     pub theme: ThemeMode,
+    /// Active UI density (comfortable or compact).
+    pub density: crate::theme::Density,
     /// Description typed into the Prompt panel.
     pub prompt_text: String,
     /// Seed used for the prompt proposal.
@@ -654,6 +656,7 @@ impl Editor {
             show_objects_panel: false,
             show_prompt_panel: false,
             theme: ThemeMode::Dark,
+            density: crate::theme::Density::Comfortable,
             prompt_text: String::new(),
             prompt_seed: DEFAULT_PROMPT_SEED,
             prompt_plan: None,
@@ -773,6 +776,7 @@ impl Editor {
             show_objects_panel: false,
             show_prompt_panel: false,
             theme: ThemeMode::Dark,
+            density: crate::theme::Density::Comfortable,
             prompt_text: String::new(),
             prompt_seed: DEFAULT_PROMPT_SEED,
             prompt_plan: None,

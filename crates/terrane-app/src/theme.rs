@@ -14,6 +14,166 @@
 
 use crate::spectrum_tokens as t;
 
+/// Density of control rows: comfortable (S2 100 heights) or compact (S2 75).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Density {
+    /// Comfortable: 32px controls, 32px rows.
+    Comfortable,
+    /// Compact: 24px controls, 24px rows.
+    Compact,
+}
+
+impl Density {
+    /// Parse `comfortable` or `compact`.
+    pub fn parse(name: &str) -> Option<Self> {
+        match name.to_ascii_lowercase().as_str() {
+            "comfortable" => Some(Density::Comfortable),
+            "compact" => Some(Density::Compact),
+            _ => None,
+        }
+    }
+    /// Canonical name used in CLI and JSON output.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Density::Comfortable => "comfortable",
+            Density::Compact => "compact",
+        }
+    }
+}
+
+/// Resolved Tier 2 / Tier 3 sizes for one density.
+///
+/// Every value is a generated constant from `spectrum_tokens.rs`;
+/// nothing here is typed by hand.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Metrics {
+    /// Active density.
+    pub density: Density,
+    /// Tier 3 `button-height` / `field-height` / `tab-height`.
+    pub control_height: f32,
+    /// Tier 3 `button-height-small`.
+    pub control_height_small: f32,
+    /// Tier 3 `button-height-large`.
+    pub control_height_large: f32,
+    /// Tier 2 `control-edge`.
+    pub control_edge: f32,
+    /// Tier 2 `pill-edge`.
+    pub pill_edge: f32,
+    /// Tier 2 `gap-xs`.
+    pub gap_xs: f32,
+    /// Tier 2 `gap-s`.
+    pub gap_s: f32,
+    /// Tier 2 `gap-m`.
+    pub gap_m: f32,
+    /// Tier 2 `gap-l`.
+    pub gap_l: f32,
+    /// Tier 2 `gap-xl`.
+    pub gap_xl: f32,
+    /// Tier 2 `pad-panel`.
+    pub pad_panel: f32,
+    /// Tier 2 `pad-card`.
+    pub pad_card: f32,
+    /// Tier 2 `row-height`.
+    pub row_height: f32,
+    /// Tier 2 `label-row`.
+    pub label_row: f32,
+    /// Tier 2 `icon-size`.
+    pub icon_size: f32,
+    /// Tier 2 `radius-small`.
+    pub radius_small: f32,
+    /// Tier 2 `radius-control`.
+    pub radius_control: f32,
+    /// Tier 2 `radius-large`.
+    pub radius_large: f32,
+    /// Tier 2 `radius-pill`.
+    pub radius_pill: f32,
+    /// Tier 2 `border-hairline`.
+    pub border_hairline: f32,
+    /// Tier 2 `border-thick`.
+    pub border_thick: f32,
+    /// Tier 2 `focus-width`.
+    pub focus_width: f32,
+    /// Tier 2 `focus-gap`.
+    pub focus_gap: f32,
+    /// Tier 3 `slider-track`.
+    pub slider_track: f32,
+    /// Tier 3 `slider-handle`.
+    pub slider_handle: f32,
+    /// Tier 3 `switch-width`.
+    pub switch_width: f32,
+    /// Tier 3 `switch-height`.
+    pub switch_height: f32,
+    /// Tier 3 `switch-handle`.
+    pub switch_handle: f32,
+    /// Tier 3 `checkbox-size`.
+    pub checkbox_size: f32,
+    /// Tier 3 `tab-indicator`.
+    pub tab_indicator: f32,
+    /// Tier 3 `list-item-height` as a row (Tier 2 list-item-height).
+    pub list_item_height: f32,
+    /// Tier 3 `button-font`.
+    pub font_ui: f32,
+    /// Tier 3 `statusbar-font`.
+    pub font_small: f32,
+    /// Tier 3 `panel-header-font`.
+    pub font_label: f32,
+    /// Tier 3 `dialog-title-font`.
+    pub font_title: f32,
+    /// Tier 2 `line-ui` (unitless line-height factor).
+    pub line_ui: f32,
+}
+
+impl Metrics {
+    /// Resolve the Tier 2 / Tier 3 sizes for a density.
+    pub fn new(density: Density) -> Self {
+        let compact = density == Density::Compact;
+        let p = |comfortable: f32, compact_v: f32| if compact { compact_v } else { comfortable };
+        Self {
+            density,
+            control_height: p(t::T3_BUTTON_HEIGHT, t::T3_BUTTON_HEIGHT_COMPACT),
+            control_height_small: p(t::T3_BUTTON_HEIGHT_SMALL, t::T3_BUTTON_HEIGHT_SMALL_COMPACT),
+            control_height_large: p(t::T3_BUTTON_HEIGHT_LARGE, t::T3_BUTTON_HEIGHT_LARGE_COMPACT),
+            control_edge: p(t::T2_CONTROL_EDGE, t::T2_CONTROL_EDGE_COMPACT),
+            pill_edge: p(t::T2_PILL_EDGE, t::T2_PILL_EDGE_COMPACT),
+            gap_xs: t::T2_GAP_XS,
+            gap_s: t::T2_GAP_S,
+            gap_m: t::T2_GAP_M,
+            gap_l: t::T2_GAP_L,
+            gap_xl: p(t::T2_GAP_XL, t::T2_GAP_XL_COMPACT),
+            pad_panel: p(t::T2_PAD_PANEL, t::T2_PAD_PANEL_COMPACT),
+            pad_card: p(t::T2_PAD_CARD, t::T2_PAD_CARD_COMPACT),
+            row_height: p(t::T2_ROW_HEIGHT, t::T2_ROW_HEIGHT_COMPACT),
+            label_row: p(t::T2_LABEL_ROW, t::T2_LABEL_ROW_COMPACT),
+            icon_size: t::T2_ICON_SIZE,
+            radius_small: t::T2_RADIUS_SMALL,
+            radius_control: t::T2_RADIUS_CONTROL,
+            radius_large: t::T2_RADIUS_LARGE,
+            radius_pill: t::T2_RADIUS_PILL,
+            border_hairline: t::T2_BORDER_HAIRLINE,
+            border_thick: t::T2_BORDER_THICK,
+            focus_width: t::T2_FOCUS_WIDTH,
+            focus_gap: t::T2_FOCUS_GAP,
+            slider_track: t::T3_SLIDER_TRACK,
+            slider_handle: t::T3_SLIDER_HANDLE,
+            switch_width: t::T3_SWITCH_WIDTH,
+            switch_height: t::T3_SWITCH_HEIGHT,
+            switch_handle: t::T3_SWITCH_HANDLE,
+            checkbox_size: t::T3_CHECKBOX_SIZE,
+            tab_indicator: t::T3_TAB_INDICATOR,
+            list_item_height: p(t::T2_LIST_ITEM_HEIGHT, t::T2_LIST_ITEM_HEIGHT_COMPACT),
+            font_ui: p(t::T3_BUTTON_FONT, t::T3_BUTTON_FONT_COMPACT),
+            font_small: p(t::T3_STATUSBAR_FONT, t::T3_STATUSBAR_FONT_COMPACT),
+            font_label: p(t::T3_PANEL_HEADER_FONT, t::T3_PANEL_HEADER_FONT_COMPACT),
+            font_title: p(t::T3_DIALOG_TITLE_FONT, t::T3_DIALOG_TITLE_FONT_COMPACT),
+            line_ui: t::T2_LINE_UI,
+        }
+    }
+    /// Comfortable metrics (the default desktop density).
+    pub fn comfortable() -> Self {
+        Self::new(Density::Comfortable)
+    }
+}
+
 /// Light or dark UI colour scheme.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ThemeMode {
@@ -72,6 +232,7 @@ pub const SPACE_6: f32 = t::S2_SPACING_400;
 /// S2 `border-width-100` (1px).
 pub const BORDER_THIN: f32 = t::S2_BORDER_WIDTH_100;
 /// S2 `border-width-200` (2px), also the S2 focus ring width.
+#[allow(dead_code)]
 pub const BORDER_THICK: f32 = t::S2_BORDER_WIDTH_200;
 /// S2 `corner-radius-small-default` (4px).
 pub const RADIUS_SMALL: f32 = t::S2_CORNER_RADIUS_SMALL_DEFAULT;

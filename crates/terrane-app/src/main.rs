@@ -9,6 +9,7 @@ mod dialog;
 mod editor;
 mod font;
 mod icons;
+mod primitives;
 mod spectrum_tokens;
 mod theme;
 mod ui;
@@ -31,7 +32,7 @@ use terrane_core::graph::{Endpoint, Node, NodeKind, PortType};
 use terrane_core::mask::{MaskGenerator, MaskOp};
 use terrane_render::{objects_from_meshes, LiveTerrain, RenderMode, RenderOptions};
 use theme::{
-    Theme, ThemeMode, BORDER_THICK, BORDER_THIN, FONT_BODY, FONT_SMALL, FONT_TITLE_SMALL,
+    Density, Metrics, Theme, ThemeMode, BORDER_THIN, FONT_BODY, FONT_SMALL, FONT_TITLE_SMALL,
     RADIUS_LARGE, RADIUS_MEDIUM, RADIUS_SMALL, WEIGHT_REGULAR, WEIGHT_SEMIBOLD,
 };
 use ui::{col, col4, UiRenderer};
@@ -118,11 +119,13 @@ fn layout(w: f32, h: f32) -> Layout {
         w: (w - left_w - right_w).max(1.0),
         h: h - top_h,
     };
+    // The bottom 24 px of the right column is a reserved legend strip, so
+    // graph nodes can never be drawn on top of the port legend.
     let graph_canvas = Rect {
         x: right.x,
         y: top_h + 28.0,
         w: right.w,
-        h: right.h - 28.0,
+        h: right.h - 28.0 - 24.0,
     };
     Layout {
         w,
@@ -153,15 +156,15 @@ fn slider_rects(l: &Layout) -> (Rect, Rect) {
     (
         Rect {
             x: l.left.x + 12.0,
-            y: l.left.y + 268.0,
+            y: l.left.y + 250.0,
             w,
-            h: 8.0,
+            h: 32.0,
         },
         Rect {
             x: l.left.x + 12.0,
-            y: l.left.y + 304.0,
+            y: l.left.y + 286.0,
             w,
-            h: 8.0,
+            h: 32.0,
         },
     )
 }
@@ -980,7 +983,7 @@ fn top_rects(width: f32) -> Vec<(TopAction, Rect)> {
     } else {
         (
             vec![
-                58.0, 64.0, 62.0, 62.0, 62.0, 62.0, 74.0, 56.0, 78.0, 88.0, 72.0, 76.0, 74.0, 66.0,
+                68.0, 64.0, 62.0, 62.0, 62.0, 62.0, 74.0, 56.0, 78.0, 88.0, 72.0, 76.0, 74.0, 66.0,
             ],
             140.0,
         )
@@ -1059,7 +1062,14 @@ fn top_label(action: TopAction, editor: &Editor) -> &'static str {
 }
 
 /// True when a top bar button shows only its icon in compact mode.
-fn top_icon_only(action: TopAction, width: f32) -> bool {
+fn top_icon_only(_action: TopAction, width: f32) -> bool {
+    // Compact top bar: every tool is icon-only, so no label is ever clipped;
+    // the full label shows as a tooltip on hover.
+    top_compact(width)
+}
+
+#[allow(dead_code)]
+fn top_icon_only_legacy(action: TopAction, width: f32) -> bool {
     top_compact(width)
         && !matches!(
             action,
@@ -2422,16 +2432,22 @@ fn node_height(node: &Node) -> f32 {
         .len()
         .max(node.kind.outputs().len())
         .max(1);
-    26.0 + n as f32 * 16.0 + 8.0
+    primitives::node_card_height(n)
 }
 
 fn node_rect(node: &Node, canvas: Rect, pan: (f32, f32)) -> Rect {
-    Rect {
-        x: canvas.x + 12.0 + node.x + pan.0,
-        y: canvas.y + 12.0 + node.y + pan.1,
-        w: 156.0,
-        h: node_height(node),
-    }
+    let w = 156.0;
+    let h = node_height(node);
+    // Keep every node inside the graph canvas: the bottom 24 px is the
+    // reserved port-type legend strip, so a node can never cover it and a
+    // node can never hang off the right edge of a narrow right column.
+    let x = (canvas.x + 12.0 + node.x + pan.0)
+        .min(canvas.right() - w - 8.0)
+        .max(canvas.x + 2.0);
+    let y = (canvas.y + 12.0 + node.y + pan.1)
+        .min(canvas.bottom() - h - 2.0)
+        .max(canvas.y + 2.0);
+    Rect { x, y, w, h }
 }
 
 fn port_pos(
@@ -2442,7 +2458,7 @@ fn port_pos(
     index: usize,
 ) -> (f32, f32) {
     let r = node_rect(node, canvas, pan);
-    let y = r.y + 34.0 + index as f32 * 16.0;
+    let y = r.y + primitives::node_port_offset(index);
     let x = if is_output { r.x + r.w } else { r.x };
     (x, y)
 }
@@ -2943,6 +2959,8 @@ fn palette_icon(name: &str) -> &'static str {
 
 /// Draw an S2 Button (medium radius 8px, 1px border, 12px semibold label).
 #[allow(clippy::too_many_arguments)]
+/// Draw a button through the Spectrum 2 Button primitive (pill radius, S2
+/// states, measured label row and ellipsis with tooltip).
 fn draw_button(
     ui: &mut UiRenderer,
     t: &Theme,
@@ -2957,160 +2975,21 @@ fn draw_button(
     if r.w <= 0.0 || r.h <= 0.0 {
         return;
     }
-    let rr = r.scaled(s);
-    let (bg, border, fg, icon_fg) = if !enabled {
-        match kind {
-            BtnKind::Primary => (
-                col4(t.btn_primary_bg_disabled),
-                col4(t.btn_primary_bg_disabled),
-                col4(t.btn_primary_fg_disabled),
-                col4(t.btn_primary_fg_disabled),
-            ),
-            _ => (
-                col4(t.bg_disabled),
-                col4(t.border_disabled),
-                col4(t.fg_disabled),
-                col4(t.fg_disabled),
-            ),
-        }
-    } else {
-        match kind {
-            BtnKind::Primary => (
-                col4(if hovered {
-                    t.btn_primary_hover
-                } else {
-                    t.btn_primary_bg
-                }),
-                col4(t.btn_primary_bg),
-                col4(t.btn_primary_fg),
-                col4(t.btn_primary_fg),
-            ),
-            BtnKind::Danger => {
-                if hovered {
-                    (
-                        col4(t.btn_danger_hover),
-                        col4(t.btn_danger_hover),
-                        col4(t.btn_danger_fg_hover),
-                        col4(t.btn_danger_fg_hover),
-                    )
-                } else {
-                    (
-                        col4(t.btn_danger_bg),
-                        col4(t.btn_danger_border),
-                        col4(t.btn_danger_fg),
-                        col4(t.btn_danger_fg),
-                    )
-                }
-            }
-            BtnKind::Selected => (
-                col4(if hovered {
-                    t.btn_default_hover
-                } else {
-                    t.bg_accent_muted
-                }),
-                col4(t.border_accent_muted),
-                col4(t.fg_accent),
-                col4(t.fg_accent),
-            ),
-            BtnKind::Default => (
-                col4(if hovered {
-                    t.btn_default_hover
-                } else {
-                    t.btn_default_bg
-                }),
-                col4(t.btn_default_border),
-                col4(t.btn_default_fg),
-                col4(t.btn_default_fg),
-            ),
-        }
+    let m = Metrics::comfortable();
+    let (pk, selected) = match kind {
+        BtnKind::Primary => (primitives::ButtonKind::Primary, false),
+        BtnKind::Danger => (primitives::ButtonKind::Negative, false),
+        BtnKind::Selected => (primitives::ButtonKind::Secondary, true),
+        BtnKind::Default => (primitives::ButtonKind::Secondary, false),
     };
-    ui.rounded_rect(rr.x, rr.y, rr.w, rr.h, RADIUS_MEDIUM * s, bg);
-    if border[3] > 0.0 {
-        ui.rounded_rect_outline(
-            rr.x,
-            rr.y,
-            rr.w,
-            rr.h,
-            RADIUS_MEDIUM * s,
-            BORDER_THIN * s,
-            border,
-        );
-    }
-    let size = FONT_SMALL * s;
-    let icon_size = 16.0 * s;
-    match (icon, label) {
-        (Some(ic), Some(lbl)) => {
-            let tw = ui.text_width_px(lbl, size, WEIGHT_SEMIBOLD);
-            let total = icon_size + 6.0 * s + tw;
-            if total <= rr.w - 6.0 * s {
-                let start = rr.x + (rr.w - total) * 0.5;
-                ui.icon(
-                    ic,
-                    start.round(),
-                    (rr.y + (rr.h - icon_size) * 0.5).round(),
-                    icon_size,
-                    icon_fg,
-                );
-                ui.text_left_in(
-                    start + icon_size + 6.0 * s,
-                    rr.y,
-                    rr.h,
-                    lbl,
-                    size,
-                    WEIGHT_SEMIBOLD,
-                    fg,
-                );
-            } else {
-                ui.icon(
-                    ic,
-                    rr.x + 6.0 * s,
-                    (rr.y + (rr.h - icon_size) * 0.5).round(),
-                    icon_size,
-                    icon_fg,
-                );
-                ui.text_left_clipped_in(
-                    rr.x + icon_size + 10.0 * s,
-                    rr.y,
-                    rr.w - icon_size - 16.0 * s,
-                    rr.h,
-                    lbl,
-                    size,
-                    WEIGHT_SEMIBOLD,
-                    fg,
-                );
-            }
-        }
-        (Some(ic), None) => {
-            ui.icon_centered(ic, rr.x + rr.w * 0.5, rr.y + rr.h * 0.5, icon_size, icon_fg);
-        }
-        (None, Some(lbl)) => {
-            let tw = ui.text_width_px(lbl, size, WEIGHT_SEMIBOLD);
-            if tw <= rr.w - 8.0 * s {
-                ui.text_in(
-                    rr.x + 4.0 * s,
-                    rr.y,
-                    rr.w - 8.0 * s,
-                    rr.h,
-                    lbl,
-                    size,
-                    WEIGHT_SEMIBOLD,
-                    fg,
-                );
-            } else {
-                ui.text_left_clipped_in(
-                    rr.x + 6.0 * s,
-                    rr.y,
-                    rr.w - 12.0 * s,
-                    rr.h,
-                    lbl,
-                    size,
-                    WEIGHT_SEMIBOLD,
-                    fg,
-                );
-            }
-        }
-        (None, None) => {}
-    }
+    let ctl = primitives::Ctl {
+        hovered,
+        down: false,
+        focused: false,
+        enabled,
+        selected,
+    };
+    primitives::button(ui, t, &m, s, r.x, r.y, r.w, r.h, label, icon, pk, ctl);
 }
 
 fn draw_stepper(ui: &mut UiRenderer, t: &Theme, r: Rect, s: f32, icon: &str, hovered: bool) {
@@ -4058,6 +3937,7 @@ fn draw_ui(
         WEIGHT_REGULAR,
         muted,
     );
+    let m = Metrics::new(editor.density);
     for (action, r) in top_rects(l.w) {
         let active = (matches!(action, TopAction::Mode) && editor.shaded)
             || (matches!(action, TopAction::Prompt) && editor.prompt_panel_visible())
@@ -4069,14 +3949,26 @@ fn draw_ui(
             BtnKind::Default
         };
         let icon = top_icon(action, editor);
-        let label = if top_icon_only(action, l.w) {
+        let icon_only = top_icon_only(action, l.w);
+        let label = if icon_only {
             None
         } else {
             Some(top_label(action, editor))
         };
         draw_button(ui, t, r, s, label, Some(icon), kind, hover(r), true);
+        if icon_only && hover(r) {
+            primitives::tooltip(
+                ui,
+                t,
+                &m,
+                s,
+                r.x + r.w * 0.5,
+                r.y + r.h + 6.0,
+                top_label(action, editor),
+            );
+        }
     }
-    // Top-right file info.
+    // Project block (mockup): file name over grid, version and history.
     let file_name = editor
         .file_path
         .as_ref()
@@ -4084,29 +3976,25 @@ fn draw_ui(
         .and_then(|n| n.to_str())
         .unwrap_or("untitled.terrane");
     let info_x = l.w - 250.0;
-    ui.text_px_clipped(
-        (info_x + 12.0) * s,
-        7.0 * s,
-        232.0 * s,
-        file_name,
-        FONT_SMALL * s,
-        WEIGHT_SEMIBOLD,
-        fg,
+    let project_detail = format!(
+        "{}x{}  v{}  undo {}  redo {}",
+        editor.heightfield.width,
+        editor.heightfield.height,
+        APP_VERSION,
+        editor.undo_depth(),
+        editor.redo_depth()
     );
-    ui.text_px_clipped(
-        (info_x + 12.0) * s,
-        26.0 * s,
-        232.0 * s,
-        &format!(
-            "{}x{}  undo {}  redo {}",
-            editor.heightfield.width,
-            editor.heightfield.height,
-            editor.undo_depth(),
-            editor.redo_depth()
-        ),
-        FONT_SMALL * s,
-        WEIGHT_REGULAR,
-        muted,
+    primitives::project_block(
+        ui,
+        t,
+        &m,
+        s,
+        info_x + 8.0,
+        5.0,
+        234.0,
+        l.top.h - 10.0,
+        file_name,
+        &project_detail,
     );
 
     // Left panel. The Objects and Material layers panels take the full left
@@ -4459,40 +4347,28 @@ fn draw_ui(
         );
     }
 
-    // Right panel: node graph.
+    // Right panel: node graph with an S2 PanelHeader primitive.
     let right = l.right.scaled(s);
     ui.rect(right.x, right.y, right.w, right.h, bg_inset);
     ui.rect(right.x, right.y, right.w, 28.0 * s, bg_muted);
     ui.rect(right.x, right.y + 28.0 * s - s, right.w, s, border);
-    ui.icon(
-        "workflow",
-        (l.right.x + 10.0) * s,
-        (l.right.y + 7.0) * s,
-        14.0 * s,
-        muted,
-    );
-    ui.text_left_in(
-        (l.right.x + 30.0) * s,
-        (l.right.y + 4.0) * s,
-        20.0 * s,
-        "Node graph",
-        FONT_SMALL * s,
-        WEIGHT_SEMIBOLD,
-        muted,
-    );
     let counts = format!(
         "{} nodes  {} links",
         editor.graph.nodes.len(),
         editor.graph.connections.len()
     );
-    ui.text_right_in(
-        (l.right.right() - 12.0) * s,
-        (l.right.y + 4.0) * s,
-        20.0 * s,
+    primitives::panel_header(
+        ui,
+        t,
+        &m,
+        s,
+        l.right.x + 10.0,
+        l.right.y + 2.0,
+        l.right.w - 22.0,
+        24.0,
+        Some("workflow"),
+        "Node graph",
         &counts,
-        FONT_SMALL * s,
-        WEIGHT_REGULAR,
-        muted,
     );
     let canvas = l.graph_canvas;
     // Subtle grid dots.
@@ -4558,101 +4434,54 @@ fn draw_ui(
             }
         }
     }
-    // Nodes.
+    // Nodes: rebuilt on the S2 NodeCard primitive. The title row, port rows
+    // and identifier slot are reserved and measured, so a title can never be
+    // printed over a port label and a clipped label never pushes the layout.
     for node in &editor.graph.nodes {
         let r = node_rect(node, canvas, graph_pan);
         if r.bottom() < canvas.y || r.y > canvas.bottom() {
             continue;
         }
-        let rr = r.scaled(s);
         let selected = editor.selected_node.as_deref() == Some(node.id.as_str());
-        ui.rounded_rect(
-            rr.x,
-            rr.y + 2.0 * s,
-            rr.w,
-            rr.h,
-            RADIUS_MEDIUM * s,
-            col4(t.shadow),
-        );
-        ui.rounded_rect(rr.x, rr.y, rr.w, rr.h, RADIUS_MEDIUM * s, bg_muted);
-        // Header band with square bottom edge.
-        ui.rounded_rect(
-            rr.x + s,
-            rr.y + s,
-            rr.w - 2.0 * s,
-            24.0 * s,
-            (RADIUS_MEDIUM - 1.0) * s,
-            bg_default,
-        );
-        ui.rect(
-            rr.x + s,
-            rr.y + 16.0 * s,
-            rr.w - 2.0 * s,
-            9.0 * s,
-            bg_default,
-        );
-        ui.rect(rr.x + s, rr.y + 25.0 * s, rr.w - 2.0 * s, s, border);
-        ui.rounded_rect_outline(
-            rr.x,
-            rr.y,
-            rr.w,
-            rr.h,
-            RADIUS_MEDIUM * s,
-            if selected {
-                BORDER_THICK * s
-            } else {
-                BORDER_THIN * s
-            },
-            if selected { accent } else { border },
-        );
-        ui.text_left_clipped_in(
-            (r.x + 8.0) * s,
-            (r.y + 3.0) * s,
-            (r.w - 52.0) * s,
-            20.0 * s,
+        let ins = node.kind.inputs();
+        let outs = node.kind.outputs();
+        let inputs: Vec<&str> = ins.iter().map(|p| p.name.as_str()).collect();
+        let outputs: Vec<&str> = outs.iter().map(|p| p.name.as_str()).collect();
+        let ctl = primitives::Ctl {
+            hovered: false,
+            down: false,
+            focused: false,
+            enabled: true,
+            selected,
+        };
+        primitives::node_card(
+            ui,
+            t,
+            &m,
+            s,
+            r.x,
+            r.y,
+            r.w,
+            r.h,
             node_title(&node.kind),
-            FONT_SMALL * s,
-            WEIGHT_SEMIBOLD,
-            fg,
-        );
-        ui.text_right_in(
-            (r.right() - 6.0) * s,
-            (r.y + 3.0) * s,
-            20.0 * s,
             &node.id,
-            FONT_SMALL * s,
-            WEIGHT_REGULAR,
-            muted,
+            &inputs,
+            &outputs,
+            ctl,
         );
-        for (i, port) in node.kind.inputs().iter().enumerate() {
+        for i in 0..node.kind.inputs().len() {
+            let port = &node.kind.inputs()[i];
             let (px, py) = port_pos(node, canvas, graph_pan, false, i);
             let c = col(editor::port_colour(port.ty));
             ui.disc(px * s, py * s, 5.0 * s, bg_default);
             ui.disc(px * s, py * s, 3.5 * s, c);
-            ui.text_left_in(
-                (r.x + 12.0) * s,
-                (py - 8.0) * s,
-                16.0 * s,
-                &port.name,
-                FONT_SMALL * s,
-                WEIGHT_REGULAR,
-                muted,
-            );
         }
-        for (i, port) in node.kind.outputs().iter().enumerate() {
+        for i in 0..node.kind.outputs().len() {
+            let port = &node.kind.outputs()[i];
             let (px, py) = port_pos(node, canvas, graph_pan, true, i);
             let c = col(editor::port_colour(port.ty));
             ui.disc(px * s, py * s, 5.0 * s, bg_default);
             ui.disc(px * s, py * s, 3.5 * s, c);
-            ui.text_right_in(
-                (r.right() - 12.0) * s,
-                (py - 8.0) * s,
-                16.0 * s,
-                &port.name,
-                FONT_SMALL * s,
-                WEIGHT_REGULAR,
-                muted,
-            );
         }
     }
     // Port type legend at bottom of graph canvas.
@@ -4663,7 +4492,7 @@ fn draw_ui(
         ("mask field", PortType::MaskField),
     ];
     let mut lx = (canvas.x + 10.0) * s;
-    let ly = (canvas.bottom() - 18.0) * s;
+    let ly = (canvas.bottom() + 3.0) * s;
     let legend_size = FONT_SMALL * s;
     for (label, ty) in legend_items {
         ui.disc(
@@ -5052,6 +4881,8 @@ fn draw_prompt_panel(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Draw a slider through the S2 Slider primitive (label row, measured value,
+/// S2 track and handle, 32px hit row).
 fn draw_slider(
     ui: &mut UiRenderer,
     t: &Theme,
@@ -5063,51 +4894,23 @@ fn draw_slider(
     max: f32,
     track: Rect,
 ) {
-    let block_y = track.y - 22.0;
-    ui.text_left_in(
-        (l.left.x + 12.0) * s,
-        block_y * s,
-        20.0 * s,
-        label,
-        FONT_SMALL * s,
-        WEIGHT_SEMIBOLD,
-        col4(t.fg_muted),
-    );
-    ui.text_right_in(
-        (l.left.right() - 12.0) * s,
-        block_y * s,
-        20.0 * s,
-        &format!("{value:.2}"),
-        FONT_SMALL * s,
-        WEIGHT_SEMIBOLD,
-        col4(t.fg_default),
-    );
-    let tr = track.scaled(s);
-    let bar_h = 4.0 * s;
-    let bar_y = tr.y + (tr.h - bar_h) * 0.5;
-    ui.rounded_rect(
-        tr.x,
-        bar_y,
-        tr.w,
-        bar_h,
-        bar_h * 0.5,
-        col4(t.bg_neutral_muted),
-    );
+    let m = Metrics::comfortable();
     let ratio = ((value - min) / (max - min)).clamp(0.0, 1.0);
-    if ratio > 0.0 {
-        ui.rounded_rect(
-            tr.x,
-            bar_y,
-            (tr.w * ratio).max(bar_h),
-            bar_h,
-            bar_h * 0.5,
-            col4(t.bg_accent_emphasis),
-        );
-    }
-    let kx = (tr.x + tr.w * ratio).round();
-    let cy = tr.y + tr.h * 0.5;
-    ui.disc(kx, cy, 6.0 * s, col4(t.bg_default));
-    ui.circle_outline(kx, cy, 6.0 * s, 2.0 * s, col4(t.bg_accent_emphasis), 20);
+    let text = format!("{value:.2}");
+    primitives::slider(
+        ui,
+        t,
+        &m,
+        s,
+        l.left.x + 12.0,
+        track.y,
+        l.left.w - 24.0,
+        track.h,
+        label,
+        &text,
+        ratio,
+        primitives::Ctl::on(),
+    );
 }
 
 fn create_device(
@@ -5278,6 +5081,8 @@ struct Args {
     prompt_model_endpoint: Option<String>,
     prompt_model: Option<String>,
     theme: ThemeMode,
+    density: Density,
+    workbench: bool,
     backend: String,
     version: bool,
     help: bool,
@@ -5317,6 +5122,8 @@ fn parse_args_from(argv: &[String]) -> Result<Args, String> {
         prompt_model_endpoint: None,
         prompt_model: None,
         theme: ThemeMode::Dark,
+        density: Density::Comfortable,
+        workbench: false,
         backend: "auto".to_string(),
         version: false,
         help: false,
@@ -5366,6 +5173,12 @@ fn parse_args_from(argv: &[String]) -> Result<Args, String> {
                     .map_err(|_| "--frames must be a positive integer")?
             }
             "--smoke" => args.smoke = true,
+            "--workbench" => args.workbench = true,
+            "--density" => {
+                let v = it.next().ok_or("--density needs comfortable or compact")?;
+                args.density =
+                    Density::parse(&v).ok_or("--density must be comfortable or compact")?;
+            }
             "--select" => args.select = Some(it.next().ok_or("--select needs a node id")?),
             "--tool" => args.tool = Some(it.next().ok_or("--tool needs a name")?),
             "--view" => args.view = Some(it.next().ok_or("--view needs a value")?),
@@ -5440,6 +5253,7 @@ fn load_editor_for(args: &Args) -> Result<Editor, String> {
         Editor::new_default()
     };
     editor.theme = args.theme;
+    editor.density = args.density;
     if let Some(sel) = &args.select {
         if editor.graph.node(sel).is_none() {
             return Err(format!("no node '{sel}' in the graph"));
@@ -5571,8 +5385,55 @@ fn run_headless_io(args: &Args) -> Result<(), String> {
     Ok(())
 }
 
+/// Render the Spectrum 2 workbench specimen for the active theme and density
+/// (one PNG, no editor state). Used by `--workbench OUT.png` and the snapshot
+/// tests in `crates/terrane-app/tests/workbench_snapshot.rs`.
+fn run_workbench_snapshot(args: &Args, out: &Path) -> Result<(), String> {
+    let started = Instant::now();
+    let backends = backends_for(&args.backend)?;
+    let instance = instance_for(backends);
+    let (adapter, device, queue) = create_device(&instance, None)?;
+    let info = adapter.get_info();
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let mut ui = UiRenderer::new(&device, &queue, format);
+    let t = Theme::for_mode(args.theme);
+    let m = Metrics::new(args.density);
+    let (target_tex, target_view) = create_offscreen_target(&device, args.width, args.height);
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("workbench encoder"),
+    });
+    ui.begin_frame(args.width as f32, args.height as f32);
+    primitives::workbench(&mut ui, t, &m, 1.0, args.width as f32, args.height as f32);
+    ui.render(&device, &queue, &mut encoder, &target_view);
+    queue.submit(Some(encoder.finish()));
+    let rgba = read_texture_rgba(&device, &queue, &target_tex, args.width, args.height)?;
+    save_png_rgb(out, args.width, args.height, &rgba)?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&json!({
+            "mode": "workbench",
+            "theme": args.theme.as_str(),
+            "density": args.density.as_str(),
+            "output": out.display().to_string(),
+            "width": args.width,
+            "height": args.height,
+            "adapter": info.name,
+            "backend": format!("{:?}", info.backend),
+            "tier2Colours": spectrum_tokens::TIER2_COLOUR_COUNT,
+            "tier2Sizes": spectrum_tokens::TIER2_SIZE_COUNT,
+            "tier3": spectrum_tokens::TIER3_COUNT,
+            "ms": started.elapsed().as_secs_f64() * 1000.0,
+        }))
+        .unwrap()
+    );
+    Ok(())
+}
+
 fn run_snapshot(args: &Args, out: &Path) -> Result<(), String> {
     let started = Instant::now();
+    if args.workbench {
+        return run_workbench_snapshot(args, out);
+    }
     let editor = load_editor_for(args)?;
     let backends = backends_for(&args.backend)?;
     let instance = instance_for(backends);
@@ -7835,6 +7696,8 @@ mod tests {
             theme: ThemeMode::Dark,
             version: false,
             help: false,
+            workbench: false,
+            density: Density::Comfortable,
         };
         let loaded = load_editor_for(&base).unwrap();
         assert_eq!(loaded.tool, Tool::River);
@@ -7906,6 +7769,8 @@ mod tests {
             theme: ThemeMode::Dark,
             version: false,
             help: false,
+            workbench: false,
+            density: Density::Comfortable,
         };
         let loaded = load_editor_for(&args).unwrap();
         assert_eq!(loaded.view_mode, ViewMode::Texture);
@@ -7958,6 +7823,8 @@ mod tests {
             theme: ThemeMode::Dark,
             version: false,
             help: false,
+            workbench: false,
+            density: Density::Comfortable,
         };
         let loaded = load_editor_for(&args).unwrap();
         assert!(loaded.prompt_panel_visible());
@@ -8287,6 +8154,8 @@ mod tests {
             theme: ThemeMode::Dark,
             version: false,
             help: false,
+            workbench: false,
+            density: Density::Comfortable,
         };
         let loaded = load_editor_for(&args).unwrap();
         assert!(loaded.show_materials_panel);
