@@ -96,3 +96,84 @@ listed as a known gap. It is not a marketing comparison.
 - Project schema v2 and envelope 6 stay unchanged; new metadata lives in
   additive top-level `materials` and `pads` header fields, piggybacks on
   existing `splat:<name>` weight planes, and derives the sediment map on load.
+
+## Full workflow and surface parity ledger
+
+The feature checklist above records individual terrain capabilities. This section defines end-to-end parity across desktop, browser, shared core, CLI, MCP, tile workers, plugins and interchange formats.
+
+### Status vocabulary
+- **Implemented:** exact behavior is present, tested and documented.
+- **Partial:** subset exists; list missing semantics, surfaces or limits.
+- **Planned:** roadmap-only work.
+- **Unverified:** no reproducible proof for claimed environment/external tool.
+- **Not applicable:** no meaningful equivalent on that surface.
+
+### Surface responsibilities
+
+| Surface | Responsibility | Parity requirement |
+|---|---|---|
+| Shared core | Heightfields, graph, masks, erosion/processes, materials, mesh/CSG, tiles and project format | Canonical algorithms/data contracts shared by desktop, web, CLI and MCP |
+| Desktop | Terrain authoring, graph, brushes, viewport, layers, map viewer, import/export and settings | Real interaction, undo/redo, save/reopen, progress/cancel and errors |
+| Browser | Browser-supported authoring, viewport, graph, map and export | Actual browser interaction, WebGL fallback, picker/download and responsive behavior |
+| CLI | Project, generation, erosion, processing, brush, tile, map and export | Same core results/validation; reproducible structured output |
+| MCP | Agent access to documented operations | Schemas/results/errors match shared commands; paths/resources bounded |
+| Tile workers | Split, process, resume, combine and publish large-world work | Seam correctness, deterministic manifests, idempotent retry and cleanup |
+| Plugins/local model | Extend processing or optional local prompt workflows | Explicit permissions, opt-in network, schema validation and sandbox boundaries |
+| Interchange | Heightmaps, maps, meshes, materials, georeferenced rasters and project files | Correct dimensions, units, georeferencing, channels, axes and independent validation |
+
+### End-to-end workflow matrix
+
+| Workflow | Required stages | Completion evidence |
+|---|---|---|
+| Terrain generation | New project → generator/noise/shape → seed/resolution → evaluate → inspect maps → save/reopen | Seed tests, heightfield invariants and round trip |
+| Node graph | Add/connect/reorder/edit/disable → validate → evaluate → inspect → undo/redo | Graph tests, invalidation, stable ordering and editor interaction |
+| Sculpt/paint | Brush/radius/strength/falloff → raise/lower/smooth/flatten/mask/splat → undo/save | Kernel tests, edge/bounds, history and desktop/browser checks |
+| Erosion | Hydraulic/thermal/fluvial/coastal/wind/glacial/snow/debris → run → inspect maps → resume/export | Conservation/bounds invariants, deterministic fixtures, cancel and performance |
+| Materials/splat | Layers/materials → weights → masks/slope/height blend → inspect/export | Weight normalization, channel/material round trip |
+| Roads/rivers/objects | Import/draw paths → carve/flatten/avoidance → evaluate | Geometric continuity, deterministic path operations and project validation |
+| Tiled world | Bounds/tile size/overlap → split → process → resume → combine | Seam tests, coordinate consistency, manifest and retry safety |
+| Mesh | Heightfield to mesh → import/CSG/decimate → inspect → export | Valid indices/normals/UVs/bounds and independent parser |
+| Map | Select map/channel → inspect range → bit depth/format → export | Pixel/value checks and georeference metadata |
+| Batch/farm | Manifest → workers → monitor → cancel/retry/resume → combine | Multi-process recovery, idempotency, tile IDs and output hashes |
+| Prompt/local model | Opt in → send declared context → validate generated graph/spec → preview/accept | No network when disabled, schema validation, permissions and reproducibility |
+
+### Desktop/browser/CLI/MCP matrix
+
+| Capability | Desktop | Browser | CLI | MCP | Tile/worker |
+|---|---|---|---|---|---|
+| Project lifecycle | Native files | Picker/download/browser persistence | Project commands | Project tools | Manifest/project |
+| Graph | Full editor | Supported browser graph | Graph operations | Graph tools | Evaluated graph |
+| Generation | Viewport/panels | Web renderer/shared core | Headless generation | Shared tools | Per-tile generation |
+| Brushes | Interactive viewport | Pointer/keyboard path | Brush command where available | Brush tools | N/A |
+| Erosion/process | Progress/controls | Browser-supported execution | Process commands | Process tools | Distributed where supported |
+| Maps/materials | Viewer/panels | Browser viewer/controls | Map/material commands | Map tools | Tile maps/manifests |
+| Import/export | Native dialogs | Picker/download | Paths/flags | Bounded paths | Artifacts/combine |
+| Plugins | Native documented path | Sandboxed browser subset only | Plugin commands | Permissioned tools | Worker restrictions |
+| Local AI | Explicit opt-in native | Separately verify browser support | Prompt command | Prompt tools where exposed | N/A |
+
+### Project, numerical and interchange invariants
+
+- Heightfield dimensions, sample spacing, origin, axes, vertical scale and georeference remain explicit through import/process/export.
+- Fixed-seed generators, erosion and tiled processing are deterministic within documented backend. If parallel/GPU paths use tolerance rather than bitwise equality, define/test it.
+- Splat/material weights obey documented normalization and channel semantics. Missing layers and unsupported models fail clearly.
+- Tile manifests encode bounds, resolution, overlap, seed, process settings and artifact identity. Split/combine preserves borders and world coordinates.
+- Migrations preserve graph, masks, layers, persisted brush state, materials, erosion settings, tiles and metadata. Unknown fields are not silently dropped.
+- Georeferenced exports preserve CRS, transform, nodata and pixel interpretation. PNG is not a substitute for numeric GeoTIFF/EXR.
+- Mesh exports validate indices, winding, normals, UVs, materials and coordinate scale.
+- Imported files, plugins and MCP arguments are untrusted; enforce size/path limits and explicit network permissions.
+
+### Spectrum 2 parity
+
+Design-system parity is separate from terrain-feature parity. Desktop and web consume generated Spectrum 2 token tiers/shared primitives. For each feature, record availability on both surfaces, semantic state parity and surface-specific affordances. Test dark/light, comfortable/compact, focus, hover/disabled/error/loading and practical widths. UI changes update workbench and design audit; token checks do not prove workflow parity.
+
+### Audit procedure
+
+1. Define workflow, reference capability and expected output.
+2. Trace through core, desktop, web, CLI, MCP and tile workers.
+3. Add deterministic core tests, surface integration tests and save/open/export tests.
+4. Test malformed projects, extreme dimensions, degenerate geometry, cancellation, retry and worker restart.
+5. Compare desktop/browser on same fixture/seed; document backend tolerance.
+6. Validate exports with independent readers and verify metadata, bounds and numeric values.
+7. Update PARITY, SPEC, FORMAT, INTERCHANGE, CLI, MCP, ROADMAP, CHANGELOG and design audit.
+
+Desktop-only behavior is not full parity. A successful WASM build is not browser verification. A plausible file is not proof of successful GIS/game-engine import.
