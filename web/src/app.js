@@ -1958,7 +1958,7 @@ function renderPanel() {
     body.innerHTML = `
       <div class="tw-section">
         <div class="s2-Section-header"><span data-icon="image"></span> Terrain source</div>
-        <p class="s2-Section-note">Presets run the repository's own <code>presets::preset</code> pipelines (generator plus operations). Custom runs one <code>terrane-core</code> generator. Erosion is a separate step in the Erosion panel.</p>
+        <p class="s2-Section-note">Presets run Terrane's built-in preset pipelines (a generator plus operations). Custom runs one <code>terrane-core</code> generator. Erosion is a separate step in the Erosion panel.</p>
         ${rowSelect("gen-preset", "Source", g.preset, presetOptions)}
         ${g.preset === "custom" ? `
           ${rowSelect("gen-kind", "Generator", g.kind, [
@@ -2328,6 +2328,24 @@ function graphNodes() {
 const GRAPH_EDGES = [
   ["generator", "maps"], ["erosion", "maps"], ["erosion", "output"], ["brush", "maps"], ["maps", "output"],
 ];
+let graphMeasure = null;
+// Measured single-line fit for SVG node labels: keeps the label inside its
+// own row with an ellipsis; the full text stays in the SVG <title> tooltip.
+function fitSvgText(text, maxW, weight) {
+  if (!graphMeasure) graphMeasure = document.createElement("canvas").getContext("2d");
+  graphMeasure.font = `${weight} 12px "Source Sans 3", sans-serif`;
+  if (graphMeasure.measureText(text).width <= maxW) return text;
+  let lo = 0, hi = text.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (graphMeasure.measureText(text.slice(0, mid) + "…").width <= maxW) lo = mid;
+    else hi = mid - 1;
+  }
+  return text.slice(0, lo).trimEnd() + "…";
+}
+const NODE_W = 122;
+const NODE_H = 52;
+const PORT_Y = NODE_H / 2;
 function drawGraph() {
   const svg = $("graph-svg");
   if (!svg) return;
@@ -2337,8 +2355,8 @@ function drawGraph() {
   const W = 300, H = 320;
   const wires = GRAPH_EDGES.map(([a, b]) => {
     const na = byId[a], nb = byId[b];
-    const x1 = na.x + 122, y1 = na.y + 22;
-    const x2 = nb.x, y2 = nb.y + 22;
+    const x1 = na.x + NODE_W, y1 = na.y + PORT_Y;
+    const x2 = nb.x, y2 = nb.y + PORT_Y;
     const mid = (x1 + x2) / 2;
     const active = state.panel === na.panel || state.panel === nb.panel;
     return `<path class="tw-wire${active ? " is-active" : ""}" d="M ${x1} ${y1} C ${mid} ${y1}, ${mid} ${y2}, ${x2} ${y2}"></path>`;
@@ -2346,11 +2364,16 @@ function drawGraph() {
   const boxes = nodes.map((n) => {
     const match = q && (`${n.title} ${n.sub}`.toLowerCase().includes(q));
     const active = state.panel === n.panel;
-    return `<g class="tw-node${active ? " is-active" : ""}${match ? " is-match" : ""}" data-panel="${n.panel}" transform="translate(${n.x} ${n.y})">
-      <rect width="122" height="44" rx="8"></rect>
-      <circle class="tw-node-port" cx="0" cy="22" r="3"></circle>
-      <text x="10" y="19">${esc(n.title)}</text>
-      <text class="tw-node-sub" x="10" y="34">${esc(n.sub.length > 17 ? n.sub.slice(0, 16) + "…" : n.sub)}</text>
+    // Title row and detail row are reserved (title baseline 19, detail 38 in
+    // a 52px card); both are measured so neither is ever drawn over the other.
+    const title = fitSvgText(n.title, NODE_W - 20, 600);
+    const sub = fitSvgText(n.sub, NODE_W - 20, 400);
+    return `<g class="tw-node s2-NodeCard${active ? " is-selected is-active" : ""}${match ? " is-match" : ""}" data-panel="${n.panel}" transform="translate(${n.x} ${n.y})">
+      <title>${esc(n.title)} — ${esc(n.sub)}</title>
+      <rect width="${NODE_W}" height="${NODE_H}" rx="8"></rect>
+      <circle class="tw-node-port" cx="0" cy="${PORT_Y}" r="3"></circle>
+      <text class="tw-node-title" x="10" y="19">${esc(title)}</text>
+      <text class="tw-node-sub" x="10" y="38">${esc(sub)}</text>
     </g>`;
   }).join("");
   svg.setAttribute("viewBox", `${-graph.tx / graph.scale} ${-graph.ty / graph.scale} ${W / graph.scale} ${H / graph.scale}`);
@@ -2483,6 +2506,7 @@ function buildStatusBody() {
   const ver = state.engine ? state.engine.version : "?";
   $("status-body").innerHTML = `
     <p><strong>Terrane Web</strong> runs the repository's own <code>terrane-core</code> ${esc(ver)} compiled to WebAssembly (${state.engine ? (state.engine.wasmBytes / 1024).toFixed(0) + " KB" : "?"}) and draws with ${esc(state.backend)}. Current grid: ${s ? `${s.width}×${s.height} (${Number(s.cells).toLocaleString("en-US")} cells)` : "none yet"}.</p>
+    <p><a class="s2-Link" href="workbench.html">Component workbench</a>: every Spectrum 2 primitive in every state, dark and light, comfortable and compact.</p>
     <h3>What works</h3>
     <ul>
       <li><strong>Generators:</strong> the five core presets (alpine, island, canyon, badlands, dunes) and custom fBm, ridged, billow and domain-warped fBm, with seed, grid 64–2048, world size, height scale and sea level.</li>
@@ -2529,6 +2553,21 @@ function cycleTheme() {
   const next = cur === "dark" ? "light" : cur === "light" ? "auto" : "dark";
   applyTheme(next);
 }
+function currentDensity() {
+  return document.documentElement.getAttribute("data-density") === "compact" ? "compact" : "comfortable";
+}
+function applyDensity(mode) {
+  const d = mode === "compact" ? "compact" : "comfortable";
+  document.documentElement.setAttribute("data-density", d);
+  try { localStorage.setItem("terrane-web-density", d); } catch (e) {}
+  const el = $("density-icon");
+  if (el) el.innerHTML = icon("rows", 16);
+  const btn = $("density-toggle");
+  if (btn) btn.title = `Density: ${d}`;
+}
+function toggleDensity() {
+  applyDensity(currentDensity() === "compact" ? "comfortable" : "compact");
+}
 
 // ---------------------------------------------------------------------------
 // Boot
@@ -2551,6 +2590,7 @@ function wireStaticUi() {
   });
   $("brand-icon").innerHTML = `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M2 19 L8.5 7.5 L12 12 L15.5 5 L22 19 Z"/></svg>`;
   applyTheme(currentTheme());
+  applyDensity(currentDensity());
   renderLayerCards();
   for (const t of document.querySelectorAll(".tw-view-tab")) {
     t.addEventListener("click", () => switchView(t.dataset.view));
@@ -2599,6 +2639,7 @@ function wireStaticUi() {
   $("btn-status").addEventListener("click", () => { buildStatusBody(); openModal("modal-status"); });
   $("banner-status-link").addEventListener("click", () => { buildStatusBody(); openModal("modal-status"); });
   $("theme-toggle").addEventListener("click", cycleTheme);
+  $("density-toggle")?.addEventListener("click", toggleDensity);
   $("btn-zoom-in").addEventListener("click", () => { state.camera.dist = Math.max(1.05, state.camera.dist * 0.86); });
   $("btn-zoom-out").addEventListener("click", () => { state.camera.dist = Math.min(6, state.camera.dist * 1.16); });
   $("btn-reset-cam").addEventListener("click", () => resetCamera());

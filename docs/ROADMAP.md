@@ -235,14 +235,28 @@ Known gaps and honest limits of 1.0.0 (not promised for a later milestone):
 - [x] Fonts: Adobe Clean (not bundled) → Source Sans 3 → Inter, free two self-hosted with OFL
 - [x] Checks: `check-spectrum2.mjs` (stale tokens, hard-coded values, missing S2 classes) in a CI job with concurrency cancel-in-progress
 - [x] `docs/SPECTRUM2.md`, `docs/DESIGN_AUDIT.md`, proof gallery, before/after images
-- [ ] Still open, carried into the next turn: desktop widgets drawn to S2 component specs, desktop top bar per mockup, desktop snapshot re-capture and README screenshots (needs a machine with Vulkan/GL), egui_kittest-equivalent image snapshots on the existing offscreen path
+- [x] Still-open items from 1.3.1 were completed in 1.3.2 (see below)
 
-## v1.4.0 - Heightfield and erosion export, larger grids, desktop window tests (next)
+## v1.3.2 - Design system: tiers, primitives, workbench, snapshots (shipped 2026-12-28)
+
+- [x] Tier 2 semantic tokens (47 colour roles, 36 sizes, 2 plain) and Tier 3 component tokens (79) generated from the pinned `@adobe/spectrum-tokens` 15.9.1 JSON for both web and desktop, light/dark, comfortable/compact, with reduced-motion zeroing of durations
+- [x] Shared primitive library by name: button, icon button, tabs, segmented control, slider with number field, number field, text field, picker, combobox, switch, checkbox, tooltip, section, disclosure, split pane, table, badge, toast, dialog, scrollable list, status bar, toolbar, panel header, node card (`web/src/s2.css` + `crates/terrane-app/src/primitives.rs`)
+- [x] Desktop node cards, layer cards, toolbar, panel header, project block, sliders and top-bar buttons drawn from primitives; web graph nodes, top bar, status bar, panels and density toggle built on the same classes
+- [x] Workbench: desktop `terrane-app --workbench OUT.png --theme dark|light --density comfortable|compact` (1440x1140) and web `web/workbench.html` (four panes); screenshots in `docs/measurements/workbench-*.png`
+- [x] Image snapshot tests on the real offscreen wgpu path (`crates/terrane-app/tests/workbench_snapshot.rs`, 6 goldens); CI step requires a Vulkan adapter (lavapipe)
+- [x] Audit re-run: every listed defect fixed in tokens/primitives or listed plainly; `docs/DESIGN_AUDIT.md`, `docs/SPECTRUM2.md`, before/after images
+- [x] Checks: `check-spectrum2.mjs` now also enforces Tier 2/3 tokens in both outputs, no hard-coded colour in desktop UI sources, workbench coverage on both platforms, and golden presence; `ci.yml` adds the snapshot golden step
+- [ ] Still open (listed in `docs/DESIGN_AUDIT.md`): old desktop panels in `main.rs`/`editor.rs` (materials, objects, maps, export dialogs) still use immediate-mode drawing on S2 tokens rather than primitives; desktop text atlas is ASCII-only; no hardware GPU/Mac/real phones
+
+## Audit gate rule (applies from v1.3.2 onward)
+
+No feature work on any UI surface until the component workbench exists for that surface and the visual audit is clean. Every future UI change adds a workbench case for its new state or control and screenshots to `docs/measurements/`, and keeps the desktop snapshot goldens current. `node web/scripts/check-spectrum2.mjs` and `cargo test -p terrane-app --locked --test workbench_snapshot -- --test-threads=1` must pass.
+
+## v1.4.0 - Heightfield and erosion export, larger grids, desktop window tests (next, starts after 1.3.2)
 
 - [ ] Heightfield and erosion export in a real format (16-bit PNG or EXR)
 - [ ] Larger grids with the measured memory plan (2048×2048 export peaks 595 MiB, fresh import 579.6 MiB, export then import 996.3 MiB, 1,024 MiB ceiling)
-- [ ] Desktop window tests and snapshot tests for the main windows and panels (desktop and web together)
-- [ ] Spectrum 2 desktop widget polish listed above
+- [ ] Desktop window tests (interactive winit window under Xvfb) on top of the 1.3.2 image snapshot baseline; remaining old desktop panels moved onto the shared primitives
 
 ## Browser application (shipped web build 1.3.0-web.6; see evidence below)
 

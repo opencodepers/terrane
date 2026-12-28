@@ -66,14 +66,14 @@ function pane(mode) {
         <button class="s2-Tab" role="tab" aria-selected="false" type="button">Map</button>
         <button class="s2-Tab" role="tab" aria-selected="false" type="button">Mesh</button>
       </div>
-      <input class="s2-Switch" type="checkbox" checked aria-label="Switch on">
-      <input class="s2-Switch" type="checkbox" aria-label="Switch off">
-      <input class="s2-Switch" type="checkbox" disabled aria-label="Switch disabled">
+      <label class="s2-SwitchField"><input class="s2-Switch" type="checkbox" checked aria-label="Switch on"><span>Switch on</span></label>
+      <label class="s2-SwitchField"><input class="s2-Switch" type="checkbox" aria-label="Switch off"><span>Switch off</span></label>
+      <label class="s2-SwitchField" data-disabled="true"><input class="s2-Switch" type="checkbox" disabled aria-label="Switch disabled"><span>Disabled</span></label>
     </div>
     <div class="gal-row">
-      <input class="s2-Checkbox" type="checkbox" checked aria-label="Checkbox on">
-      <input class="s2-Checkbox" type="checkbox" aria-label="Checkbox off">
-      <input class="s2-Checkbox" type="checkbox" disabled aria-label="Checkbox disabled">
+      <label class="s2-CheckboxField"><input class="s2-Checkbox" type="checkbox" checked aria-label="Checkbox on"><span>Checkbox on</span></label>
+      <label class="s2-CheckboxField"><input class="s2-Checkbox" type="checkbox" aria-label="Checkbox off"><span>Checkbox off</span></label>
+      <label class="s2-CheckboxField" data-disabled="true"><input class="s2-Checkbox" type="checkbox" disabled aria-label="Checkbox disabled"><span>Disabled</span></label>
       <button class="s2-Link" type="button">Link button</button>
     </div>
     <h2>Section / Disclosure, Card, InlineAlert, StatusLight</h2>
@@ -89,7 +89,7 @@ function pane(mode) {
               <input class="s2-NumberField" type="number" min="0.5" max="12" step="0.1" value="3" aria-label="Frequency value">
             </div>
           </div>
-          <div class="s2-Field-row"><label for="g-${mode}-thermal">Run thermal erosion</label><input class="s2-Switch" type="checkbox" id="g-${mode}-thermal" checked></div>
+          <label class="s2-SwitchField" for="g-${mode}-thermal"><input class="s2-Switch" type="checkbox" id="g-${mode}-thermal" checked><span>Run thermal erosion</span></label>
         </div>
       </div>
       <div class="gal-stack">

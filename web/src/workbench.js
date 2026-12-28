@@ -1,0 +1,205 @@
+// Spectrum 2 workbench: every Terrane primitive in every state, rendered in
+// four panes (dark/light x comfortable/compact). The same specimen exists in
+// the desktop app (terrane-app --workbench OUT.png).
+import { icon } from "./icons.js";
+
+function sw(mods) {
+  // Switch: wrapped in a label so the whole row is the hit target.
+  return mods.map((m) => `<label class="s2-SwitchField"${m.disabled ? ' data-disabled="true"' : ""}><input class="s2-Switch${m.cls || ""}" type="checkbox"${m.checked ? " checked" : ""}${m.disabled ? " disabled" : ""} aria-label="${m.label}"><span>${m.label}</span></label>`).join("");
+}
+function cb(mods) {
+  return mods.map((m) => `<label class="s2-CheckboxField"${m.disabled ? ' data-disabled="true"' : ""}><input class="s2-Checkbox${m.cls || ""}" type="checkbox"${m.checked ? " checked" : ""}${m.disabled ? " disabled" : ""} aria-label="${m.label}"><span>${m.label}</span></label>`).join("");
+}
+function slider(label, value, pct, extra = "") {
+  return `<div class="wb-field"><input class="s2-Slider${extra}" type="range" min="0" max="100" value="${value}" style="--s2-slider-fill: ${pct}%" aria-label="${label}"></div>`;
+}
+
+function pane(mode, density) {
+  const m = mode === "dark" ? "dark" : "light";
+  const d = density === "compact" ? "compact" : "comfortable";
+  const id = `${m}-${d}`;
+  const btn = (kind, label, state, iconName = "") =>
+    `<button class="s2-Button s2-Button--${kind}${state.cls || ""}" type="button"${state.disabled ? " disabled" : ""}>${iconName ? icon(iconName, 16) : ""}${label}</button>`;
+  const states = [
+    { name: "default", cls: "" },
+    { name: "hover", cls: " is-hover" },
+    { name: "down", cls: " is-down" },
+    { name: "focus", cls: " is-focus" },
+    { name: "disabled", cls: "", disabled: true },
+  ];
+  const btnRow = (kind, label) => `<div class="wb-row">${states.map((s) => btn(kind, label, s)).join("")}</div>`;
+  return `
+  <section class="wb-pane" data-color-mode="${m}" data-density="${d}" aria-label="Workbench ${m} ${d}" id="pane-${id}">
+    <h2 class="wb-pane-title">${m} — ${d}</h2>
+
+    <div class="wb-sec"><h3 class="wb-sec-title">Button: primary, secondary, accent, negative, quiet; default, hover, down, focus, disabled</h3>
+      ${btnRow("primary", "Primary")}
+      ${btnRow("secondary", "Secondary")}
+      ${btnRow("accent", "Accent")}
+      ${btnRow("negative", "Negative")}
+      ${btnRow("quiet", "Quiet")}
+      <div class="wb-row">
+        <button class="s2-Button s2-Button--secondary s2-Button--S" type="button">Size S</button>
+        <button class="s2-Button s2-Button--secondary" type="button">Size M</button>
+        <button class="s2-Button s2-Button--secondary s2-Button--L" type="button">Size L</button>
+        <button class="s2-Button s2-Button--accent" type="button">${icon("play", 16)}Generate</button>
+      </div>
+      <div class="wb-row">
+        <button class="s2-Button s2-Button--secondary s2-Tooltip is-focus" type="button" data-tooltip="Full label when truncated" aria-label="Truncated button">Truncated label that is too long</button>
+        <button class="s2-Button s2-Button--secondary s2-Tooltip" type="button" data-tooltip="S2 Tooltip on hover or focus" aria-label="Tooltip host">${icon("info", 16)}Tooltip</button>
+      </div>
+    </div>
+
+    <div class="wb-sec"><h3 class="wb-sec-title">ActionButton: default, hover, selected, focus, disabled; small</h3>
+      <div class="wb-row">
+        <button class="s2-ActionButton" type="button" aria-label="Play">${icon("play", 16)}</button>
+        <button class="s2-ActionButton is-hover" type="button" aria-label="Undo">${icon("undo", 16)}</button>
+        <button class="s2-ActionButton is-selected" type="button" aria-label="Check" aria-pressed="true">${icon("check", 16)}</button>
+        <button class="s2-ActionButton is-focus" type="button" aria-label="Gear">${icon("gear", 16)}</button>
+        <button class="s2-ActionButton" type="button" aria-label="Disabled" disabled>${icon("trash", 16)}</button>
+        <button class="s2-ActionButton s2-ActionButton--S" type="button" aria-label="Small">${icon("sync", 16)}</button>
+        <span class="s2-Tooltip is-open" data-tooltip="S2 Tooltip">${icon("info", 16)}</span>
+      </div>
+    </div>
+
+    <div class="wb-sec"><h3 class="wb-sec-title">TextField, SearchField, NumberField, Picker, Combobox: default, hover, focus, error, disabled</h3>
+      <div class="wb-grid">
+        <div class="wb-field"><input class="s2-TextField" type="text" value="alpine | seed 7" aria-label="Text field default"></div>
+        <div class="wb-field"><input class="s2-TextField is-hover" type="text" value="Hover state" aria-label="Text field hover"></div>
+        <div class="wb-field"><input class="s2-TextField is-focus" type="text" value="Focus state" aria-label="Text field focus"></div>
+        <div class="wb-field"><input class="s2-TextField is-invalid" type="text" value="Invalid value" aria-invalid="true" aria-label="Text field error"><span class="s2-Field-error">Enter a seed between 1 and 4294967295.</span></div>
+        <div class="wb-field"><input class="s2-TextField" type="text" value="Disabled field" disabled aria-label="Text field disabled"></div>
+        <div class="wb-field"><input class="s2-SearchField" type="search" placeholder="Filter layers" aria-label="Search field"></div>
+        <div class="wb-field"><input class="s2-NumberField" type="number" value="256" aria-label="Number field"></div>
+        <div class="wb-field"><div class="s2-Picker"><select class="s2-Picker-input" aria-label="Picker"><option>Alpine</option><option>Island</option><option>Canyon</option></select></div></div>
+        <div class="wb-field"><input class="s2-Combobox-input" type="text" value="al" role="combobox" aria-expanded="true" aria-label="Combobox"></div>
+        <div class="wb-field"><label class="s2-Field-label" for="combo-${id}">Combobox open</label>
+          <div class="s2-Combobox" data-open="true"><input class="s2-Combobox-input" id="combo-${id}" type="text" value="al" role="combobox" aria-expanded="true" aria-label="Combobox open">
+            <ul class="s2-Combobox-list" role="listbox" aria-label="Generator suggestions"><li class="s2-Combobox-option" role="option" aria-selected="true">alpine</li><li class="s2-Combobox-option" role="option" aria-selected="false">badlands</li><li class="s2-Combobox-option" role="option" aria-selected="false">billow</li></ul>
+          </div></div>
+      </div>
+    </div>
+
+    <div class="wb-sec"><h3 class="wb-sec-title">Slider + NumberField + Picker: default, focus, disabled</h3>
+      <div class="wb-grid">
+        <div class="wb-field"><label class="s2-Field-label" for="s1-${id}">Strength</label>
+          <div class="s2-Field-controls"><input class="s2-Slider" id="s1-${id}" type="range" min="0" max="100" value="42" style="--s2-slider-fill: 42%" aria-label="Strength"><input class="s2-NumberField" type="number" value="0.42" aria-label="Strength value"></div></div>
+        <div class="wb-field"><label class="s2-Field-label" for="s2-${id}">Radius (focus)</label>
+          <div class="s2-Field-controls"><input class="s2-Slider is-focus" id="s2-${id}" type="range" min="0" max="100" value="15" style="--s2-slider-fill: 15%" aria-label="Radius"><input class="s2-NumberField is-focus" type="number" value="0.15" aria-label="Radius value"></div></div>
+        <div class="wb-field"><label class="s2-Field-label" for="s3-${id}">Disabled</label>
+          <div class="s2-Field-controls"><input class="s2-Slider" id="s3-${id}" type="range" min="0" max="100" value="70" disabled aria-label="Disabled slider"><input class="s2-NumberField" type="number" value="0.70" disabled aria-label="Disabled value"></div></div>
+        <div class="wb-field"><label class="s2-Field-label" for="p1-${id}">Map layer</label>
+          <div class="s2-Picker"><select class="s2-Picker-input" id="p1-${id}" aria-label="Map layer"><option>Shaded</option><option>Height</option><option>Normal</option></select></div></div>
+      </div>
+    </div>
+
+    <div class="wb-sec"><h3 class="wb-sec-title">Switch and Checkbox (row hit target): off, on, focus, disabled</h3>
+      <div class="wb-row">${sw([{ label: "Off" }, { label: "On", checked: true }, { label: "Focus", checked: true, cls: " is-focus" }, { label: "Disabled", disabled: true }])}</div>
+      <div class="wb-row">${cb([{ label: "Off" }, { label: "On", checked: true }, { label: "Focus", checked: true, cls: " is-focus" }, { label: "Disabled", disabled: true }])}</div>
+    </div>
+
+    <div class="wb-sec"><h3 class="wb-sec-title">Tabs and SegmentedControl: selected, hover, focus, disabled</h3>
+      <div class="wb-row">
+        <div class="s2-Tabs" role="tablist" aria-label="View mode">
+          <button class="s2-Tab" type="button" role="tab" aria-selected="true">Terrain</button>
+          <button class="s2-Tab is-hover" type="button" role="tab" aria-selected="false">Map</button>
+          <button class="s2-Tab" type="button" role="tab" aria-selected="false" disabled>Mesh</button>
+        </div>
+        <div class="s2-SegmentedControl" role="radiogroup" aria-label="Density">
+          <button class="s2-SegmentedControl-item" type="button" role="radio" aria-checked="${d === "comfortable"}">Comfortable</button>
+          <button class="s2-SegmentedControl-item" type="button" role="radio" aria-checked="${d === "compact"}">Compact</button>
+        </div>
+        <div class="s2-SegmentedControl" role="radiogroup" aria-label="Disabled segmented">
+          <button class="s2-SegmentedControl-item" type="button" role="radio" aria-checked="true">On</button>
+          <button class="s2-SegmentedControl-item" type="button" role="radio" aria-checked="false" disabled>Disabled</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="wb-sec"><h3 class="wb-sec-title">Disclosure, Section, PanelHeader</h3>
+      <div class="s2-Section">
+        <div class="s2-PanelHeader"><span class="s2-PanelHeader-title">Node graph</span><span class="s2-PanelHeader-note">9 nodes | 9 links</span><span class="s2-PanelHeader-actions"><button class="s2-ActionButton s2-ActionButton--S" type="button" aria-label="Fit graph">${icon("screen-full", 16)}</button><button class="s2-ActionButton s2-ActionButton--S" type="button" aria-label="Graph settings">${icon("gear", 16)}</button></span></div>
+      </div>
+      <details class="s2-Disclosure" open><summary class="s2-Disclosure-summary">Terrain source (expanded)</summary><div class="s2-Disclosure-body"><div class="s2-Field"><div class="s2-Field-head"><label class="s2-Field-label" for="f-${id}">Preset</label><span class="s2-Field-hint">built-in generator plus operations</span></div><div class="s2-Picker"><select class="s2-Picker-input" id="f-${id}" aria-label="Preset"><option>Alpine</option><option>Island</option></select></div></div></div></details>
+      <details class="s2-Disclosure"><summary class="s2-Disclosure-summary is-hover">Grid and seed (collapsed, hover)</summary><div class="s2-Disclosure-body">Hidden body.</div></details>
+    </div>
+
+    <div class="wb-sec"><h3 class="wb-sec-title">Card / layer list, scrollable List, empty state</h3>
+      <div class="wb-grid">
+        <div class="wb-col">
+          <button class="s2-Card" type="button" aria-selected="true"><span class="s2-Card-thumbnail">${icon("image", 16)}</span><span class="s2-Card-body"><span class="s2-Card-title">Generate</span><span class="s2-Card-detail">Presets and custom generators</span><span class="s2-Card-detail">alpine | 256x256 | seed 7</span></span></button>
+          <button class="s2-Card is-hover" type="button" aria-selected="false"><span class="s2-Card-thumbnail">${icon("zap", 16)}</span><span class="s2-Card-body"><span class="s2-Card-title">Erosion</span><span class="s2-Card-detail">Hydraulic and thermal droplets</span><span class="s2-Card-detail">not run yet</span></span></button>
+          <button class="s2-Card is-focus" type="button" aria-selected="false"><span class="s2-Card-thumbnail">${icon("gear", 16)}</span><span class="s2-Card-body"><span class="s2-Card-title">Brush</span><span class="s2-Card-detail">Raise, lower, smooth, flatten</span><span class="s2-Card-detail">alive</span></span></button>
+        </div>
+        <div class="wb-col">
+          <div class="wb-scroll s2-scroll"><ul class="s2-List" aria-label="Layer list"><li class="s2-ListItem" aria-selected="true"><span>Generate</span><span class="s2-Badge s2-Badge--accent">selected</span></li><li class="s2-ListItem is-hover"><span>Erosion</span><span>ready</span></li><li class="s2-ListItem"><span>Brush</span><span>idle</span></li><li class="s2-ListItem"><span>Views</span><span>terrain</span></li><li class="s2-ListItem"><span>Export</span><span>3 formats</span></li></ul></div>
+          <div class="s2-EmptyState">No layer matches this filter.</div>
+          <button class="s2-Button s2-Button--secondary" type="button" disabled>${icon("sync", 16)}Generating…</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="wb-sec"><h3 class="wb-sec-title">NodeCard: default, hover, selected, focus, clipped title with tooltip; title and port rows never overlap</h3>
+      <div class="wb-row">
+        <div class="s2-NodeCard wb-node" tabindex="0"><div class="s2-NodeCard-header"><span class="s2-NodeCard-title">Generator</span><span class="s2-NodeCard-id">gen1</span></div><div class="s2-NodeCard-ports"><div class="s2-NodeCard-port"><span>mask</span><span>height</span></div><div class="s2-NodeCard-port"><span></span><span>scalar</span></div></div></div>
+        <div class="s2-NodeCard wb-node is-selected" tabindex="0"><div class="s2-NodeCard-header"><span class="s2-NodeCard-title">Operation</span><span class="s2-NodeCard-id">op1</span></div><div class="s2-NodeCard-ports"><div class="s2-NodeCard-port"><span>height</span><span>height</span></div><div class="s2-NodeCard-port"><span>layer</span><span></span></div><div class="s2-NodeCard-port"><span>amount</span><span></span></div></div></div>
+        <div class="s2-NodeCard wb-node is-focus" tabindex="0"><div class="s2-NodeCard-header"><span class="s2-NodeCard-title">A very long node title that is clipped</span><span class="s2-NodeCard-id">msk1</span></div><div class="s2-NodeCard-ports"><div class="s2-NodeCard-port"><span>height</span><span>mask</span></div><div class="s2-NodeCard-port"><span>protect</span><span></span></div></div></div>
+      </div>
+    </div>
+
+    <div class="wb-sec"><h3 class="wb-sec-title">Table: header, hover, selected, numeric column, clipped cell</h3>
+      <table class="s2-Table"><thead><tr><th scope="col">Map</th><th scope="col" class="is-numeric">Mean</th><th scope="col" class="is-numeric">Cells</th></tr></thead>
+        <tbody>
+          <tr><td>Height</td><td class="is-numeric">0.473</td><td class="is-numeric">65,536</td></tr>
+          <tr aria-selected="true"><td>Flow</td><td class="is-numeric">0.120</td><td class="is-numeric">65,536</td></tr>
+          <tr><td>A very long map name that must be clipped with an ellipsis</td><td class="is-numeric">0.088</td><td class="is-numeric">65,536</td></tr>
+          <tr><td>Sediment</td><td class="is-numeric">-</td><td class="is-numeric">-</td></tr>
+        </tbody></table>
+    </div>
+
+    <div class="wb-sec"><h3 class="wb-sec-title">Badge and StatusLight</h3>
+      <div class="wb-row">
+        <span class="s2-Badge">Neutral</span><span class="s2-Badge s2-Badge--accent">Accent</span><span class="s2-Badge s2-Badge--positive">Ready</span><span class="s2-Badge s2-Badge--notice">Notice</span><span class="s2-Badge s2-Badge--negative">Error</span><span class="s2-Badge s2-Badge--info">Info</span>
+      </div>
+      <div class="wb-row">
+        <span class="s2-StatusLight s2-StatusLight--positive"><span class="s2-StatusLight-dot"></span>positive</span>
+        <span class="s2-StatusLight s2-StatusLight--notice"><span class="s2-StatusLight-dot"></span>notice</span>
+        <span class="s2-StatusLight s2-StatusLight--negative"><span class="s2-StatusLight-dot"></span>negative</span>
+        <span class="s2-StatusLight s2-StatusLight--info"><span class="s2-StatusLight-dot"></span>informative</span>
+      </div>
+    </div>
+
+    <div class="wb-sec"><h3 class="wb-sec-title">Toolbar and StatusBar</h3>
+      <div class="s2-Toolbar">
+        <div class="s2-Toolbar-group"><button class="s2-Button s2-Button--secondary s2-Button--S" type="button">${icon("plus", 16)}New</button><button class="s2-Button s2-Button--secondary s2-Button--S" type="button">${icon("upload", 16)}Open</button><button class="s2-Button s2-Button--primary s2-Button--S" type="button">${icon("download", 16)}Save</button></div>
+        <span class="s2-Divider" aria-hidden="true"></span>
+        <div class="s2-Toolbar-group"><button class="s2-ActionButton s2-ActionButton--S" type="button" aria-label="Undo" disabled>${icon("undo", 16)}</button><button class="s2-ActionButton s2-ActionButton--S" type="button" aria-label="Redo" disabled>${icon("redo", 16)}</button><button class="s2-Button s2-Button--accent s2-Button--S" type="button">${icon("play", 16)}Generate</button></div>
+      </div>
+      <div class="s2-StatusBar"><span class="s2-StatusBar-item">Terrane core 1.3.2</span><span class="s2-StatusBar-item">grid 512x512</span><span class="s2-StatusBar-item">renderer WebGL 2</span><span class="s2-StatusBar-item">local save | slot 1</span><span class="s2-StatusBar-item">step <b>12</b> ms</span><span class="s2-StatusBar-item">limits: grid 64-2048 | 1,024 MiB budget</span></div>
+    </div>
+
+    <div class="wb-sec"><h3 class="wb-sec-title">Toast, Tooltip, InlineAlert, Dialog, SplitPane</h3>
+      <div class="wb-row">
+        <span class="s2-Toast s2-Toast--static" role="status">Toast: saved to slot 1</span>
+        <span class="s2-Badge s2-Badge--info">loading state: Generating…</span>
+      </div>
+      <div class="s2-InlineAlert"><strong>InlineAlert:</strong> a quiet well for reports and status.</div>
+      <div class="wb-dialog-wrap">
+        <div class="s2-Dialog"><div class="s2-Dialog-header"><h3 class="s2-Dialog-title">${icon("info", 16)}About this web build</h3><button class="s2-ActionButton s2-CloseButton" type="button" aria-label="Close dialog">${icon("x", 16)}</button></div><div class="s2-Dialog-body"><div class="s2-Field"><div class="s2-Field-head"><label class="s2-Field-label" for="dlg-${id}">Search</label><span class="s2-Field-hint">dialog body field</span></div><input class="s2-TextField" id="dlg-${id}" type="text" value="Dialog body text field" aria-label="Dialog field"></div></div></div>
+      </div>
+      <div class="s2-SplitPane wb-split"><div class="s2-SplitPane-pane">First pane (layers)</div><div class="s2-SplitPane-divider" role="separator" aria-orientation="vertical"></div><div class="s2-SplitPane-pane">Second pane (inspector)</div></div>
+    </div>
+  </section>`;
+}
+
+const root = document.getElementById("wb-root");
+const panes = [["dark", "comfortable"], ["light", "comfortable"], ["dark", "compact"], ["light", "compact"]];
+root.innerHTML = panes.map(([m, d]) => pane(m, d)).join("");
+// Show the tooltip specimen open (it is the [data-tooltip] next to the tooltip icon).
+document.querySelectorAll(".wb-pane").forEach((p) => {
+  const host = p.querySelector(".s2-Tooltip[data-tooltip='S2 Tooltip']");
+  if (host) host.classList.add("is-open");
+});
+const tokens = getComputedStyle(document.documentElement);
+document.getElementById("wb-meta").textContent =
+  `tokens ${tokens.getPropertyValue("--s2-body-line-height") ? "15.9.1" : ""} | every primitive, every state, dark and light, comfortable and compact`;

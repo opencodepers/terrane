@@ -25,7 +25,7 @@
 </script>
 </head>
 <body>
-<header class="tw-topbar" aria-label="Main toolbar">
+<header class="tw-topbar s2-Toolbar" aria-label="Main toolbar">
   <div class="tw-topbar-left">
     <a class="tw-brand-link s2-ActionButton s2-Tooltip" href="https://github.com/opencodepers/terrane" id="brand-link" aria-label="Terrane on GitHub" data-tooltip="Terrane on GitHub" title="Terrane on GitHub">
       <span class="tw-mark" id="brand-icon"></span>
@@ -55,6 +55,7 @@
       <span class="tw-project-name" id="project-name">Terrane</span>
       <span class="tw-project-chip" id="build-id" title="Browser build identifier">web</span>
     </div>
+    <button class="s2-ActionButton s2-Tooltip" id="density-toggle" type="button" aria-label="Switch density" data-tooltip="Density (comfortable / compact)" title="Density: comfortable"><span id="density-icon"></span></button>
     <button class="s2-ActionButton s2-Tooltip" id="theme-toggle" type="button" aria-label="Switch colour mode" data-tooltip="Colour mode" title="Colour mode: dark"><span id="theme-icon"></span></button>
     <button class="s2-ActionButton s2-Tooltip" id="btn-status" type="button" aria-label="What works, what is missing, what is untested" data-tooltip="About this web build" title="What works, what is missing, what is untested"><span data-icon="info"></span></button>
   </div>
@@ -165,7 +166,7 @@
   </section>
 </main>
 
-<footer class="tw-status" id="status-line" aria-label="Status line">
+<footer class="tw-status s2-StatusBar" id="status-line" aria-label="Status line">
   <span class="tw-status-item" id="status-solver">Terrane core —</span>
   <span class="tw-status-item" id="status-grid">grid —</span>
   <span class="tw-status-item" id="status-backend">renderer —</span>
