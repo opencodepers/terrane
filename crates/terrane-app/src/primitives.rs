@@ -1639,6 +1639,170 @@ pub fn split_pane(
     (first, divider, avail - first)
 }
 
+/// S2 Picker: a field showing the current option with a chevron. The option
+/// text is measured so it never reaches the chevron.
+pub fn picker(
+    ui: &mut UiRenderer,
+    t: &Theme,
+    m: &Metrics,
+    s: f32,
+    lx: f32,
+    ly: f32,
+    lw: f32,
+    lh: f32,
+    value: &str,
+    ctl: Ctl,
+) -> f32 {
+    let (x, y, w, h) = (lx * s, ly * s, lw * s, lh * s);
+    let size = m.font_small * s;
+    let edge = m.control_edge * s;
+    let chevron = "v";
+    let cw = ui.text_width_px(chevron, size, WEIGHT_REGULAR);
+    let (shown, _) = fit_label(
+        value,
+        (w - 2.0 * edge - cw - m.gap_m * s).max(0.0),
+        size,
+        WEIGHT_REGULAR,
+    );
+    let _ = text_field(ui, t, m, s, lx, ly, lw, lh, &shown, ctl, false);
+    let fg = if ctl.enabled {
+        tc(t, st::T2_INK_SUBDUED_LIGHT, st::T2_INK_SUBDUED_DARK)
+    } else {
+        tc(t, st::T2_INK_DISABLED_LIGHT, st::T2_INK_DISABLED_DARK)
+    };
+    ui.text_right_in(x + w - edge, y, h, chevron, size, WEIGHT_REGULAR, fg);
+    ly + lh
+}
+
+/// S2 Combobox: picker field plus an option list when open. Option rows use
+/// the reserved list-item row height; the selected row uses the selected
+/// surface and accent ink. Returns the bottom edge (logical units).
+#[allow(clippy::too_many_arguments)]
+pub fn combobox(
+    ui: &mut UiRenderer,
+    t: &Theme,
+    m: &Metrics,
+    s: f32,
+    lx: f32,
+    ly: f32,
+    lw: f32,
+    lh: f32,
+    value: &str,
+    options: &[&str],
+    selected: usize,
+    open: bool,
+    ctl: Ctl,
+) -> f32 {
+    let bottom = picker(ui, t, m, s, lx, ly, lw, lh, value, ctl);
+    if !open {
+        return bottom;
+    }
+    let (x, w) = (lx * s, lw * s);
+    let y = (bottom + m.gap_xs) * s;
+    let pad = m.gap_xs * s;
+    let row = m.list_item_height * s;
+    let list_h = 2.0 * pad + row * options.len() as f32;
+    let radius = m.radius_control * s;
+    ui.rounded_rect(
+        x,
+        y,
+        w,
+        list_h,
+        radius,
+        tc(
+            t,
+            st::T2_SURFACE_ELEVATED_LIGHT,
+            st::T2_SURFACE_ELEVATED_DARK,
+        ),
+    );
+    ui.rounded_rect_outline(
+        x,
+        y,
+        w,
+        list_h,
+        radius,
+        m.border_hairline * s,
+        tc(t, st::T2_BORDER_SUBTLE_LIGHT, st::T2_BORDER_SUBTLE_DARK),
+    );
+    let size = m.font_small * s;
+    for (i, opt) in options.iter().enumerate() {
+        let ry = y + pad + row * i as f32;
+        let is_sel = i == selected;
+        if is_sel {
+            ui.rounded_rect(
+                x + pad,
+                ry,
+                w - 2.0 * pad,
+                row,
+                m.radius_small * s,
+                tc(
+                    t,
+                    st::T2_SURFACE_SELECTED_LIGHT,
+                    st::T2_SURFACE_SELECTED_DARK,
+                ),
+            );
+        }
+        let fg = if is_sel {
+            tc(t, st::T2_INK_ACCENT_LIGHT, st::T2_INK_ACCENT_DARK)
+        } else {
+            tc(t, st::T2_INK_DEFAULT_LIGHT, st::T2_INK_DEFAULT_DARK)
+        };
+        let (shown, _) = fit_label(opt, (w - 4.0 * pad).max(0.0), size, WEIGHT_REGULAR);
+        ui.text_left_in(x + 2.0 * pad, ry, row, &shown, size, WEIGHT_REGULAR, fg);
+    }
+    bottom + m.gap_xs + list_h / s
+}
+
+/// S2 Section / region heading: a semibold title on the left and an optional
+/// subdued note on the right, on one reserved label row. Returns the next y.
+#[allow(clippy::too_many_arguments)]
+pub fn section(
+    ui: &mut UiRenderer,
+    t: &Theme,
+    m: &Metrics,
+    s: f32,
+    x: f32,
+    y: f32,
+    w: f32,
+    title: &str,
+    note: &str,
+) -> f32 {
+    let row = m.label_row;
+    let size = m.font_small * s;
+    let note_w = if note.is_empty() {
+        0.0
+    } else {
+        ui.text_width_px(note, size, WEIGHT_REGULAR) / s + m.gap_l
+    };
+    let (shown, _) = fit_label(
+        title,
+        ((w - note_w) * s).max(0.0),
+        m.font_label * s,
+        WEIGHT_SEMIBOLD,
+    );
+    ui.text_left_in(
+        x * s,
+        y * s,
+        row * s,
+        &shown,
+        m.font_label * s,
+        WEIGHT_SEMIBOLD,
+        tc(t, st::T2_INK_DEFAULT_LIGHT, st::T2_INK_DEFAULT_DARK),
+    );
+    if !note.is_empty() {
+        ui.text_right_in(
+            (x + w) * s,
+            y * s,
+            row * s,
+            note,
+            size,
+            WEIGHT_REGULAR,
+            tc(t, st::T2_INK_SUBDUED_LIGHT, st::T2_INK_SUBDUED_DARK),
+        );
+    }
+    y + row + m.gap_s
+}
+
 /// Project block in the top bar (name over detail, right aligned).
 pub fn project_block(
     ui: &mut UiRenderer,
@@ -2057,7 +2221,7 @@ pub fn workbench(ui: &mut UiRenderer, t: &Theme, m: &Metrics, s: f32, lw: f32, l
         x2,
         yb,
         col_w,
-        "Slider + NumberField - default, focus, disabled",
+        "Slider + NumberField + Picker + Combobox - default, focus, disabled, open",
     );
     slider(
         ui,
@@ -2073,19 +2237,18 @@ pub fn workbench(ui: &mut UiRenderer, t: &Theme, m: &Metrics, s: f32, lw: f32, l
         0.42,
         Ctl::on(),
     );
-    slider(
+    number_field(
         ui,
         t,
         m,
         s,
         x2 + fw + gap,
         yb,
-        fw,
+        100.0,
         bh,
-        "Radius",
-        "0.15",
-        0.15,
-        Ctl::on().focus(),
+        "42",
+        Ctl::on(),
+        false,
     );
     slider(
         ui,
@@ -2096,25 +2259,53 @@ pub fn workbench(ui: &mut UiRenderer, t: &Theme, m: &Metrics, s: f32, lw: f32, l
         yb + bh + gap,
         fw,
         bh,
-        "Disabled",
-        "0.70",
-        0.70,
-        Ctl::off(),
+        "Radius",
+        "0.15",
+        0.15,
+        Ctl::on().focus(),
     );
-    number_field(
+    picker(
         ui,
         t,
         m,
         s,
         x2 + fw + gap,
         yb + bh + gap,
-        100.0,
+        fw,
         bh,
-        "42",
+        "Shaded",
         Ctl::on(),
-        false,
     );
-    yb += 2.0 * (bh + gap) + gap;
+    slider(
+        ui,
+        t,
+        m,
+        s,
+        x2,
+        yb + 2.0 * (bh + gap),
+        fw,
+        bh,
+        "Disabled",
+        "0.70",
+        0.70,
+        Ctl::off(),
+    );
+    combobox(
+        ui,
+        t,
+        m,
+        s,
+        x2 + fw + gap,
+        yb + 2.0 * (bh + gap),
+        fw,
+        bh,
+        "al",
+        &["alpine", "badlands", "billow"],
+        0,
+        true,
+        Ctl::on().focus(),
+    );
+    yb += 3.0 * (bh + gap) + 3.0 * m.gap_xs + 3.0 * m.list_item_height - m.gap_s;
 
     yb = wb_caption(
         ui,
@@ -2284,15 +2475,16 @@ pub fn workbench(ui: &mut UiRenderer, t: &Theme, m: &Metrics, s: f32, lw: f32, l
     let y3 = ya.max(yb) + pad;
     let card_h = 3.0 * m.label_row + 2.0 * m.pad_card;
     let card_w = ((lw - 2.0 * pad - 3.0 * gap) / 4.0).min(270.0);
-    wb_caption(
+    section(
         ui,
         t,
         m,
         s,
         pad,
         y3,
-        card_w,
-        "Card / LayerCard - default, hover, selected, focus, truncated",
+        lw - 2.0 * pad,
+        "Card / LayerCard",
+        "default, hover, selected, focus, truncated",
     );
     let cx0 = pad;
     let cy0 = y3 + m.label_row + m.gap_s;

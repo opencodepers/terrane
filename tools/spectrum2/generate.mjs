@@ -556,7 +556,6 @@ rs.push("");
 // Tier 2 and Tier 3 Rust constants (same token package, resolved values).
 const t2Role = (role) => "T2_" + role.toUpperCase().replace(/[^A-Z0-9]+/g, "_");
 const t3Role = (name) => "T3_" + name.toUpperCase().replace(/[^A-Z0-9]+/g, "_");
-rs.push("");
 rs.push("// Tier 2 semantic tokens: colours (light and dark) and density sizes.");
 rs.push(`/// Number of Tier 2 semantic colour roles.`);
 rs.push(`pub const TIER2_COLOUR_COUNT: usize = ${Object.keys(TIER2_COLOURS).length};`);

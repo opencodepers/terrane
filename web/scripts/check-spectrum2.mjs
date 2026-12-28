@@ -62,7 +62,7 @@ for (const block of [':root, [data-color-mode="light"]', '[data-color-mode="dark
 check(`generated Spectrum 2 token layer (${declared.size} custom properties, version 15.9.1, motion from @react-spectrum/s2 1.9.0)`, genProblems);
 
 // 2. No hard-coded colour, font size, spacing or radius outside the token file.
-const files = ["index.html", "gallery.html", "src/s2.css", "src/app.css", "src/gallery.css", "src/app.js", "src/icons.js", "src/persist.js", "src/wasm.js", "src/engine-client.js", "src/engine-worker.js"]
+const files = ["index.html", "gallery.html", "workbench.html", "src/s2.css", "src/app.css", "src/gallery.css", "src/workbench.css", "src/app.js", "src/workbench.js", "src/icons.js", "src/persist.js", "src/wasm.js", "src/engine-client.js", "src/engine-worker.js"]
   .map((f) => path.join(WEB, f)).filter((f) => fs.existsSync(f));
 const literalProblems = [];
 const hexRe = /#[0-9a-fA-F]{3,8}\b/;
@@ -128,7 +128,7 @@ for (const file of files) {
 check("every var(--s2-*) reference resolves to the generated token layer", [...new Set(refProblems)]);
 
 // 4. Every interactive control carries an S2 component class.
-const S2_CONTROL = /\bs2-(Button|ActionButton|Tab|Card|TextField|NumberField|SearchField|Slider|Switch|Checkbox|Picker-input|Link|CloseButton)\b/;
+const S2_CONTROL = /\bs2-(Button|ActionButton|Tab|Card|TextField|NumberField|SearchField|Slider|Switch|Checkbox|Picker-input|Combobox-input|SegmentedControl-item|Link|CloseButton)\b/;
 const controlProblems = [];
 function scanControls(rel, src, startLine = 1) {
   const lines = src.split("\n");
@@ -143,7 +143,7 @@ function scanControls(rel, src, startLine = 1) {
     }
   });
 }
-for (const f of ["index.html", "gallery.html", "src/app.js"]) scanControls(f, fs.readFileSync(path.join(WEB, f), "utf8"));
+for (const f of ["index.html", "gallery.html", "workbench.html", "src/app.js", "src/workbench.js"]) scanControls(f, fs.readFileSync(path.join(WEB, f), "utf8"));
 check("every interactive control carries its S2 component class", [...new Set(controlProblems)]);
 
 // 5. Fonts: free two bundled with OFL, stack order Adobe Clean -> Source Sans 3 -> Inter.
@@ -165,6 +165,82 @@ else {
   if (!(iClean >= 0 && iSource > iClean && iInter > iSource)) fontProblems.push(`font stack order must be Adobe Clean, Source Sans 3, Inter (got: ${s})`);
 }
 check("fonts: Adobe Clean first, then bundled Source Sans 3, then Inter, with OFL files", fontProblems);
+
+// 6. Tier 2 / Tier 3 token layers exist in both the web and desktop generated files.
+const tierCssPath = path.join(WEB, "src/spectrum-tokens.css");
+const tierCss = fs.readFileSync(tierCssPath, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+const tierRs = fs.readFileSync(path.join(ROOT, "crates/terrane-app/src/spectrum_tokens.rs"), "utf8");
+const tierProblems = [];
+const t2Roles = ["surface-base", "surface-layer-1", "surface-layer-2", "surface-accent", "surface-negative", "ink-default", "ink-subdued", "ink-disabled", "ink-accent", "ink-positive", "ink-negative", "border-default", "border-subtle", "focus-ring", "focus-gap", "focus-width", "font-ui", "control-height"];
+for (const r of t2Roles) if (!tierCss.includes(`--t2-${r}:`)) tierProblems.push(`CSS missing Tier 2 role --t2-${r}`);
+for (const r of ["button-height", "button-radius", "iconbutton-size", "node-title-row", "node-sub-row", "node-title-font", "tab-height", "slider-row", "table-row-height", "toast-radius", "dialog-radius", "splitpane-divider"]) {
+  if (!tierCss.includes(`--t3-${r}:`)) tierProblems.push(`CSS missing Tier 3 token --t3-${r}`);
+  if (!/T3_/.test(tierRs)) tierProblems.push("Rust token file has no T3 constants");
+}
+if (!tierCss.includes('[data-density="compact"]')) tierProblems.push("CSS has no compact density block");
+if (!tierCss.includes("prefers-reduced-motion: reduce")) tierProblems.push("CSS has no reduced-motion block");
+for (const c of ["TIER2_COLOUR_COUNT: usize = 47", "TIER2_SIZE_COUNT: usize = 35", "TIER3_COUNT: usize = 79"]) {
+  if (!tierRs.includes(c)) tierProblems.push(`Rust token file missing ${c}`);
+}
+if (!/pub const T2_SURFACE_BASE/.test(tierRs)) tierProblems.push("Rust token file has no Tier 2 colour constants");
+if (!/pub const T3_BUTTON_HEIGHT/.test(tierRs)) tierProblems.push("Rust token file has no Tier 3 constants");
+check("Tier 2 semantic and Tier 3 component tokens generated for web and desktop (dark/light, comfortable/compact, reduced motion)", tierProblems);
+
+// 7. Desktop: no hard-coded colour in the app UI sources; primitives draw only from tokens.
+const rustProblems = [];
+const rustColour = /(?:0x[0-9a-fA-F]{6}\b)|\brgba?\s*\(|Color32::from_rgba?\s*\(|Color::from_rgba?\s*\(/;
+for (const rel of ["crates/terrane-app/src/main.rs", "crates/terrane-app/src/editor.rs", "crates/terrane-app/src/primitives.rs", "crates/terrane-app/src/theme.rs"]) {
+  const src = fs.readFileSync(path.join(ROOT, rel), "utf8");
+  src.split("\n").forEach((line, i) => {
+    if (/^\s*(\/\/|\*)/.test(line)) return;
+    if (rustColour.test(line)) rustProblems.push(`${rel}:${i + 1} hard-coded colour: ${line.trim().slice(0, 80)}`);
+  });
+}
+const primRs = fs.readFileSync(path.join(ROOT, "crates/terrane-app/src/primitives.rs"), "utf8");
+const t2Uses = (primRs.match(/\bT2_[A-Z0-9_]+/g) || []).length;
+const t3Uses = (primRs.match(/\bT3_[A-Z0-9_]+/g) || []).length + (primRs.match(/\bMetrics\b/g) || []).length;
+if (t2Uses < 20) rustProblems.push(`primitives.rs uses only ${t2Uses} Tier 2 colour tokens`);
+if (t3Uses < 20) rustProblems.push(`primitives.rs uses only ${t3Uses} Tier 3/Metrics references`);
+check(`desktop: no hard-coded colour in main/editor/primitives/theme; primitives use ${t2Uses} Tier 2 and ${t3Uses} Tier 3/Metrics references`, rustProblems);
+
+// 8. Workbench coverage: every primitive name appears in both the web and desktop workbench.
+const PRIMITIVES = {
+  "button": ["s2-Button", "fn button"], "icon button": ["s2-ActionButton", "fn icon_button"], "tabs": ["s2-Tab", "fn tabs"],
+  "segmented control": ["s2-SegmentedControl", "fn segmented"], "slider + number field": ["s2-Slider", "fn slider"],
+  "number field": ["s2-NumberField", "fn number_field"], "text field": ["s2-TextField", "fn text_field"],
+  "picker": ["s2-Picker", "fn picker"], "combobox": ["s2-Combobox", "fn combobox"], "switch": ["s2-Switch", "fn switch"],
+  "checkbox": ["s2-Checkbox", "fn checkbox"], "tooltip": ["s2-Tooltip", "fn tooltip"], "section": ["s2-Section", "fn section"],
+  "disclosure": ["s2-Disclosure", "fn disclosure"], "split pane": ["s2-SplitPane", "fn split_pane"], "table": ["s2-Table", "fn table_row"],
+  "badge": ["s2-Badge", "fn badge"], "toast": ["s2-Toast", "fn toast"], "dialog": ["s2-Dialog", "fn dialog_frame"],
+  "scrollable list": ["s2-List", "fn layer_card"], "status bar": ["s2-StatusBar", "fn status_item"], "toolbar": ["s2-Toolbar", "fn toolbar"],
+  "panel header": ["s2-PanelHeader", "fn panel_header"], "node card": ["s2-NodeCard", "fn node_card"],
+};
+const wbProblems = [];
+const wbJs = fs.readFileSync(path.join(WEB, "src/workbench.js"), "utf8");
+const wbRs = fs.readFileSync(path.join(ROOT, "crates/terrane-app/src/primitives.rs"), "utf8");
+for (const [name, [webNeed, rsNeed]] of Object.entries(PRIMITIVES)) {
+  if (!wbJs.includes(webNeed)) wbProblems.push(`web workbench has no ${name} (${webNeed})`);
+  if (!wbRs.includes(rsNeed)) wbProblems.push(`desktop workbench/primitives has no ${name} (${rsNeed})`);
+}
+for (const state of ["is-hover", "is-focus", "disabled", "aria-selected=\"true\"", "is-invalid", "EmptyState", "Generating"]) {
+  if (!wbJs.includes(state)) wbProblems.push(`web workbench has no ${state} state`);
+}
+for (const density of ['data-color-mode="dark"', 'data-color-mode="light"', 'data-density="comfortable"', 'data-density="compact"']) {
+  if (!wbJs.includes(density.slice(density.indexOf("=") + 1))) wbProblems.push(`web workbench missing ${density}`);
+}
+check(`workbench covers ${Object.keys(PRIMITIVES).length} primitives in web and desktop, all states, both modes and densities`, wbProblems);
+
+// 9. Desktop snapshot goldens for the workbench and main window.
+const goldenDir = path.join(ROOT, "crates/terrane-app/tests/golden");
+const goldens = ["workbench-dark-comfortable.png", "workbench-light-comfortable.png", "workbench-dark-compact.png", "workbench-light-compact.png", "app-dark-1440.png", "app-light-1440.png"];
+const goldenProblems = [];
+for (const g of goldens) {
+  const f = path.join(goldenDir, g);
+  if (!fs.existsSync(f)) goldenProblems.push(`missing golden ${g}`);
+  else if (fs.statSync(f).size < 4096) goldenProblems.push(`golden ${g} is suspiciously small`);
+}
+if (!fs.existsSync(path.join(ROOT, "crates/terrane-app/tests/workbench_snapshot.rs"))) goldenProblems.push("missing workbench_snapshot.rs");
+check(`${goldens.length} desktop snapshot goldens present (workbench 4 variants + app dark/light)`, goldenProblems);
 
 if (failed) {
   console.log(`\nSpectrum 2 check failed: ${failed} problem(s).`);

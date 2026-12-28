@@ -11,3 +11,5 @@
   .gal-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s2-spacing-200); }
   .gal-tag { display: inline-block; padding: var(--s2-spacing-25) var(--s2-spacing-75); border-radius: var(--s2-corner-radius-small-default); background: var(--s2-gray-100); color: var(--s2-neutral-content-color-default); font-size: var(--s2-detail-size-s); }
   @media (max-width: 899px) { .gal { grid-template-columns: 1fr; } .gal-grid { grid-template-columns: 1fr; } }
+/* Workbench link in the gallery header. */
+.gal-link { display: inline-flex; margin-block-end: var(--t2-gap-m); }

@@ -1,0 +1,35 @@
+/* Terrane Spectrum 2 workbench layout. Only arranges panes; every colour,
+   size and radius comes from the generated token tiers or s2.css. */
+body.wb { margin: 0; padding: 0; background: var(--t2-surface-base); color: var(--t2-ink-default); font-family: var(--s2-font-family); font-size: var(--t2-font-ui); line-height: var(--t2-line-ui); }
+.wb-top { position: sticky; top: 0; z-index: 200; gap: var(--t2-gap-l); padding-block: var(--t2-gap-s); }
+.wb-top .s2-PanelHeader { flex: 1 1 auto; }
+.wb-main { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--t2-gap-l); padding: var(--t2-gap-l); align-items: start; }
+.wb-pane {
+  background: var(--t2-surface-base);
+  color: var(--t2-ink-default);
+  border: var(--t2-border-hairline) solid var(--t2-border-subtle);
+  border-radius: var(--t2-radius-large);
+  padding: var(--t2-pad-panel);
+  display: flex;
+  flex-direction: column;
+  gap: var(--t2-gap-l);
+  min-width: 0;
+}
+.wb-pane-title { margin: 0; font-size: var(--t2-font-title); font-weight: 700; line-height: var(--t2-line-tight); }
+.wb-sec { display: flex; flex-direction: column; gap: var(--t2-gap-s); min-width: 0; }
+.wb-sec-title { margin: 0; color: var(--t2-ink-subdued); font-size: var(--t2-font-small); font-weight: 600; }
+.wb-row { display: flex; flex-wrap: wrap; gap: var(--t2-gap-s); align-items: center; min-width: 0; }
+.wb-col { display: flex; flex-direction: column; gap: var(--t2-gap-s); min-width: 0; }
+.wb-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--t2-gap-m); align-items: start; min-width: 0; }
+.wb-field { display: flex; flex-direction: column; gap: var(--t2-gap-xs); min-width: 0; }
+.wb-stack { display: flex; flex-direction: column; gap: var(--t2-gap-m); }
+.wb-dialog-wrap { position: relative; min-height: calc(var(--t2-control-height-large) * 4); }
+.wb-split { height: calc(var(--t2-control-height-large) * 2); border: var(--t2-border-hairline) solid var(--t2-border-subtle); border-radius: var(--t2-radius-control); }
+.wb-split .s2-SplitPane-pane { background: var(--t2-surface-layer-1); }
+.wb-split .s2-SplitPane-pane:last-child { background: var(--t2-surface-layer-2); }
+.wb-scroll { max-height: calc(var(--t2-control-height) * 5); overflow-y: auto; border: var(--t2-border-hairline) solid var(--t2-border-subtle); border-radius: var(--t2-radius-control); }
+.wb-node { max-width: var(--s2-spacing-1000); }
+@media (max-width: 899px) {
+  .wb-main { grid-template-columns: minmax(0, 1fr); padding: var(--t2-gap-m); }
+  .wb-grid { grid-template-columns: minmax(0, 1fr); }
+}
