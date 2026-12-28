@@ -49,7 +49,11 @@ visual design audit.
   1.3.1 from the same workspace bump.
 - **Sizes:** local release wasm **1,400,723 bytes** (1,367.9 KB), SHA-256
   `7f08d75185d5ab1d9c44080ddfc10a4844d4606bd8c2b5fadd250b5c40fd8ee2`; live
-  Pages wasm size is recorded below once the Pages deploy has run.
+  Pages wasm **1,399,483 bytes** (1,366.7 KB), SHA-256
+  `8cb756e7a72997984dfed550a9fa64ff6ebb51a3277b1fccfb0fa3bd96273d9b`
+  (the Pages toolchain builds a slightly smaller wasm than the local release
+  build; `https://opencodepers.github.io/terrane/build.json` records version
+  1.3.0-web.11, core 1.3.1, commit 173a2e6).
 
 ### Known gaps (stated in docs/SPECTRUM2.md, docs/DESIGN_AUDIT.md)
 
