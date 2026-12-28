@@ -45,6 +45,7 @@ fs.rmSync(DIST, { recursive: true, force: true });
 fs.mkdirSync(DIST, { recursive: true });
 
 fs.cpSync(path.join(WEB, "index.html"), path.join(DIST, "index.html"));
+fs.cpSync(path.join(WEB, "gallery.html"), path.join(DIST, "gallery.html"));
 fs.cpSync(path.join(WEB, "src"), path.join(DIST, "src"), { recursive: true });
 fs.cpSync(path.join(WEB, "vendor"), path.join(DIST, "vendor"), { recursive: true });
 fs.cpSync(path.join(WEB, "assets"), path.join(DIST, "assets"), { recursive: true });

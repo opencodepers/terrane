@@ -1,0 +1,15 @@
+{
+  "name": "terrane-spectrum2-tokens",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Pinned Spectrum 2 token sources for the Terrane generator. Run generate.mjs to rebuild web/src/spectrum-tokens.css and crates/terrane-app/src/spectrum_tokens.rs.",
+  "scripts": {
+    "generate": "node generate.mjs",
+    "check": "node generate.mjs --check"
+  },
+  "dependencies": {
+    "@adobe/spectrum-tokens": "15.9.1",
+    "@react-spectrum/s2": "1.9.0"
+  }
+}

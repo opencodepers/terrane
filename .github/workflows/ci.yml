@@ -9,11 +9,35 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: "1.88.0"
 
 jobs:
+  spectrum2:
+    name: Spectrum 2 tokens and checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install the pinned Spectrum 2 token generator
+        working-directory: tools/spectrum2
+        run: npm ci --no-audit --no-fund
+
+      # Fails when the generated token files are stale, when hand-written web
+      # source hard-codes a colour, font size or spacing outside the token
+      # file, or when an interactive control has no S2 component class.
+      - name: Spectrum 2 check
+        run: node web/scripts/check-spectrum2.mjs
+
   check:
     name: fmt, clippy, test, headless render, windowed smoke
     runs-on: ubuntu-24.04
@@ -105,6 +129,13 @@ jobs:
         run: |
           npm ci --no-audit --no-fund
           npx playwright install --with-deps chromium
+
+      - name: Install the pinned Spectrum 2 token generator
+        working-directory: tools/spectrum2
+        run: npm ci --no-audit --no-fund
+
+      - name: Spectrum 2 check
+        run: node web/scripts/check-spectrum2.mjs
 
       - name: Build the browser app
         run: node web/scripts/build-web.mjs

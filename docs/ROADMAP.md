@@ -227,6 +227,23 @@ Known gaps and honest limits of 1.0.0 (not promised for a later milestone):
 - No hardware GPU benchmark has been measured yet; users run `scripts/bench-gpu.sh` on their own machines.
 - Constructive solid geometry for mesh objects, erosion masks that protect roads and rivers, a normal-map generator, STL import and native OS file pickers are not in 1.0.0. (Erosion protection, the normal-map generator and STL import shipped in v1.1.0.)
 
+## v1.3.1 - Spectrum 2 rebuild and design audit (shipped 2026-12-28)
+
+- [x] Pinned Spectrum 2 token generator (`@adobe/spectrum-tokens` 15.9.1) writing the web CSS layer and the desktop Rust module
+- [x] Web: Primer removed, every control rebuilt as an S2 component, mockup layout, dark/light, 1440/390
+- [x] Desktop: theme rewritten on S2 tokens, Source Sans 3 embedded, mockup proportions, Rust layout/token tests
+- [x] Fonts: Adobe Clean (not bundled) → Source Sans 3 → Inter, free two self-hosted with OFL
+- [x] Checks: `check-spectrum2.mjs` (stale tokens, hard-coded values, missing S2 classes) in a CI job with concurrency cancel-in-progress
+- [x] `docs/SPECTRUM2.md`, `docs/DESIGN_AUDIT.md`, proof gallery, before/after images
+- [ ] Still open, carried into the next turn: desktop widgets drawn to S2 component specs, desktop top bar per mockup, desktop snapshot re-capture and README screenshots (needs a machine with Vulkan/GL), egui_kittest-equivalent image snapshots on the existing offscreen path
+
+## v1.4.0 - Heightfield and erosion export, larger grids, desktop window tests (next)
+
+- [ ] Heightfield and erosion export in a real format (16-bit PNG or EXR)
+- [ ] Larger grids with the measured memory plan (2048×2048 export peaks 595 MiB, fresh import 579.6 MiB, export then import 996.3 MiB, 1,024 MiB ceiling)
+- [ ] Desktop window tests and snapshot tests for the main windows and panels (desktop and web together)
+- [ ] Spectrum 2 desktop widget polish listed above
+
 ## Browser application (shipped web build 1.3.0-web.6; see evidence below)
 
 The native desktop application remains the primary full-capability product. A continuously updated browser version is also a product goal, not merely a marketing page or static demo.

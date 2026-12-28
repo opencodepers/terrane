@@ -35,9 +35,15 @@ No install, no account, no server: a static site that runs the repository's own
   the core's map raster, in WebGL 2, with a WebGL 1 fallback (`?gl=1`, or when
   WebGL 2 is missing). Orbit, zoom, pan and double-click reset work on the
   terrain; the brush paints on the terrain or the map.
-- **App:** Primer CSS and real Octicons copied into `web/vendor/`, dark, light
-  and auto themes, custom scrollbars, one screen with a fixed rail and a status
-  line. `window.__terrane` is the test hook the browser check uses.
+- **App:** Adobe Spectrum 2. `web/src/spectrum-tokens.css` is generated from
+  `@adobe/spectrum-tokens` 15.9.1 by `tools/spectrum2/generate.mjs` and
+  `web/src/s2.css` holds every S2 component. Fonts: Adobe Clean (if installed)
+  then self-hosted Source Sans 3 and Inter with OFL files. The layout follows
+  the mockup: top toolbar, left column (filter, layer cards, parameters,
+  two-column action grid), centre viewport with floating bar and hint, right
+  node-graph panel, thin status bar; on phones the columns stack. See
+  [docs/SPECTRUM2.md](../docs/SPECTRUM2.md). `window.__terrane` is the test
+  hook the browser check uses.
 - **Grid:** 64×64 to 2048×2048 cells (default 256×256 using 65,536 cells). The
   core supports up to 8192×8192; the browser caps the grid at 2048×2048 and
   refuses any request above the 1,024 MiB browser budget from the written
@@ -654,7 +660,7 @@ Not tested: a hardware GPU, Firefox, Safari, iOS or a physical phone.
 ## Files
 
 - `index.html` — the single-screen workspace.
-- `src/app.js` — Primer workspace, panels, WebGL views, brush, undo/redo,
+- `src/app.js` — Spectrum 2 workspace, panels, WebGL views, brush, undo/redo,
   exports, the idle worker recycle and the `window.__terrane` test hook.
 - `src/wasm.js` — loader for `terrane_web.wasm` and the `tw_*` C ABI
   (including `erodeBegin`/`erodeStep`/`erodeFinish`).
@@ -667,7 +673,7 @@ Not tested: a hardware GPU, Firefox, Safari, iOS or a physical phone.
   migration, per-slot summaries, slot create/rename/delete and session clear;
   errors are returned to the page.
 - `src/app.css` — layout, rail, status line and custom scrollbars.
-- `src/icons.js`, `vendor/` — real Octicons, Primer CSS, Primer primitives and
-  Noto fonts (copied from the repository's own web assets and Primer, MIT).
+- `src/icons.js`, `vendor/` — real Octicons (MIT) and the self-hosted Source
+  Sans 3 / Inter fonts with their OFL files. Primer and Noto were removed.
 - `scripts/build-web.mjs`, `scripts/serve-web.mjs`, `scripts/check-web.mjs`.
 - `checks/` — screenshots and `report.json` from the browser check.

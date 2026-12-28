@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Terrane — Spectrum 2 gallery</title>
+<link rel="stylesheet" href="vendor/fonts.css">
+<link rel="stylesheet" href="src/spectrum-tokens.css">
+<link rel="stylesheet" href="src/s2.css">
+<link rel="stylesheet" href="src/gallery.css">
+</head>
+<body>
+<div class="gal" id="gallery">
+  <section class="gal-pane" data-color-mode="dark" id="gallery-dark"></section>
+  <section class="gal-pane" data-color-mode="light" id="gallery-light"></section>
+</div>
+<script type="module">
+import { icon } from "./src/icons.js";
+const CHECK = `<svg class="octicon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="currentColor"><path d="M13.78 4.22a.75.75 0 0 1 0 1.06l-7.25 7.25a.75.75 0 0 1-1.06 0L2.22 9.28a.751.751 0 0 1 .018-1.042.751.751 0 0 1 1.042-.018L6 10.94l6.72-6.72a.75.75 0 0 1 1.06 0Z"></path></svg>`;
+function pane(mode) {
+  return `
+    <h1>Terrane Spectrum 2 gallery — ${mode}</h1>
+    <h2>Button (primary, secondary, accent, negative, quiet, outline, sizes, disabled)</h2>
+    <div class="gal-row">
+      <button class="s2-Button s2-Button--primary" type="button">Primary</button>
+      <button class="s2-Button s2-Button--secondary" type="button">Secondary</button>
+      <button class="s2-Button s2-Button--accent" type="button">Accent</button>
+      <button class="s2-Button s2-Button--negative" type="button">Negative</button>
+      <button class="s2-Button s2-Button--quiet" type="button">Quiet</button>
+      <button class="s2-Button s2-Button--outline" type="button">Outline</button>
+      <button class="s2-Button s2-Button--secondary" type="button" disabled>Disabled</button>
+    </div>
+    <div class="gal-row">
+      <button class="s2-Button s2-Button--secondary s2-Button--S" type="button">Small S</button>
+      <button class="s2-Button s2-Button--secondary" type="button">Medium M</button>
+      <button class="s2-Button s2-Button--secondary s2-Button--L" type="button">Large L</button>
+      <button class="s2-Button s2-Button--accent" type="button">${icon("play", 16)} Generate</button>
+    </div>
+    <h2>ActionButton and Tooltip</h2>
+    <div class="gal-row">
+      <button class="s2-ActionButton s2-Tooltip" type="button" data-tooltip="Undo" aria-label="Undo">${icon("undo", 16)}</button>
+      <button class="s2-ActionButton s2-ActionButton--secondary s2-Tooltip" type="button" data-tooltip="Fit graph" aria-label="Fit">${icon("screen-full", 16)}</button>
+      <button class="s2-ActionButton s2-ActionButton--accent s2-Tooltip" type="button" data-tooltip="Accent action" aria-label="Add">${icon("plus", 16)}</button>
+      <button class="s2-ActionButton" type="button" disabled aria-label="Disabled action">${icon("gear", 16)}</button>
+      <button class="s2-ActionButton s2-ActionButton--S s2-Tooltip" type="button" data-tooltip="Small action" aria-label="Small">${icon("sync", 16)}</button>
+    </div>
+    <h2>TextField, SearchField, NumberField, Picker</h2>
+    <div class="gal-grid">
+      <input class="s2-TextField" type="text" value="Terrane" aria-label="Text field">
+      <input class="s2-SearchField" type="search" placeholder="Filter layers" aria-label="Search field">
+      <input class="s2-NumberField" type="number" value="256" aria-label="Number field">
+      <div class="s2-Picker"><select class="s2-Picker-input" aria-label="Picker"><option>Alpine</option><option>Island</option><option>Canyon</option></select></div>
+      <input class="s2-TextField" type="text" value="Disabled" disabled aria-label="Disabled text field">
+      <div class="s2-Picker"><select class="s2-Picker-input" aria-label="Disabled picker" disabled><option>Disabled</option></select></div>
+    </div>
+    <h2>Slider</h2>
+    <div class="gal-stack">
+      <input class="s2-Slider" type="range" min="0" max="100" value="35" style="--s2-slider-fill: 35%" aria-label="Slider">
+      <input class="s2-Slider" type="range" min="0" max="100" value="70" style="--s2-slider-fill: 70%" aria-label="Slider 70">
+      <input class="s2-Slider" type="range" min="0" max="100" value="50" disabled aria-label="Disabled slider">
+    </div>
+    <h2>Tabs, Switch, Checkbox</h2>
+    <div class="gal-row">
+      <div class="s2-Tabs" role="tablist">
+        <button class="s2-Tab" role="tab" aria-selected="true" type="button">Terrain</button>
+        <button class="s2-Tab" role="tab" aria-selected="false" type="button">Map</button>
+        <button class="s2-Tab" role="tab" aria-selected="false" type="button">Mesh</button>
+      </div>
+      <input class="s2-Switch" type="checkbox" checked aria-label="Switch on">
+      <input class="s2-Switch" type="checkbox" aria-label="Switch off">
+      <input class="s2-Switch" type="checkbox" disabled aria-label="Switch disabled">
+    </div>
+    <div class="gal-row">
+      <input class="s2-Checkbox" type="checkbox" checked aria-label="Checkbox on">
+      <input class="s2-Checkbox" type="checkbox" aria-label="Checkbox off">
+      <input class="s2-Checkbox" type="checkbox" disabled aria-label="Checkbox disabled">
+      <button class="s2-Link" type="button">Link button</button>
+    </div>
+    <h2>Section / Disclosure, Card, InlineAlert, StatusLight</h2>
+    <div class="gal-grid">
+      <div>
+        <div class="s2-Section">
+          <div class="s2-Section-header">${icon("image", 16)} Terrain source</div>
+          <p class="s2-Section-note">Sections group related fields under one heading.</p>
+          <div class="s2-Field">
+            <div class="s2-Field-head"><label class="s2-Field-label" for="g-${mode}-freq">Frequency</label><span class="s2-Field-hint">cycles across the tile</span></div>
+            <div class="s2-Field-controls">
+              <input class="s2-Slider" type="range" min="0.5" max="12" step="0.1" value="3" style="--s2-slider-fill: 21.7%" id="g-${mode}-freq" aria-label="Frequency">
+              <input class="s2-NumberField" type="number" min="0.5" max="12" step="0.1" value="3" aria-label="Frequency value">
+            </div>
+          </div>
+          <div class="s2-Field-row"><label for="g-${mode}-thermal">Run thermal erosion</label><input class="s2-Switch" type="checkbox" id="g-${mode}-thermal" checked></div>
+        </div>
+      </div>
+      <div class="gal-stack">
+        <button class="s2-Card" type="button" aria-selected="true">
+          <span class="s2-Card-thumbnail">${icon("image", 16)}</span>
+          <span class="s2-Card-body"><span class="s2-Card-title">Generate</span><span class="s2-Card-detail">Presets and custom generators</span><span class="s2-Card-detail">alpine · 256×256 · seed 7</span></span>
+        </button>
+        <button class="s2-Card" type="button" aria-selected="false">
+          <span class="s2-Card-thumbnail">${icon("zap", 16)}</span>
+          <span class="s2-Card-body"><span class="s2-Card-title">Erosion</span><span class="s2-Card-detail">Hydraulic and thermal droplets</span><span class="s2-Card-detail">not run yet</span></span>
+        </button>
+        <div class="s2-InlineAlert"><strong>InlineAlert:</strong> a quiet well for reports and status.</div>
+        <div class="gal-row">
+          <span class="s2-StatusLight s2-StatusLight--positive"><span class="s2-StatusLight-dot"></span>positive</span>
+          <span class="s2-StatusLight s2-StatusLight--notice"><span class="s2-StatusLight-dot"></span>notice</span>
+          <span class="s2-StatusLight s2-StatusLight--negative"><span class="s2-StatusLight-dot"></span>negative</span>
+          <span class="s2-StatusLight s2-StatusLight--info"><span class="s2-StatusLight-dot"></span>informative</span>
+        </div>
+      </div>
+    </div>
+    <h2>Scrollbar, Dialog, Toast</h2>
+    <div class="gal-grid">
+      <div class="s2-scroll gal-scroll">
+        <p>Scrollable region with S2 scrollbar styling.</p>
+        <p>Row one.</p><p>Row two.</p><p>Row three.</p><p>Row four.</p><p>Row five.</p>
+      </div>
+      <div class="s2-Dialog">
+        <div class="s2-Dialog-header">
+          <h2 class="s2-Dialog-title">${icon("info", 16)} Dialog title</h2>
+          <button class="s2-ActionButton s2-CloseButton" type="button" aria-label="Close">${icon("x", 16)}</button>
+        </div>
+        <div class="s2-Dialog-body">Dialog body text on the layer-2 surface with the S2 radius and shadow.</div>
+      </div>
+    </div>
+    <div class="gal-row">
+      <span class="s2-Toast" style="position: static; transform: none;">Toast message</span>
+      <button class="s2-Button s2-Button--secondary" type="button" autofocus>Focus ring (Tab)</button>
+    </div>`;
+}
+for (const mode of ["dark", "light"]) document.getElementById("gallery-" + mode).innerHTML = pane(mode);
+</script>
+</body>
+</html>

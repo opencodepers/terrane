@@ -9,6 +9,7 @@ on:
     branches: [main]
     paths:
       - "web/**"
+      - "tools/spectrum2/**"
       - "crates/terrane-web/**"
       - "crates/terrane-core/**"
       - "Cargo.toml"
@@ -52,6 +53,13 @@ jobs:
       - name: Install web dependencies
         working-directory: web
         run: npm ci --no-audit --no-fund
+
+      - name: Install the pinned Spectrum 2 token generator
+        working-directory: tools/spectrum2
+        run: npm ci --no-audit --no-fund
+
+      - name: Spectrum 2 check
+        run: node web/scripts/check-spectrum2.mjs
 
       - name: Build the browser app
         run: node web/scripts/build-web.mjs

@@ -166,7 +166,33 @@ The Prompt panel follows the same surfaces and typography.
   connection counts and every wrapped step. The `editor-prompt.png` showcase
   snapshot shows an unapplied offline mountain-and-river proposal.
 
-## Editor look (v1.1.0): GitHub Primer
+## Editor look (v1.3.1): Adobe Spectrum 2
+
+Terrane 1.3.1 replaces the Primer theme with Adobe Spectrum 2 on desktop and
+web. See [SPECTRUM2.md](SPECTRUM2.md) and [DESIGN_AUDIT.md](DESIGN_AUDIT.md).
+
+- **Tokens.** `tools/spectrum2/generate.mjs` reads the pinned
+  `@adobe/spectrum-tokens` 15.9.1 JSON and writes `web/src/spectrum-tokens.css`
+  (2736 custom properties) and `crates/terrane-app/src/spectrum_tokens.rs`
+  (2736 constants). `crates/terrane-app/src/theme.rs` maps every role to one S2
+  light/dark semantic token; spacing, radii, type sizes, line height and motion
+  come from S2 global tokens.
+- **Web components.** Every control is an S2 component: Button, ActionButton,
+  Slider, NumberField, TextField, SearchField, Picker, Tabs, Switch, Checkbox,
+  Tooltip, Card, Section, InlineAlert, StatusLight, Toast, Dialog,
+  CloseButton, Link, Divider, scrollbar and focus ring (full table in
+  SPECTRUM2.md). The layout follows 25tonsna's mockup.
+- **Fonts.** Stack: Adobe Clean (licensed, not bundled) → Source Sans 3 →
+  Inter. Source Sans 3 and Inter are self-hosted with their OFL files; Source
+  Sans 3 draws on machines without Adobe Clean.
+- **Desktop.** The winit + wgpu editor draws with the generated S2 tokens and
+  Source Sans 3; its widget geometry is not yet rebuilt to S2 component specs
+  (listed in SPECTRUM2.md). The desktop showcase snapshots were not
+  re-captured in 1.3.1.
+- **Checks.** `web/scripts/check-spectrum2.mjs` fails on stale token files,
+  hard-coded colours/sizes/spacing and unstyled interactive controls.
+
+## Editor look (v1.1.0): GitHub Primer (replaced in 1.3.1)
 
 Terrane 1.1.0 replaces the hand-rolled editor chrome with GitHub Primer while
 keeping the Meridian palette for terrain, maps and renders.
@@ -201,7 +227,7 @@ keeping the Meridian palette for terrain, maps and renders.
   an R8 atlas bound as a texture. Tools, file actions, node kinds, panel
   buttons, the theme toggle and status icons all draw Octicons; there are no
   typed glyphs or emoji as icons.
-- **Snapshots.** `editor.png`, `editor-graph.png`, `editor-min.png`,
+- **Snapshots (1.1.0 era, Primer; not re-captured in 1.3.1).** `editor.png`, `editor-graph.png`, `editor-min.png`,
   `editor-mask.png`, `editor-splat.png`, `editor-texture.png`,
   `editor-textured.png`, `editor-river.png`, `editor-road.png`,
   `editor-objects.png`, `editor-prompt.png`, `editor-full-node-set.png`,

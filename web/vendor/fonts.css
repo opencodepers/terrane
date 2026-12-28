@@ -1,18 +1,22 @@
-/* Local copies of the GitHub system-stack fonts used on Linux.
-   Noto Sans and Noto Sans Mono are SIL OFL 1.1 fonts. */
+/* Self-hosted free fonts for Terrane. Both are licensed under the SIL Open
+   Font License 1.1 (licence files sit next to the font files).
+   The S2 font stack in src/app.css asks for Adobe Clean first (used where the
+   machine has it installed, because Adobe Clean is a licensed font that is not
+   bundled), then Source Sans 3, then Inter. On a machine without Adobe Clean,
+   Source Sans 3 draws the UI and Inter is the fallback. */
+
 @font-face {
-  font-family: "Noto Sans";
-  src: url("./fonts/NotoSans.ttf") format("truetype");
-  font-weight: 100 900;
-  font-stretch: 62.5% 100%;
+  font-family: "Source Sans 3";
+  src: url("fonts/SourceSans3-latin-var.woff2") format("woff2");
+  font-weight: 300 900;
   font-style: normal;
-  font-display: block;
+  font-display: swap;
 }
+
 @font-face {
-  font-family: "Noto Sans Mono";
-  src: url("./fonts/NotoSansMono.ttf") format("truetype");
+  font-family: "Inter";
+  src: url("fonts/Inter-latin-var.woff2") format("woff2");
   font-weight: 100 900;
-  font-stretch: 62.5% 100%;
   font-style: normal;
-  font-display: block;
+  font-display: swap;
 }
