@@ -5,6 +5,62 @@ A visual audit of every Terrane screen in the web build (1440×900 desktop and
 app changes that could be checked from this machine. Images are in
 `docs/measurements/`.
 
+## Design-system turn, v1.3.2 (2026-12-28)
+
+Second audit pass, run before any v1.4.0 feature work on both surfaces: the
+merged Chrome-free web build at 1440×900 and 390×844, dark and light,
+comfortable and compact; and the desktop app rendered through its real
+offscreen wgpu path (`terrane-app --snapshot` / `--workbench`, lavapipe
+Vulkan) at 1440×1140 and 1440×900, dark and light, comfortable and compact.
+Images: `docs/measurements/before-*.png` (web before), `docs/measurements/
+app-*.png` and `docs/measurements/workbench-*.png` (after).
+
+### Defects found in the first pass and fixed this turn
+
+| # | Defect (screen) | Cause | Fix in tokens / primitives | Evidence |
+|---|---|---|---|---|
+| 1 | Web graph node title and sub-label printed on top of each other and clipped at the card edge (all 5 nodes, desktop and mobile) | `drawGraph` drew a fixed 44 px card with title baseline and sub baseline 14 px apart, no measurement, no ellipsis | `node_card` geometry: 52 px card, reserved title row (baseline 19) and sub row (baseline 38), measured `fitSvgText` ellipsis in Source Sans 3 metrics, full text in `<title>` tooltip, `.s2-NodeCard` class on the SVG group | `before-desktop-dark-1440.png` → `app-desktop-1440-dark.png` |
+| 2 | Banner "What works and what is missing" link had an 18 px hit height | Inline link with no minimum | `.s2-Link` + `.tw-banner-link { min-height: var(--t2-control-height-small) }` | web scan: no small targets |
+| 3 | Status copy read "presets::preset" (a Rust path leaked into UI copy) | Copy text typed in `app.js` | Plain sentence; same wording as panel description | `app-desktop-1440-dark.png` |
+| 4 | Mobile canvas hint clipped (381 > 374 px) and later hidden under the floating action bar | `white-space: nowrap` and fixed bottom offset | Wraps on phones and sits above the bar: `bottom: calc(var(--t2-control-height-large) + var(--t2-gap-l))` | `app-mobile-390-dark.png` |
+| 5 | Gallery Switch / Checkbox specimens had 16 px hit targets | Bare inputs, no label row | Wrapped in `.s2-SwitchField` / `.s2-CheckboxField` label rows (full control-height row toggles); gallery scripted rows too | `gallery-desktop-1440.png`; scan clean |
+| 6 | Web workbench header note pushed the page sideways at 390 px (665 > 390) | `.s2-PanelHeader-note { white-space: nowrap }` in a flex row | Narrow rule: header wraps, note wraps under the title | workbench mobile scan: no sideways scroll |
+| 7 | `--t3-node-width` resolved to `control-height-large` (40 px); NodeCard specimens collapsed and wrapped letter by letter | Tier 3 map pointed at the wrong Tier 2 name | Tier 2 `node-width` from Tier 1 `size-1400` (240 px, both densities); Tier 3 `node-width` → `t2:node-width` | NodeCards in `workbench-*.png` |
+| 8 | Desktop workbench: slider value "0.42" collided with the next slider's "Radius" label; picker/combobox had no specimen; dialog and split pane fell off the 1000 px snapshot | Two sliders in one 220 px row; workbench height fixed at 1000 | Three-row field specimen (slider + number field, slider + picker, disabled slider + open combobox); `section` heading primitive; snapshot 1440×1140 | `workbench-dark-comfortable.png`, `workbench-light-compact.png` |
+
+### Defects carried from the 1.3.1 audit and fixed this turn (desktop)
+
+| Defect | Fix | Evidence |
+|---|---|---|
+| Top bar compact buttons clipped ("Sh…", "Pr…", "Re…", "Ex…") | `primitives::button` with measured label, adaptive padding, truncation with tooltip; compact width drops labels to icon-only with tooltips | `app-dark-1440.png` |
+| Buttons not S2 pill (rectangular radius) | `--t3-button-radius` (pill) and `--t3-button-height` per density, focus ring on every state | `workbench-*.png` |
+| No focus rings on desktop controls | `focus_ring` from `--t2-focus-ring`, `--t2-focus-width`, `--t2-focus-gap` in button, icon button, text/number field, slider, switch, checkbox, tabs, segmented, cards, node card, disclosure | workbench focus column |
+| Node graph legend overlapped the Output node | Canvas height reserves a 24 px legend strip (`--t2-row-height`); nodes clamp inside the canvas | `app-dark-1440.png` |
+| Nodes clipped at the canvas edge | `node_rect` clamps x/y into the canvas rect | `app-dark-1440.png` |
+| Sliders 8 px hit height; "Node graph" heading collided with the Strength slider | Slider rows are 32 px (`--t3-slider-row`); label row reserved in `slider` primitive | `workbench-*.png` |
+| Top bar had the old file-info block | `project_block` primitive (project name over detail `{}x{} v{} undo {} redo {}`) | `app-dark-1440.png` |
+| No desktop snapshot tests | `workbench_snapshot.rs`: six goldens (workbench × 4, app dark/light 1440) on the real offscreen wgpu path, tolerance mean < 3.0 and changed pixels < 2% | `cargo test -p terrane-app --locked --test workbench_snapshot` |
+
+### Still open, listed plainly
+
+- Old desktop panels in `main.rs` / `editor.rs` (materials, objects, maps,
+  export dialogs, masks) are still drawn by the original immediate-mode code.
+  They take S2 colours and spacing from `theme.rs` and pass the no-hard-coded-
+  colour check, but their anatomy is not yet rebuilt from `primitives.rs`.
+- Desktop text atlas is ASCII-only, so "·", "×" and "—" render as "?" on
+  desktop; desktop strings use "|", "x" and "-". Web shows the real glyphs.
+- The desktop app itself still uses its old select drawing; `picker`,
+  `combobox` and `section` exist as primitives and in the workbench, but no
+  desktop panel calls them yet.
+- Desktop workbench: the "Empty state and loading state" caption is drawn
+  below the specimens (cosmetic order), and the workbench is a fixed 1440×1140
+  specimen, not a live interactive screen.
+- Web SVG node truncation uses a fixed 12 px Source Sans 3 measurement; it does
+  not change with density (the card height does not either in the SVG graph).
+- No hardware GPU (lavapipe / SwiftShader only), no Mac, no real phones; mobile
+  is emulated at 390×844 in Chromium only. Adobe Clean is not installed, so
+  screenshots show Source Sans 3.
+
 Method: the app and the gallery were driven in headless Chromium (Playwright)
 with the real wasm core, at 1440×900 and 390×844, in dark and light; each
 state was screenshotted and compared against the S2 component specs and the

@@ -295,6 +295,8 @@ const TIER2_SIZES = {
   "font-small": "detail-size-s",
   "font-label": "detail-size-m",
   "font-title": "heading-size-xs",
+  // Node card width: one fixed width at both densities (Tier 1 size-1400).
+  "node-width": "size-1400",
 };
 const TIER2_PLAIN = {
   "line-ui": "body-line-height",
@@ -357,7 +359,7 @@ const TIER3 = {
   "statusbar-height": "t2:control-height",
   "statusbar-pad-x": "t2:pad-panel",
   "statusbar-font": "t2:font-small",
-  "node-width": "t2:control-height-large",
+  "node-width": "t2:node-width",
   "node-title-row": "t2:label-row",
   "node-sub-row": "t2:label-row",
   "node-pad-x": "t2:gap-l",

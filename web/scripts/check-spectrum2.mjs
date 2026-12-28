@@ -179,7 +179,7 @@ for (const r of ["button-height", "button-radius", "iconbutton-size", "node-titl
 }
 if (!tierCss.includes('[data-density="compact"]')) tierProblems.push("CSS has no compact density block");
 if (!tierCss.includes("prefers-reduced-motion: reduce")) tierProblems.push("CSS has no reduced-motion block");
-for (const c of ["TIER2_COLOUR_COUNT: usize = 47", "TIER2_SIZE_COUNT: usize = 35", "TIER3_COUNT: usize = 79"]) {
+for (const c of ["TIER2_COLOUR_COUNT: usize = 47", "TIER2_SIZE_COUNT: usize = 36", "TIER3_COUNT: usize = 79"]) {
   if (!tierRs.includes(c)) tierProblems.push(`Rust token file missing ${c}`);
 }
 if (!/pub const T2_SURFACE_BASE/.test(tierRs)) tierProblems.push("Rust token file has no Tier 2 colour constants");

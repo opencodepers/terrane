@@ -12,8 +12,8 @@
 ## Try it in your browser
 
 **Live web app:** <https://opencodepers.github.io/terrane/> — free, no account,
-no install. It runs this repository's own `terrane-core` 1.3.0 compiled to
-WebAssembly (1,208,375 bytes) and draws with WebGL 2 (WebGL 1 fallback with
+no install. It runs this repository's own `terrane-core` 1.3.2 compiled to
+WebAssembly and draws with WebGL 2 (WebGL 1 fallback with
 `?gl=1`): the real generators, hydraulic and thermal erosion, brush edits with
 undo/redo, map layers, mesh views, PNG/OBJ/STL export and `.terrane` project
 save/open. Build steps and the honest missing list: [web/README.md](web/README.md).
@@ -23,8 +23,11 @@ save/open. Build steps and the honest missing list: [web/README.md](web/README.m
 ![Terrane Web on a phone in the light theme](web/checks/phone-light-390.png)
 
 `node web/scripts/check-web.mjs` drives headless Chromium with real pointer,
-keyboard and download events at 1440 and 390 px, dark and light, plus WebGL 1:
-30 checks, all passing. Screenshots and the JSON report are in
+keyboard and download events at 1440 and 390 px, dark and light, plus WebGL 1.
+The Spectrum 2 workbench (every primitive, every state, dark and light,
+comfortable and compact) is `web/workbench.html` on web and
+`terrane-app --workbench OUT.png` on desktop; screenshots are in
+[docs/measurements/](docs/measurements/). Screenshots and the JSON report are in
 [web/checks/](web/checks/report.json). See
 [docs/releases/web-1.3.0-web.1.md](docs/releases/web-1.3.0-web.1.md) for the
 numbers from this machine. The browser build has no feature parity with the

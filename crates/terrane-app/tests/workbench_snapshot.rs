@@ -29,7 +29,7 @@ const CASES: &[Case] = &[
         name: "workbench-dark-comfortable",
         args: &["--workbench", "--theme", "dark", "--density", "comfortable"],
         width: 1440,
-        height: 1000,
+        height: 1140,
     },
     Case {
         name: "workbench-light-comfortable",
@@ -41,19 +41,19 @@ const CASES: &[Case] = &[
             "comfortable",
         ],
         width: 1440,
-        height: 1000,
+        height: 1140,
     },
     Case {
         name: "workbench-dark-compact",
         args: &["--workbench", "--theme", "dark", "--density", "compact"],
         width: 1440,
-        height: 1000,
+        height: 1140,
     },
     Case {
         name: "workbench-light-compact",
         args: &["--workbench", "--theme", "light", "--density", "compact"],
         width: 1440,
-        height: 1000,
+        height: 1140,
     },
     Case {
         name: "app-dark-1440",

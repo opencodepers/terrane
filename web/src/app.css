@@ -360,7 +360,8 @@ button, input, select, textarea { font-family: inherit; }
   .tw-graph-canvas { flex: none; height: calc(var(--s2-spacing-1000) * 3.5); }
   .tw-status-item { white-space: normal; }
   .tw-banner-text { white-space: normal; }
-  .tw-canvas-hint { white-space: normal; }
+  /* Mobile: the hint wraps and sits above the floating action bar. */
+  .tw-canvas-hint { white-space: normal; bottom: calc(var(--t2-control-height-large) + var(--t2-gap-l)); }
   .tw-graph-canvas { height: calc(var(--s2-spacing-1000) * 4); }
   .tw-project-block { display: none; }
   .tw-topbar { flex-wrap: wrap; }

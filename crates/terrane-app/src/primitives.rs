@@ -2695,7 +2695,7 @@ pub fn workbench(ui: &mut UiRenderer, t: &Theme, m: &Metrics, s: f32, lw: f32, l
     toolbar(ui, t, m, s, pad, sb_y, bar_w, m.control_height);
     let mut sx = pad + m.gap_l;
     for text in [
-        "Terrane core 1.3.1",
+        "Terrane core 1.3.2",
         "grid 512x512",
         "backend WebGL 2",
         "local save | slot 1",

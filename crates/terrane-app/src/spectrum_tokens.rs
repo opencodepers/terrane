@@ -4461,7 +4461,7 @@ pub const S2_WINDOW_TO_EDGE: f32 = 40.0; // 40px
 /// Number of Tier 2 semantic colour roles.
 pub const TIER2_COLOUR_COUNT: usize = 47;
 /// Number of Tier 2 density sizes.
-pub const TIER2_SIZE_COUNT: usize = 35;
+pub const TIER2_SIZE_COUNT: usize = 36;
 /// Number of Tier 3 component tokens.
 pub const TIER3_COUNT: usize = 79;
 pub const T2_SURFACE_BASE_LIGHT: [u8; 4] = [255, 255, 255, 255]; // rgb(255, 255, 255)
@@ -4630,6 +4630,8 @@ pub const T2_FONT_LABEL: f32 = 14.0; // font-label (comfortable)
 pub const T2_FONT_LABEL_COMPACT: f32 = 14.0; // font-label (compact)
 pub const T2_FONT_TITLE: f32 = 18.0; // font-title (comfortable)
 pub const T2_FONT_TITLE_COMPACT: f32 = 18.0; // font-title (compact)
+pub const T2_NODE_WIDTH: f32 = 240.0; // node-width (comfortable)
+pub const T2_NODE_WIDTH_COMPACT: f32 = 240.0; // node-width (compact)
 pub const T2_LINE_UI: f32 = 1.5; // line-ui
 pub const T2_LINE_TIGHT: f32 = 1.3; // line-tight
 
@@ -4740,8 +4742,8 @@ pub const T3_STATUSBAR_PAD_X: f32 = 12.0; // statusbar-pad-x (comfortable)
 pub const T3_STATUSBAR_PAD_X_COMPACT: f32 = 8.0; // statusbar-pad-x (compact)
 pub const T3_STATUSBAR_FONT: f32 = 12.0; // statusbar-font (comfortable)
 pub const T3_STATUSBAR_FONT_COMPACT: f32 = 12.0; // statusbar-font (compact)
-pub const T3_NODE_WIDTH: f32 = 40.0; // node-width (comfortable)
-pub const T3_NODE_WIDTH_COMPACT: f32 = 32.0; // node-width (compact)
+pub const T3_NODE_WIDTH: f32 = 240.0; // node-width (comfortable)
+pub const T3_NODE_WIDTH_COMPACT: f32 = 240.0; // node-width (compact)
 pub const T3_NODE_TITLE_ROW: f32 = 24.0; // node-title-row (comfortable)
 pub const T3_NODE_TITLE_ROW_COMPACT: f32 = 20.0; // node-title-row (compact)
 pub const T3_NODE_SUB_ROW: f32 = 24.0; // node-sub-row (comfortable)

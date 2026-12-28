@@ -175,7 +175,7 @@ function pane(mode, density) {
         <span class="s2-Divider" aria-hidden="true"></span>
         <div class="s2-Toolbar-group"><button class="s2-ActionButton s2-ActionButton--S" type="button" aria-label="Undo" disabled>${icon("undo", 16)}</button><button class="s2-ActionButton s2-ActionButton--S" type="button" aria-label="Redo" disabled>${icon("redo", 16)}</button><button class="s2-Button s2-Button--accent s2-Button--S" type="button">${icon("play", 16)}Generate</button></div>
       </div>
-      <div class="s2-StatusBar"><span class="s2-StatusBar-item">Terrane core 1.3.1</span><span class="s2-StatusBar-item">grid 512x512</span><span class="s2-StatusBar-item">renderer WebGL 2</span><span class="s2-StatusBar-item">local save | slot 1</span><span class="s2-StatusBar-item">step <b>12</b> ms</span><span class="s2-StatusBar-item">limits: grid 64-2048 | 1,024 MiB budget</span></div>
+      <div class="s2-StatusBar"><span class="s2-StatusBar-item">Terrane core 1.3.2</span><span class="s2-StatusBar-item">grid 512x512</span><span class="s2-StatusBar-item">renderer WebGL 2</span><span class="s2-StatusBar-item">local save | slot 1</span><span class="s2-StatusBar-item">step <b>12</b> ms</span><span class="s2-StatusBar-item">limits: grid 64-2048 | 1,024 MiB budget</span></div>
     </div>
 
     <div class="wb-sec"><h3 class="wb-sec-title">Toast, Tooltip, InlineAlert, Dialog, SplitPane</h3>

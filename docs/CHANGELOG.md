@@ -5,6 +5,66 @@ All notable changes to Terrane are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 Terrane uses [Semantic Versioning](https://semver.org/).
 
+## [1.3.2] and [1.3.0-web.12] - 2026-12-28
+
+**Design system turn:** token tiers, shared primitives, workbench on both
+surfaces, image snapshot tests. No new roadmap features.
+
+### Added
+
+- Token tiers in `tools/spectrum2/generate.mjs` (still pinned
+  `@adobe/spectrum-tokens` 15.9.1, motion from `@react-spectrum/s2` 1.9.0):
+  **Tier 2** 47 semantic colour roles, 36 sizes (comfortable and compact) and
+  2 plain line-heights; **Tier 3** 79 component tokens. Emitted as `--t2-*`,
+  `--t3-*`, `[data-density="compact"]`, `prefers-reduced-motion: reduce`
+  zeroing of duration tokens, and Rust `T2_*`/`T3_*` constants with
+  `TIER2_COLOUR_COUNT`, `TIER2_SIZE_COUNT`, `TIER3_COUNT`.
+- Shared primitives by name on web (`web/src/s2.css`) and desktop
+  (`crates/terrane-app/src/primitives.rs`): button, icon button, tabs,
+  segmented control, slider (with value/number field), number field, text
+  field, picker, combobox, switch, checkbox, tooltip, section, disclosure,
+  split pane, table, badge, toast, dialog, scrollable list (layer card),
+  status bar, toolbar, panel header, node card, project block. Each measures
+  its text, reserves label rows, truncates with a tooltip and uses token
+  spacing/sizes only.
+- Workbench: desktop `terrane-app --workbench OUT.png [--theme dark|light]
+  [--density comfortable|compact]` (1440×1140); web `web/workbench.html` with
+  four panes and `web/src/workbench.js` + `workbench.css`.
+- Desktop image snapshot tests `crates/terrane-app/tests/workbench_snapshot.rs`
+  with six goldens in `crates/terrane-app/tests/golden/` (workbench dark/light
+  × comfortable/compact, app dark/light 1440×900) rendered through the real
+  offscreen wgpu path; CI adds a "Desktop layout snapshot goldens" step that
+  requires a Vulkan adapter.
+- `web/scripts/check-spectrum2.mjs` adds checks for Tier 2/3 tokens in both
+  outputs, no hard-coded colour in desktop UI sources, primitive token use,
+  workbench coverage of all 24 primitives and states on both platforms, and
+  golden presence.
+- `docs/measurements/workbench-*.png`, `workbench-web-*.png`, refreshed app,
+  gallery and before/after images.
+- Audit gate rule in `AGENTS.md` and `docs/ROADMAP.md`.
+
+### Changed
+
+- **Desktop:** top bar uses the button primitive (pill, measured label,
+  icon-only compact mode with tooltips) and the project block primitive;
+  graph panel header, node cards, node rows and port offsets, legend strip,
+  sliders and hit rows come from primitives; nodes clamp inside the graph
+  canvas. New `--workbench` and `--density` arguments.
+- **Web:** graph nodes use measured truncation in reserved rows with a
+  `<title>` tooltip and `s2-NodeCard`; top bar/status bar/panels use
+  `s2-Toolbar`, `s2-StatusBar`, `s2-PanelHeader`; density toggle button
+  (`terrane-web-density`, `data-density`); status copy fix; mobile hint wrap
+  and placement above the floating bar; banner link hit height; gallery
+  Switch/Checkbox label rows; workbench link in the status dialog.
+- `docs/DESIGN_AUDIT.md`, `docs/SPECTRUM2.md`, `README.md`, `docs/ROADMAP.md`
+  updated; versions 1.3.2 and web 1.3.0-web.12.
+
+### Still open
+
+- Old desktop panels (materials, objects, maps, export dialogs) still use the
+  original immediate-mode drawing on S2 tokens; desktop text atlas is
+  ASCII-only; no hardware GPU/Mac/real phones.
+
 ## [1.3.1] and [1.3.0-web.11] - 2026-12-28
 
 **Adobe Spectrum 2 rebuild (design turn)** on desktop and web, with a full
