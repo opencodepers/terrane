@@ -143,7 +143,7 @@ try {
     st0.coreVersion === "1.3.2" && st0.backend === "WebGL 2" && st0.gridW === 256 && st0.cells === 65536 && st0.wasmBytes > 500000,
     `core ${st0.coreVersion}, wasm ${st0.wasmBytes} bytes, ${st0.backend}, ${st0.gridW}×${st0.gridH}, cells ${st0.cells}`);
   ok("status line names solver version, grid, renderer backend and limits",
-    /Terrane core 1\.3\.1/.test(statusLine) && /256×256/.test(statusLine) && /WebGL 2/.test(statusLine) && /limits: grid 64–2048/.test(statusLine) && /Web Worker/.test(statusLine) && /named local save slots in IndexedDB \(512 MiB budget each, separate snapshots\)/.test(statusLine),
+    /Terrane core 1\.3\.2/.test(statusLine) && /256×256/.test(statusLine) && /WebGL 2/.test(statusLine) && /limits: grid 64–2048/.test(statusLine) && /Web Worker/.test(statusLine) && /named local save slots in IndexedDB \(512 MiB budget each, separate snapshots\)/.test(statusLine),
     statusLine.replace(/\s+/g, " ").slice(0, 240));
   ok("terrain viewport draws real pixels", px0 && px0.mean > 4 && px0.bright > 100, px0 ? `mean ${px0.mean.toFixed(2)}, bright ${px0.bright} of ${px0.width}×${px0.height}` : "no pixels");
   await page.screenshot({ path: path.join(CHECKS, "desktop-dark-1440.png") });
