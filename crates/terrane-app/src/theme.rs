@@ -298,6 +298,7 @@ impl Theme {
         }
     }
     /// True for the light scheme.
+    #[allow(dead_code)]
     pub fn is_light(&self) -> bool {
         self.mode == ThemeMode::Light
     }
