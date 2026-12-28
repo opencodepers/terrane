@@ -1,6 +1,8 @@
 # Roadmap
 
-Terrane ships in small, honest releases. Each release is cut only when its list
+Terrane ships in small, honest releases.
+
+The detailed [terrain feature and surface parity ledger](PARITY.md) records desktop/browser/CLI/MCP, tile-worker, project-format and interchange coverage with evidence requirements. Each release is cut only when its list
 is implemented, tested, measured and documented. Dates are not promised.
 
 
