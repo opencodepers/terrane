@@ -26,4 +26,7 @@ format is unchanged, the 512 MiB per-slot budget, the 1,024 MiB grid budget and 
 ## Sizes
 
 - Local release wasm: **1,400,723 bytes** (1,367.9 KB).
-- Live Pages wasm: recorded in `docs/CHANGELOG.md` after the Pages deploy.
+- Live Pages wasm: **1,399,483 bytes** (1,366.7 KB), SHA-256
+  `8cb756e7a72997984dfed550a9fa64ff6ebb51a3277b1fccfb0fa3bd96273d9b`
+  (`https://opencodepers.github.io/terrane/build.json`, version 1.3.0-web.11,
+  core 1.3.1, commit 173a2e6).
