@@ -1777,6 +1777,17 @@ try {
       Boolean(mm) && expectPeak > 1024 && Number(mm[1]) === expectPeak && Number(mm[3]) === heldMiB && Number(mm[4]) === 65 && (lastExportMiB === 0 || lastExportMiB === 64)
         && /Nothing was allocated/.test(maskRefused) && ma.aux.masks.length === heldMiB / 64 && ma.aux.maskBytes === heldMiB * 1024 * 1024,
       `"${(maskRefused || "").slice(0, 200)}"; masks held ${ma.aux.masks.length} (${ma.aux.maskBytes} bytes), ${heldMiB} MiB`);
+    // A 4096² session with a mask layer must not start encoding a part (its
+    // working copy would take the page past the 1,024 MiB budget and crash): the
+    // local save is refused before encoding with a clear message.
+    let bp = { state: "pending", msg: "" };
+    try {
+      await bpage.waitForFunction(() => { const st = window.__terrane.status(); return st.persist.state === "error" || st.persist.state === "refused" || /local save refused before encoding/.test(st.message); }, null, { timeout: 30000 });
+      bp = await bpage.evaluate(() => ({ state: window.__terrane.status().persist.state, msg: window.__terrane.status().message }));
+    } catch (e) { bp = { state: "timeout", msg: String(e.message || e).slice(0, 120) }; }
+    ok("4096² local save with a mask layer is refused before encoding, keeping the page alive",
+      /local save refused before encoding/.test(bp.msg) && /memory budget/.test(bp.msg) && /last saved session in this slot is kept/.test(bp.msg),
+      `persist ${bp.state}: "${bp.msg.slice(0, 170)}"`);
     // Splat assignment needs 4 planes x 64 MiB = 256 MiB more: refused before allocating.
     await bpage.selectOption("#splat-material", "rock");
     await clickAndWait("#btn-splat-assign", () => { const st = window.__terrane.status(); return !st.busy && /splat assign refused/.test(st.aux.lastRefused); });
