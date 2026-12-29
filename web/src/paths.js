@@ -115,6 +115,9 @@ async function syncPaths(ctx) {
   try {
     const res = await engine.paths({ action: "set", ...completePaths() });
     paths.masks = res.masks || paths.masks;
+    // The worker snapshots the project when paths change; keep the undo/redo
+    // counts in the page state so the Undo button is enabled after an edit.
+    if (res && typeof res.undo === "number") ctx.state.stats = res;
     ctx.updateReadoutNow();
     return res;
   } catch (err) {
