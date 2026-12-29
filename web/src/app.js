@@ -1059,7 +1059,10 @@ async function persistNow() {
     const plan = await state.engine.sessionPlan();
     if (!plan || !plan.fits) {
       const need = `${Number((Number(plan ? plan.totalBytes : 0) / MB).toFixed(1)).toLocaleString("en-US")} MiB`;
-      throw new Error(`local save refused before encoding: ${need} needed for ${plan ? plan.undo : 0} undo and ${plan ? plan.redo : 0} redo snapshots, above the ${SLOT_BUDGET_BYTES >> 20} MiB per-slot budget; nothing was written and the last saved session in this slot is kept`);
+      const why = plan && plan.memoryRefused
+        ? `with masks/splat held, the ${need} working copy takes the browser past the 1,024 MiB resident memory budget at this grid; export .terrane or use a smaller grid`
+        : `above the ${SLOT_BUDGET_BYTES >> 20} MiB per-slot budget`;
+      throw new Error(`local save refused before encoding: ${need} needed for ${plan ? plan.undo : 0} undo and ${plan ? plan.redo : 0} redo snapshots, ${why}; nothing was written and the last saved session in this slot is kept`);
     }
     const seq0 = state.editSeq;
     const lens = { current: 0, undo: [], redo: [] };
@@ -3857,7 +3860,8 @@ window.__terrane = {
       const y0 = (h - side) / 2;
       return { x: rect.left + u * side, y: rect.top + y0 + v * side };
     }
-    return { x: rect.left + rect.width * 0.5, y: rect.top + rect.height * 0.5 };
+    const pt = projectTerrainPoint(u, v);
+    return { x: rect.left + pt.x, y: rect.top + pt.y };
   },
 };
 
