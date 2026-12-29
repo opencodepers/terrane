@@ -104,10 +104,13 @@ const SESSION_MAGIC: &[u8; 4] = b"TSES";
 /// Old single-blob `.tses` format: header + current + undo + redo in one blob,
 /// capped at `MAX_SESSION_BYTES`. Still read for old files and records.
 const SESSION_VERSION_V1: u32 = 1;
-/// Part-based `.tses` format: 12-byte prefix + JSON header listing part byte
-/// lengths, then the snapshot parts one after another. Capped at
-/// `SESSION_BUDGET_BYTES`; the page encodes and stages one part at a time.
-const SESSION_VERSION: u32 = 2;
+/// Part-based `.tses` format v2: 12-byte prefix + JSON header listing part
+/// byte lengths, then the snapshot parts one after another. Kept readable and
+/// migrated on load.
+const SESSION_VERSION_V2: u32 = 2;
+/// Part-based `.tses` format v3: same container as v2; snapshots now carry the
+/// browser mask layers and splat weights (project masks/splat channels).
+const SESSION_VERSION: u32 = 3;
 /// Fixed names of the carved-corridor mask layers (stored in `Project.masks`).
 const RIVER_MASK_NAME: &str = "river-carved";
 const ROAD_MASK_NAME: &str = "road-carved";
@@ -140,15 +143,8 @@ struct State {
     /// Byte length of the last export buffer still resident in `output` (or
     /// held by the page). Counted by the import guard.
     last_export_bytes: usize,
-    /// Browser mask layers (terrane-core MaskLayer grids at the current grid).
-    /// Kept out of `project` so `.terrane` and `.tses` snapshots are unchanged;
-    /// they are cleared whenever the terrain grid is replaced.
-    masks: Vec<MaskLayer>,
     /// Mask layer selected for operations and preview.
     active_mask: Option<String>,
-    /// Browser splat map (one normalized weight plane per material). Same
-    /// lifetime as `masks`.
-    splat: Option<SplatMap>,
 }
 
 impl State {
@@ -172,22 +168,19 @@ impl State {
             stage: None,
             stage_target: None,
             last_export_bytes: 0,
-            masks: Vec::new(),
             active_mask: None,
-            splat: None,
         }
     }
 
     /// Bytes held by the mask layers and the splat map.
     fn aux_bytes(&self) -> usize {
-        mask_bytes(&self.masks) + splat_bytes(self.splat.as_ref())
+        mask_bytes(&self.project.masks) + splat_bytes(self.project.splat.as_ref())
     }
 
-    /// Drop mask layers and splat map when the terrain grid is replaced.
+    /// Drop the preview raster and clear the selection; masks and splat live
+    /// in `project` now and are cleared only when the project is replaced.
     fn reset_aux(&mut self) {
-        self.masks.clear();
         self.active_mask = None;
-        self.splat = None;
         self.raster.clear();
         self.raster_w = 0;
         self.raster_h = 0;
@@ -265,10 +258,10 @@ impl State {
             "undoLimit": self.undo_limit(),
             "lastExportBytes": self.last_export_bytes,
             "memoryBudgetBytes": GRID_BUDGET_BYTES,
-            "maskCount": self.masks.len(),
             "maskBytes": self.aux_bytes(),
-            "hasSplat": self.splat.is_some(),
+            "hasSplat": self.project.splat.is_some(),
             "splatMaterials": self
+                .project
                 .splat
                 .as_ref()
                 .map(|s| s.materials.clone())
@@ -831,6 +824,10 @@ fn paths_action(state: &mut State, input: &Value) -> Result<Value, String> {
             validate_rivers(&rivers).map_err(|e| format!("river path error: {e}"))?;
             validate_roads(&roads).map_err(|e| format!("road path error: {e}"))?;
             let (nr, nd) = (rivers.len(), roads.len());
+            let changed = rivers != state.project.rivers || roads != state.project.roads;
+            if changed {
+                state.snapshot();
+            }
             state.project.rivers = rivers;
             state.project.roads = roads;
             state.message = format!("Paths saved: {nr} river(s), {nd} road(s)");
@@ -1229,6 +1226,7 @@ pub extern "C" fn tw_save_project() -> u32 {
 pub extern "C" fn tw_load_project() -> u32 {
     let r = with_state(|s| {
         let bytes = s.input.clone();
+        precheck_project_bytes(&bytes, s.last_export_bytes, "project load")?;
         let project = terrane_core::format::parse_project(&bytes)
             .map_err(|e| format!("project load failed: {e}"))?;
         let cells = project.heightfield.cells();
@@ -1324,7 +1322,7 @@ fn snapshot_estimate(hf: &Heightfield) -> usize {
 }
 
 /// Build the prefix and JSON header of a part-based `.tses` file (format
-/// version 2): `TSES` + version 2 + header length + JSON header. The snapshot
+/// version 3): `TSES` + version 2 + header length + JSON header. The snapshot
 /// parts follow the header in this order: current, undo[0..], redo[0..]. The
 /// whole file must fit `SESSION_BUDGET_BYTES`; nothing is dropped. Refuses
 /// before any part is encoded when the priced total is over budget.
@@ -1495,6 +1493,96 @@ fn encode_session(state: &State) -> Result<(Vec<u8>, Value), String> {
     Ok((out, header))
 }
 
+/// Price a `.terrane` header against the resident browser budget BEFORE the
+/// payload is decoded. Reads only the 16-byte prefix and the JSON header:
+/// grid size, mask and splat channels, and texture bytes. Refuses an
+/// over-budget project or session part before `parse_project` allocates the
+/// float payload. A malformed or non-Terrane blob falls through to the
+/// parser's own clear error message.
+fn precheck_project_bytes(
+    bytes: &[u8],
+    last_export_bytes: usize,
+    what: &str,
+) -> Result<(), String> {
+    if bytes.len() < 16 || &bytes[..8] != b"TERRANE\0" {
+        return Ok(());
+    }
+    let header_len = u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]) as usize;
+    if header_len == 0 || header_len > 16 << 20 || 16 + header_len > bytes.len() {
+        return Ok(());
+    }
+    let Ok(header) = serde_json::from_slice::<Value>(&bytes[16..16 + header_len]) else {
+        return Ok(());
+    };
+    let w = header.get("width").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let h = header.get("height").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let Some(cells) = w.checked_mul(h) else {
+        return Ok(());
+    };
+    if cells == 0 || w > MAX_GRID || h > MAX_GRID {
+        return Ok(());
+    }
+    let mask_count = header
+        .get("masks")
+        .and_then(Value::as_array)
+        .map(|a| a.len())
+        .unwrap_or(0);
+    let splat_planes = header
+        .get("splat")
+        .and_then(|v| v.get("materials"))
+        .and_then(Value::as_array)
+        .map(|a| a.len())
+        .unwrap_or(0);
+    // Channel-level count is the authoritative payload price even if a header
+    // list is malformed; use the larger of the two.
+    let (mut ch_masks, mut ch_splat) = (0usize, 0usize);
+    if let Some(chans) = header.get("channels").and_then(Value::as_array) {
+        for c in chans {
+            if let Some(name) = c.as_str() {
+                if name.starts_with("mask:") {
+                    ch_masks += 1;
+                } else if name.starts_with("splat:") {
+                    ch_splat += 1;
+                }
+            }
+        }
+    }
+    let mask_count = mask_count.max(ch_masks);
+    let splat_planes = splat_planes.max(ch_splat);
+    let tex_bytes: usize = header
+        .get("textures")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .map(|t| {
+                    let tw = t.get("width").and_then(Value::as_u64).unwrap_or(0) as usize;
+                    let th = t.get("height").and_then(Value::as_u64).unwrap_or(0) as usize;
+                    tw.saturating_mul(th).saturating_mul(4)
+                })
+                .sum()
+        })
+        .unwrap_or(0);
+    let terrain = cells * 24 * (1 + undo_limit_for_cells(cells));
+    let layers = mask_count * (1 + undo_limit_for_cells(cells)) + splat_planes;
+    let aux = layers.saturating_mul(cells * 4).saturating_add(tex_bytes);
+    let peak = terrain
+        .saturating_add(SESSION_COPY_BYTES)
+        .saturating_add(last_export_bytes)
+        .saturating_add(aux);
+    if peak > GRID_BUDGET_BYTES {
+        return Err(format!(
+            "{what} refused: about {} MiB resident ({} MiB terrain + undo at {cells} cells, {} MiB session copy, {} MiB last export buffer, {} MiB masks, splat and textures in the file), above the {} MiB browser budget. Nothing was allocated. The current terrain is unchanged.",
+            peak >> 20,
+            terrain >> 20,
+            SESSION_COPY_BYTES >> 20,
+            last_export_bytes >> 20,
+            aux >> 20,
+            GRID_BUDGET_BYTES >> 20
+        ));
+    }
+    Ok(())
+}
+
 fn decode_session(
     bytes: &[u8],
     undo_limit: usize,
@@ -1503,7 +1591,8 @@ fn decode_session(
         return Err("saved session is not a Terrane session blob".to_string());
     }
     let version = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
-    if version != SESSION_VERSION_V1 && version != SESSION_VERSION {
+    if version != SESSION_VERSION_V1 && version != SESSION_VERSION_V2 && version != SESSION_VERSION
+    {
         return Err(format!("unsupported session version {version}"));
     }
     if version == SESSION_VERSION_V1 && bytes.len() > MAX_SESSION_BYTES {
@@ -1513,7 +1602,9 @@ fn decode_session(
             MAX_SESSION_BYTES >> 20
         ));
     }
-    if version == SESSION_VERSION && bytes.len() > SESSION_BUDGET_BYTES {
+    if (version == SESSION_VERSION || version == SESSION_VERSION_V2)
+        && bytes.len() > SESSION_BUDGET_BYTES
+    {
         return Err(format!(
             "saved session is {} bytes, above the {} MiB .tses export budget",
             bytes.len(),
@@ -1526,8 +1617,9 @@ fn decode_session(
     }
     let header: Value = serde_json::from_slice(&bytes[12..12 + header_len])
         .map_err(|e| format!("saved session header is invalid: {e}"))?;
-    if version == SESSION_VERSION {
-        if header.get("version").and_then(Value::as_u64) != Some(SESSION_VERSION as u64) {
+    if version == SESSION_VERSION || version == SESSION_VERSION_V2 {
+        let expect = version as u64;
+        if header.get("version").and_then(Value::as_u64) != Some(expect) {
             return Err("saved session header version does not match the file".to_string());
         }
         if header
@@ -1585,6 +1677,7 @@ fn decode_session(
         }
         let blob = &bytes[cursor..cursor + len];
         cursor += len;
+        precheck_project_bytes(blob, 0, &format!("saved session {what} snapshot"))?;
         let project = terrane_core::format::parse_project(blob)
             .map_err(|e| format!("saved session {what} snapshot is invalid: {e}"))?;
         let hf = &project.heightfield;
@@ -1598,7 +1691,7 @@ fn decode_session(
     };
     let current = take(current_len, "current")?;
     let (w, h) = (current.heightfield.width, current.heightfield.height);
-    if version == SESSION_VERSION {
+    if version == SESSION_VERSION || version == SESSION_VERSION_V2 {
         // Part-based files never drop snapshots: refuse a file that holds
         // more than this grid's undo limit instead of trimming it silently.
         let limit = undo_limit_for_cells(w * h);
@@ -1644,7 +1737,7 @@ fn decode_session(
         "droppedUndo": header.get("droppedUndo").and_then(Value::as_u64).unwrap_or(0),
         "droppedRedo": header.get("droppedRedo").and_then(Value::as_u64).unwrap_or(0),
         "version": version,
-        "container": if version == SESSION_VERSION { "parts" } else { "single" },
+        "container": if version == SESSION_VERSION_V1 { "single" } else { "parts" },
     });
     Ok((current, undo, redo, restored))
 }
@@ -1756,7 +1849,7 @@ pub extern "C" fn tw_session_part() -> u32 {
 }
 
 /// Build the 12-byte prefix and JSON header of a part-based `.tses` export
-/// (format version 2). Input JSON: `{"current":N,"undo":[..],"redo":[..]}`
+/// (format version 3). Input JSON: `{"current":N,"undo":[..],"redo":[..]}`
 /// with snapshot byte lengths; the page appends the encoded snapshots in that
 /// order. The whole file is priced against the 512 MiB per-slot budget and
 /// refused before any snapshot is encoded when it is over.
@@ -1875,6 +1968,7 @@ pub extern "C" fn tw_session_stage_part() -> u32 {
         // needed for this part or any later one.
         let raw = std::mem::take(&mut s.input);
         let blob_len = raw.len();
+        precheck_project_bytes(&raw, s.last_export_bytes, "saved session load")?;
         let mut project = terrane_core::format::parse_project(&raw)
             .map_err(|e| format!("saved session snapshot is invalid: {e}"))?;
         drop(raw);
@@ -2259,14 +2353,14 @@ fn splat_info(splat: &SplatMap) -> Value {
 }
 
 fn aux_status(state: &State) -> Value {
-    let masks: Vec<Value> = state.masks.iter().map(layer_stats).collect();
+    let masks: Vec<Value> = state.project.masks.iter().map(layer_stats).collect();
     json!({
         "ok": true,
         "masks": masks,
         "active": state.active_mask,
-        "maskBytes": mask_bytes(&state.masks),
-        "splat": state.splat.as_ref().map(splat_info),
-        "splatBytes": splat_bytes(state.splat.as_ref()),
+        "maskBytes": mask_bytes(&state.project.masks),
+        "splat": state.project.splat.as_ref().map(splat_info),
+        "splatBytes": splat_bytes(state.project.splat.as_ref()),
         "lastExportBytes": state.last_export_bytes,
         "memoryBudgetBytes": GRID_BUDGET_BYTES,
         "message": state.message,
@@ -2291,16 +2385,22 @@ fn store_aux_mask(state: &mut State, layer: MaskLayer) -> Result<(), String> {
     layer
         .validate(hf.width, hf.height)
         .map_err(|e| format!("mask error: {e}"))?;
-    if let Some(existing) = state.masks.iter_mut().find(|m| m.name == layer.name) {
+    if let Some(existing) = state
+        .project
+        .masks
+        .iter_mut()
+        .find(|m| m.name == layer.name)
+    {
         *existing = layer;
     } else {
-        state.masks.push(layer);
+        state.project.masks.push(layer);
     }
     Ok(())
 }
 
 fn find_mask(state: &State, name: &str) -> Result<MaskLayer, String> {
     state
+        .project
         .masks
         .iter()
         .find(|m| m.name == name)
@@ -2308,10 +2408,11 @@ fn find_mask(state: &State, name: &str) -> Result<MaskLayer, String> {
         .ok_or_else(|| {
             format!(
                 "mask '{name}' does not exist (have: {})",
-                if state.masks.is_empty() {
+                if state.project.masks.is_empty() {
                     "none".to_string()
                 } else {
                     state
+                        .project
                         .masks
                         .iter()
                         .map(|m| m.name.as_str())
@@ -2333,6 +2434,7 @@ fn build_mask_preview(state: &mut State, name: &str) -> Result<Value, String> {
     let rgba = {
         guard_aux_bytes(state, pw * ph * 4, "mask preview")?;
         let layer = state
+            .project
             .masks
             .iter()
             .find(|m| m.name == name)
@@ -2373,6 +2475,7 @@ fn build_splat_preview(state: &mut State, plane: Option<&str>) -> Result<Value, 
     let rgba = {
         guard_aux_bytes(state, pw * ph * 4, "splat preview")?;
         let splat = state
+            .project
             .splat
             .as_ref()
             .ok_or_else(|| "no splat map yet: initialize it first".to_string())?;
@@ -2471,7 +2574,7 @@ fn mask_action(state: &mut State, input: &Value) -> Result<Value, String> {
             let name = input_name(input, "name")
                 .or_else(|| input_name(input, "mask"))
                 .ok_or_else(|| "mask name must not be empty".to_string())?;
-            if !state.masks.iter().any(|m| m.name == name) {
+            if !state.project.masks.iter().any(|m| m.name == name) {
                 return Err(format!("mask '{name}' does not exist"));
             }
             state.active_mask = Some(name.clone());
@@ -2525,7 +2628,7 @@ fn mask_action(state: &mut State, input: &Value) -> Result<Value, String> {
                         w,
                         h,
                         &hf.meta,
-                        &state.masks,
+                        &state.project.masks,
                         &state.project.rivers,
                         &state.project.roads,
                     )
@@ -2561,15 +2664,13 @@ fn mask_action(state: &mut State, input: &Value) -> Result<Value, String> {
             let b_name = input_name(input, "b");
             guard_aux_bytes(state, cells * 4 + preview_extra, "mask operation")?;
             let result = {
-                let a = state
-                    .masks
+                let a = state.project.masks
                     .iter()
                     .find(|m| m.name == a_name)
                     .ok_or_else(|| format!("mask '{a_name}' does not exist"))?;
                 let b = match &b_name {
                     Some(bn) => Some(
-                        state
-                            .masks
+                        state.project.masks
                             .iter()
                             .find(|m| m.name == *bn)
                             .ok_or_else(|| format!("mask '{bn}' does not exist"))?,
@@ -2606,8 +2707,7 @@ fn mask_action(state: &mut State, input: &Value) -> Result<Value, String> {
                 .map(|v| v as f32);
             guard_aux_bytes(state, 0, "mask paint")?;
             let report = {
-                let layer = state
-                    .masks
+                let layer = state.project.masks
                     .iter_mut()
                     .find(|m| m.name == name)
                     .ok_or_else(|| {
@@ -2646,13 +2746,13 @@ fn mask_action(state: &mut State, input: &Value) -> Result<Value, String> {
             let name = input_name(input, "name")
                 .or_else(|| input_name(input, "mask"))
                 .ok_or_else(|| "mask name must not be empty".to_string())?;
-            let before = state.masks.len();
-            state.masks.retain(|m| m.name != name);
-            if state.masks.len() == before {
+            let before = state.project.masks.len();
+            state.project.masks.retain(|m| m.name != name);
+            if state.project.masks.len() == before {
                 return Err(format!("mask '{name}' does not exist"));
             }
             if state.active_mask.as_deref() == Some(name.as_str()) {
-                state.active_mask = state.masks.last().map(|m| m.name.clone());
+                state.active_mask = state.project.masks.last().map(|m| m.name.clone());
             }
             state.message = format!("Mask '{name}' deleted");
             Ok(aux_status(state))
@@ -2666,7 +2766,7 @@ fn mask_action(state: &mut State, input: &Value) -> Result<Value, String> {
 /// Create the default splat map when none exists yet: "grass", "rock", "sand",
 /// "snow" with material 0 at weight 1 everywhere.
 fn ensure_splat(state: &mut State, cells: usize, action: &str) -> Result<(), String> {
-    if state.splat.is_some() {
+    if state.project.splat.is_some() {
         return Ok(());
     }
     let materials = vec![
@@ -2679,7 +2779,7 @@ fn ensure_splat(state: &mut State, cells: usize, action: &str) -> Result<(), Str
     let map = SplatMap::new(materials, cells);
     map.validate(cells)
         .map_err(|e| format!("splat error: {e}"))?;
-    state.splat = Some(map);
+    state.project.splat = Some(map);
     Ok(())
 }
 
@@ -2725,7 +2825,7 @@ fn splat_action(state: &mut State, input: &Value) -> Result<Value, String> {
             let map = SplatMap::new(materials.clone(), cells);
             map.validate(cells)
                 .map_err(|e| format!("splat error: {e}"))?;
-            state.splat = Some(map);
+            state.project.splat = Some(map);
             state.message = format!("Splat map initialized: {}", materials.join(", "));
             if want_preview {
                 let p = build_splat_preview(state, preview_plane.as_deref())?;
@@ -2738,15 +2838,14 @@ fn splat_action(state: &mut State, input: &Value) -> Result<Value, String> {
             let material = input_name(input, "material")
                 .ok_or_else(|| "splat material name must not be empty".to_string())?;
             guard_aux_bytes(state, cells * 4, "splat add material")?;
-            let map = state
-                .splat
+            let map = state.project.splat
                 .as_mut()
                 .ok_or_else(|| "no splat map yet: initialize it first".to_string())?;
             map.add_material(&material, cells)
                 .map_err(|e| format!("splat error: {e}"))?;
             state.message = format!(
                 "Splat material '{material}' added ({} materials)",
-                state.splat.as_ref().map(|s| s.materials.len()).unwrap_or(0)
+                state.project.splat.as_ref().map(|s| s.materials.len()).unwrap_or(0)
             );
             if want_preview {
                 let p = build_splat_preview(state, preview_plane.as_deref())?;
@@ -2765,14 +2864,13 @@ fn splat_action(state: &mut State, input: &Value) -> Result<Value, String> {
                 .unwrap_or(false);
             let mask_name = input_name(input, "mask");
             ensure_splat(state, cells, "splat assign")?;
-            if !state
-                .splat
+            if !state.project.splat
                 .as_ref()
                 .map(|s| s.materials.iter().any(|m| m == &material))
                 .unwrap_or(false)
             {
                 guard_aux_bytes(state, cells * 4, "splat add material")?;
-                let map = state.splat.as_mut().expect("splat ensured above");
+                let map = state.project.splat.as_mut().expect("splat ensured above");
                 map.add_material(&material, cells)
                     .map_err(|e| format!("splat error: {e}"))?;
             }
@@ -2783,7 +2881,7 @@ fn splat_action(state: &mut State, input: &Value) -> Result<Value, String> {
             let extra = mask_data.as_ref().map(|d| d.len() * 4).unwrap_or(0);
             let splat_preview_extra = if want_preview { preview_bytes(w, h) } else { 0 };
             guard_aux_bytes(state, extra + splat_preview_extra, "splat assign")?;
-            let map = state.splat.as_mut().expect("splat ensured above");
+            let map = state.project.splat.as_mut().expect("splat ensured above");
             map.assign_from_mask(&material, mask_data.as_deref(), weight, replace)
                 .map_err(|e| format!("splat assign failed: {e}"))?;
             state.message = match &mask_name {
@@ -2809,8 +2907,7 @@ fn splat_action(state: &mut State, input: &Value) -> Result<Value, String> {
             let strength = f32_of(input, "strength", 0.5);
             ensure_splat(state, cells, "splat paint")?;
             guard_aux_bytes(state, cells * 8, "splat paint")?;
-            let report = state
-                .splat
+            let report = state.project.splat
                 .as_mut()
                 .expect("splat ensured above")
                 .paint(&material, w, h, x, y, radius, strength)
@@ -2861,14 +2958,14 @@ fn export_splat(state: &mut State, input: &Value) -> Result<(), String> {
         .and_then(Value::as_str)
         .unwrap_or("preview")
         .to_ascii_lowercase();
-    if state.splat.is_none() {
+    if state.project.splat.is_none() {
         return Err("no splat map yet: initialize it first".to_string());
     }
     match kind.as_str() {
         "preview" => {
             let rgb = {
                 guard_aux_bytes(state, cells * 3, "splat preview export")?;
-                let splat = state.splat.as_ref().expect("splat checked above");
+                let splat = state.project.splat.as_ref().expect("splat checked above");
                 splat
                     .validate(cells)
                     .map_err(|e| format!("splat error: {e}"))?;
@@ -2890,7 +2987,7 @@ fn export_splat(state: &mut State, input: &Value) -> Result<(), String> {
                 .ok_or_else(|| "splat plane export needs a material name".to_string())?;
             let data = {
                 guard_aux_bytes(state, cells, "splat plane export")?;
-                let splat = state.splat.as_ref().expect("splat checked above");
+                let splat = state.project.splat.as_ref().expect("splat checked above");
                 splat
                     .plane_u8(&material)
                     .map_err(|e| format!("splat error: {e}"))?
@@ -3326,7 +3423,12 @@ mod tests {
         });
         assert_eq!(tw_load_project(), 1);
         let msg = with_state(|s| Ok(s.message.clone())).unwrap();
-        assert!(msg.contains("import refused"), "{msg}");
+        assert!(
+            msg.contains("refused")
+                && msg.contains("browser budget")
+                && msg.contains("Nothing was allocated"),
+            "{msg}"
+        );
         // The current terrain is unchanged after the refusal.
         assert_eq!(with_state(|s| Ok(s.height().width)).unwrap(), 64);
     }
@@ -3516,7 +3618,7 @@ mod tests {
             (1, 1)
         );
 
-        // Part-based version 2: header from the worker, parts encoded one at a time.
+        // Part-based version 3: header from the worker, parts encoded one at a time.
         let current_blob = part_blob("current", 0);
         let undo_blob = part_blob("undo", 0);
         let redo_blob = part_blob("redo", 0);
@@ -3533,7 +3635,7 @@ mod tests {
         let hlen = u32::from_le_bytes([header[8], header[9], header[10], header[11]]) as usize;
         let hj: Value = serde_json::from_slice(&header[12..12 + hlen]).unwrap();
         let total = current_blob.len() + undo_blob.len() + redo_blob.len();
-        assert_eq!(hj["version"], 2);
+        assert_eq!(hj["version"], SESSION_VERSION);
         assert_eq!(hj["bytes"].as_u64().unwrap() as usize, header.len() + total);
         assert_eq!(hj["undo"].as_array().unwrap().len(), 1);
         assert_eq!(hj["redo"].as_array().unwrap().len(), 1);
@@ -3557,7 +3659,7 @@ mod tests {
         assert_eq!(st["width"], 64);
         assert_eq!(st["undo"], 1);
         assert_eq!(st["redo"], 1);
-        assert_eq!(st["restored"]["version"], 2);
+        assert_eq!(st["restored"]["version"], SESSION_VERSION);
         assert_eq!(st["restored"]["container"], "parts");
         assert_eq!(
             st["restored"]["bytes"].as_u64().unwrap() as usize,
@@ -3862,7 +3964,7 @@ mod tests {
         assert_eq!(st["previewName"], "splat");
         // Every cell sums to 1 and has at most four planes.
         with_state(|s| {
-            let splat = s.splat.as_ref().unwrap();
+            let splat = s.project.splat.as_ref().unwrap();
             assert_eq!(splat.materials, vec!["grass", "rock", "sand", "snow"]);
             assert_eq!(splat.weights.len(), 4);
             for i in 0..64 * 64 {
@@ -3885,7 +3987,7 @@ mod tests {
         assert_eq!(tw_splat(), 0, "{}", message());
         assert!(out()["paint"]["changed_cells"].as_u64().unwrap() > 0);
         with_state(|s| {
-            let splat = s.splat.as_ref().unwrap();
+            let splat = s.project.splat.as_ref().unwrap();
             assert_eq!(splat.weights.len(), 5);
             for i in 0..64 * 64 {
                 let sum: f32 = splat.weights.iter().map(|p| p[i]).sum();
@@ -3926,9 +4028,13 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        let before =
-            with_state(|s| Ok((s.masks.len(), s.splat.as_ref().map(|p| p.materials.len()))))
-                .unwrap();
+        let before = with_state(|s| {
+            Ok((
+                s.project.masks.len(),
+                s.project.splat.as_ref().map(|p| p.materials.len()),
+            ))
+        })
+        .unwrap();
         assert_eq!(before, (14, Some(5)));
         let aux_before = with_state(|s| Ok(s.aux_bytes())).unwrap();
         let output_before = with_state(|s| Ok(s.output.clone())).unwrap();
@@ -3951,8 +4057,9 @@ mod tests {
             message()
         );
         with_state(|s| {
-            assert_eq!(s.masks.len(), before.0);
+            assert_eq!(s.project.masks.len(), before.0);
             assert!(s
+                .project
                 .masks
                 .iter()
                 .all(|m| m.name != "over" && m.name != "over-noise" && m.name != "over-op"));
@@ -3991,7 +4098,7 @@ mod tests {
         assert!(message().contains("splat paint refused"), "{}", message());
         // Init and assign on a fresh splat are refused before creating one.
         with_state(|s| {
-            s.splat = None;
+            s.project.splat = None;
             Ok(())
         })
         .unwrap();
@@ -4006,8 +4113,8 @@ mod tests {
         assert_eq!(tw_splat(), 1);
         assert!(message().contains("splat assign refused"), "{}", message());
         with_state(|s| {
-            assert!(s.splat.is_none());
-            assert_eq!(s.masks.len(), before.0);
+            assert!(s.project.splat.is_none());
+            assert_eq!(s.project.masks.len(), before.0);
             assert_eq!(s.output, output_before);
             s.last_export_bytes = 0;
             Ok(())
@@ -4057,6 +4164,8 @@ mod tests {
         assert!((st["rivers"][0]["bed_slope"].as_f64().unwrap() - 0.02).abs() < 1e-6);
         assert_eq!(st["roads"][0]["mode"], "both");
         assert_eq!(st["masks"].as_array().unwrap().len(), 0);
+        // Setting new path points takes an undo snapshot.
+        assert_eq!(st["undo"], 1);
 
         let before = with_state(|s| Ok(s.height().data.clone())).unwrap();
         send(r#"{"action":"carveRivers"}"#);
@@ -4068,7 +4177,8 @@ mod tests {
             .unwrap()
             .iter()
             .any(|m| m == "river-carved"));
-        assert_eq!(st["undo"], 1);
+        // The path edit itself is one undo step, the carve is the next.
+        assert_eq!(st["undo"], 2);
         let after_river = with_state(|s| Ok(s.height().data.clone())).unwrap();
         assert_ne!(before, after_river);
 
@@ -4206,7 +4316,7 @@ mod tests {
         );
         with_state(|s| {
             assert!(
-                s.masks.is_empty(),
+                s.project.masks.is_empty(),
                 "layer must not be stored when its preview cannot fit"
             );
             assert_eq!(s.aux_bytes(), 0);
@@ -4221,12 +4331,171 @@ mod tests {
         );
         assert_eq!(tw_mask(), 0, "{}", message());
         with_state(|s| {
-            assert_eq!(s.masks.len(), 1);
+            assert_eq!(s.project.masks.len(), 1);
             assert_eq!(s.aux_bytes(), layer);
             Ok(())
         })
         .unwrap();
         // A preview for the stored layer is now refused instead of half-applied.
         let _ = preview;
+    }
+
+    #[test]
+    fn masks_and_splat_survive_project_and_session_roundtrip() {
+        let _guard = lock_tests();
+        send(r#"{"preset":"alpine","size":64,"seed":7,"name":"Persist"}"#);
+        assert_eq!(tw_new(), 0);
+        send_json(json!({"action":"create","name":"painted","value":0.25,"preview":false}));
+        assert_eq!(tw_mask(), 0, "{}", message());
+        send_json(json!({"action":"init","materials":["grass","rock","sand"],"preview":false}));
+        assert_eq!(tw_splat(), 0, "{}", message());
+        send_json(
+            json!({"action":"assign","material":"rock","mask":"painted","weight":1.0,"replace":false,"preview":false}),
+        );
+        assert_eq!(tw_splat(), 0, "{}", message());
+        let (mask_data, splat_materials, splat_weights, aux) = with_state(|s| {
+            Ok((
+                s.project.masks[0].data.clone(),
+                s.project.splat.as_ref().unwrap().materials.clone(),
+                s.project.splat.as_ref().unwrap().weights.clone(),
+                s.aux_bytes(),
+            ))
+        })
+        .unwrap();
+        assert_eq!(aux, (64 * 64 * 4) + (3 * 64 * 64 * 4));
+
+        // .terrane save -> open keeps masks and splat weights.
+        assert_eq!(tw_save_project(), 0, "{}", message());
+        let project_bytes = with_state(|s| Ok(s.output.clone())).unwrap();
+        let hlen = u32::from_le_bytes([
+            project_bytes[12],
+            project_bytes[13],
+            project_bytes[14],
+            project_bytes[15],
+        ]) as usize;
+        let hdr: Value = serde_json::from_slice(&project_bytes[16..16 + hlen]).unwrap();
+        assert_eq!(
+            u32::from_le_bytes([
+                project_bytes[8],
+                project_bytes[9],
+                project_bytes[10],
+                project_bytes[11]
+            ]),
+            7
+        );
+        assert_eq!(hdr["schema_version"], 2);
+        assert_eq!(hdr["masks"], serde_json::json!(["painted"]));
+        assert_eq!(
+            hdr["splat"]["materials"],
+            serde_json::json!(["grass", "rock", "sand"])
+        );
+        send(r#"{"preset":"island","size":64,"seed":2,"name":"Other"}"#);
+        assert_eq!(tw_new(), 0);
+        with_state(|s| {
+            s.input = project_bytes.clone();
+            Ok(())
+        });
+        assert_eq!(tw_load_project(), 0, "{}", message());
+        let loaded = with_state(|s| {
+            assert!(s.project.masks.iter().any(|m| m.name == "painted"));
+            assert!(!s
+                .project
+                .masks
+                .iter()
+                .any(|m| m.name == "painted" && m.data != mask_data));
+            let sp = s.project.splat.as_ref().unwrap();
+            assert_eq!(sp.materials, splat_materials);
+            assert_eq!(sp.weights, splat_weights);
+            Ok(s.aux_bytes())
+        })
+        .unwrap();
+        assert_eq!(loaded, aux);
+
+        // .tses v3 part round trip: the encoded current part carries masks/splat.
+        send_json(json!({"kind":"current","index":0}));
+        assert_eq!(tw_session_part(), 0, "{}", message());
+        let part = with_state(|s| Ok(s.output.clone())).unwrap();
+        let phlen = u32::from_le_bytes([part[12], part[13], part[14], part[15]]) as usize;
+        let phdr: Value = serde_json::from_slice(&part[16..16 + phlen]).unwrap();
+        assert_eq!(phdr["masks"], serde_json::json!(["painted"]));
+        assert_eq!(
+            phdr["splat"]["materials"],
+            serde_json::json!(["grass", "rock", "sand"])
+        );
+        send(r#"{"preset":"island","size":64,"seed":3,"name":"Other"}"#);
+        assert_eq!(tw_new(), 0);
+        assert_eq!(tw_session_stage_begin(), 0, "{}", message());
+        send_json(json!({"kind":"current","index":0}));
+        assert_eq!(tw_session_stage_target(), 0, "{}", message());
+        with_state(|s| {
+            s.input = part.clone();
+            Ok(())
+        });
+        assert_eq!(tw_session_stage_part(), 0, "{}", message());
+        assert_eq!(tw_session_commit(), 0, "{}", message());
+        with_state(|s| {
+            assert!(s
+                .project
+                .masks
+                .iter()
+                .any(|m| m.name == "painted" && m.data == mask_data));
+            let sp = s.project.splat.as_ref().unwrap();
+            assert_eq!(sp.materials, splat_materials);
+            assert_eq!(sp.weights, splat_weights);
+            Ok(())
+        })
+        .unwrap();
+
+        // Old part-based v2 container (snapshots without masks) loads and
+        // the next save writes the current format.
+        let part_len = part.len();
+        let mut v2 = Vec::new();
+        v2.extend_from_slice(b"TSES");
+        v2.extend_from_slice(&2u32.to_le_bytes());
+        let mut v2header = json!({
+            "version": 2, "grid": [64, 64], "current": part_len,
+            "undo": [], "redo": [], "bytes": 0, "droppedUndo": 0,
+            "droppedRedo": 0, "undoLimit": 8
+        });
+        let mut hbytes;
+        let hlen_pos = v2.len();
+        v2.extend_from_slice(&0u32.to_le_bytes());
+        loop {
+            hbytes = serde_json::to_vec(&v2header).unwrap();
+            let full = 12 + hbytes.len() + part_len;
+            if v2header["bytes"].as_u64() == Some(full as u64) {
+                break;
+            }
+            v2header["bytes"] = json!(full);
+        }
+        v2[hlen_pos..hlen_pos + 4].copy_from_slice(&(hbytes.len() as u32).to_le_bytes());
+        v2.extend_from_slice(&hbytes);
+        v2.extend_from_slice(&part);
+        send(r#"{"preset":"island","size":64,"seed":4,"name":"Other"}"#);
+        assert_eq!(tw_new(), 0);
+        with_state(|s| {
+            s.input = v2;
+            Ok(())
+        });
+        assert_eq!(tw_session_load(), 0, "{}", message());
+        let st = out();
+        assert_eq!(st["restored"]["version"], 2);
+        assert_eq!(st["restored"]["container"], "parts");
+
+        // Budget pre-check refuses an over-budget header before payload parsing.
+        let header = r#"{"format":"terrane","schema_version":2,"width":4096,"height":4096,"channels":["height","mask:a","mask:b","mask:c","mask:d","mask:e"],"meta":{"name":"x","world_size_m":1.0,"height_scale_m":1.0,"sea_level_m":0.0,"seed":1},"masks":["a","b","c","d","e"]}"#;
+        let mut blob = Vec::new();
+        blob.extend_from_slice(b"TERRANE\0");
+        blob.extend_from_slice(&7u32.to_le_bytes());
+        blob.extend_from_slice(&(header.len() as u32).to_le_bytes());
+        blob.extend_from_slice(header.as_bytes());
+        blob.extend_from_slice(&[0u8; 16]);
+        let err = precheck_project_bytes(&blob, 0, "project load").unwrap_err();
+        assert!(
+            err.contains("project load refused")
+                && err.contains("Nothing was allocated")
+                && err.contains("browser budget"),
+            "{err}"
+        );
     }
 }

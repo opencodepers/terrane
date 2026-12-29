@@ -1,4 +1,4 @@
-//! Native `.terrane` file format, envelope version 6, project schema v2.
+//! Native `.terrane` file format, envelope version 7, project schema v2.
 //!
 //! Project format v2 is the stable format promised from Terrane 1.0.0. The
 //! binary envelope version is the on-disk container version (currently 6);
@@ -8,7 +8,7 @@
 //! Layout (little endian):
 //! - 8 bytes magic `TERRANE\0`
 //! - u32 envelope version (`6`; versions `1` to `5` still load and rewrite as
-//!   envelope 6 / project schema v2)
+//!   envelope 7 / project schema v2)
 //! - u32 header length in bytes
 //! - UTF-8 JSON header, optionally with an embedded node graph, mask names,
 //!   splat material names, texture metadata and albedo layer config
@@ -50,11 +50,11 @@ use std::path::Path;
 /// File magic.
 pub const MAGIC: &[u8; 8] = b"TERRANE\0";
 /// Format version written by this build.
-pub const FORMAT_VERSION: u32 = 6;
+pub const FORMAT_VERSION: u32 = 7;
 /// Project schema version written by this build (stable v2 format).
 pub const SCHEMA_VERSION: u32 = 2;
 /// Format versions this build can read.
-pub const SUPPORTED_VERSIONS: [u32; 6] = [1, 2, 3, 4, 5, 6];
+pub const SUPPORTED_VERSIONS: [u32; 7] = [1, 2, 3, 4, 5, 6, 7];
 /// Extension used by Terrane files.
 pub const EXTENSION: &str = "terrane";
 
@@ -168,7 +168,7 @@ impl Project {
     }
 }
 
-/// Save a heightfield to a `.terrane` v2 schema (envelope 6) file (without a graph, masks, splat,
+/// Save a heightfield to a `.terrane` v2 schema (envelope 7) file (without a graph, masks, splat,
 /// textures, albedo layers, rivers, roads or objects).
 ///
 /// The write is buffered and writes one contiguous payload, so a 4096x4096
@@ -185,12 +185,12 @@ pub fn save_with_graph(path: &Path, hf: &Heightfield, graph: Option<&NodeGraph>)
 }
 
 /// Save a project (heightfield, graph, masks, splat map, textures, albedo,
-/// rivers, roads and objects) as `.terrane` project schema v2 (envelope 6).
+/// rivers, roads and objects) as `.terrane` project schema v2 (envelope 7).
 pub fn save_project(path: &Path, project: &Project) -> Result<()> {
     write_project(path, project)
 }
 
-/// Encode a project as `.terrane` project schema v2 (envelope 6) bytes.
+/// Encode a project as `.terrane` project schema v2 (envelope 7) bytes.
 ///
 /// The same bytes [`save_project`] writes; used by the browser build, which
 /// has no filesystem. Validate the result with [`parse_project`].
@@ -407,7 +407,7 @@ pub fn parse_project(bytes: &[u8]) -> Result<Project> {
             "this is an older or unknown Terrane version"
         };
         return Err(TerraneError::Format(format!(
-            "unsupported Terrane file version {version} (this build reads versions 1, 2, 3, 4, 5 and 6; {hint})"
+            "unsupported Terrane file version {version} (this build reads versions 1, 2, 3, 4, 5, 6 and 7; {hint})"
         )));
     }
     let header_len = u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]) as usize;
@@ -431,20 +431,20 @@ pub fn parse_project(bytes: &[u8]) -> Result<Project> {
         )));
     }
     match (version, header.schema_version) {
-        (6, Some(v)) if v == SCHEMA_VERSION => {}
-        (6, Some(v)) => {
+        (6 | 7, Some(v)) if v == SCHEMA_VERSION => {}
+        (6 | 7, Some(v)) => {
             return Err(TerraneError::Format(format!(
                 "unsupported project schema version {v} (this build reads schema version {SCHEMA_VERSION})"
             )));
         }
-        (6, None) => {
+        (6 | 7, None) => {
             return Err(TerraneError::Format(format!(
-                "missing schema_version in envelope version 6 (expected {SCHEMA_VERSION})"
+                "missing schema_version in envelope version {version} (expected {SCHEMA_VERSION})"
             )));
         }
         (_, Some(v)) => {
             return Err(TerraneError::Format(format!(
-                "schema_version {v} is not valid in envelope version {version} (only version 6 uses schema_version)"
+                "schema_version {v} is not valid in envelope version {version} (only versions 6 and 7 use schema_version)"
             )));
         }
         (_, None) => {}
@@ -809,7 +809,7 @@ pub struct MigrationReport {
     pub to_version: u32,
     /// Project schema version written.
     pub to_schema: u32,
-    /// True when the source was not already envelope 6 / schema v2.
+    /// True when the source was not already envelope 7 / schema v2.
     pub migrated: bool,
     /// Number of unknown additive header fields preserved.
     pub preserved_extra_fields: usize,
@@ -818,7 +818,7 @@ pub struct MigrationReport {
 /// Migrate a `.terrane` file to the current stable project format.
 ///
 /// This is one-way: v1-v5 files are read with the same strict validation as a
-/// normal load, then written as envelope 6 / schema v2. With `out` omitted the
+/// normal load, then written as envelope 7 / schema v2. With `out` omitted the
 /// source file is atomically replaced (written to a sibling temporary file and
 /// renamed). Already-current files are rewritten byte-for-byte in the current
 /// canonical encoding and reported as `migrated: false`.

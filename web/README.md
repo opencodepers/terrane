@@ -114,7 +114,7 @@ No install, no account, no server: a static site that runs the repository's own
   open project) schedules a save of the worker's session (current terrain plus
   undo/redo snapshots, each encoded and stored separately) to the active named
   IndexedDB slot, and a reload restores it. Slots are picked by name, renamed,
-  created from the current terrain and deleted; a session can be exported to a part-based `.tses` file (format version 2, same 512 MiB budget) and imported back part by part, and old single-blob version 1 `.tses` files still import; see "Local persistence" below.
+  created from the current terrain and deleted; a session can be exported to a part-based `.tses` file (format version 3, same 512 MiB budget; reads version 2 and 1) and imported back part by part, and old single-blob version 1 `.tses` files still import; see "Local persistence" below.
 - **Status:** a footer naming the solver version, grid size, renderer backend,
   local save state and limits (including "core calls run in a Web Worker"),
   plus an in-app Status dialog listing what works, what is missing against the
@@ -148,7 +148,7 @@ The layers and bytes are read from `crates/terrane-core/src/heightfield.rs`:
 The project encoder (`encode_project`) writes heights plus four maps
 (erosion, deposition, flow, wetness = 16 bytes/cell); `sediment` is derived on
 load. So one encoded snapshot is **4 bytes/cell** without maps and
-**20 bytes/cell** with maps. Local slots and part-based `.tses` export (format version 2) encode and store
+**20 bytes/cell** with maps. Local slots and part-based `.tses` export (format version 3) encode and store
 snapshots one at a time, so the largest temporary encode copy is one snapshot
 (80 MiB at 2048×2048); the grid plan keeps a conservative **128 MiB working
 allowance**. The old single-blob `.tses` format (version 1, still read; written
@@ -193,7 +193,7 @@ saving.)
 
 **Measured `.tses` export, recycle and import (check run, 1.3.0-web.10):**
 the same 2048×2048 session with four map-bearing undo snapshots (current + 4
-undo, 400.0 MiB of snapshots) exported as a part-based version 2 file of
+undo, 400.0 MiB of snapshots) exported as a part-based version 3 file of
 **419,431,822 bytes** (header 170 bytes + 83,886,328 current +
 4 × 83,886,328 undo parts; 0 dropped). Export took **8,569 ms** wall (the
 page's worker encode timing was 1,089 ms; VM under parallel load) and the peak
@@ -295,7 +295,7 @@ browser and under a capped JS heap (`--js-flags=--max-old-space-size=96`), and
 the page stays alive and then generates a 128² grid. 8192² is not allocated to
 see it die; the refusal is a pre-flight plan check.
 
-**Import guard:** before a `.tses` session import (part-based version 2, grid
+**Import guard:** before a `.tses` session import (part-based version 3 or 2, grid
 from the header; old version 1, grid from its header when readable) or a
 `.terrane` project open (grid from the project header), the page prices the
 resident worst case for that grid — current terrain and the snapshots the
@@ -368,8 +368,8 @@ ceiling; 8192×8192 stays closed.
   failure). While a save is pending the status line shows "local save (slot
   'name'): pending/saving"; the banner shows "Local save failed: …" on errors.
 - **Export session** downloads the active session as a part-based `TSES`
-  file, `terrane-session-slot<N>-<W>x<H>.tses`, **format version 2**: a
-  12-byte prefix (`TSES`, u32 version 2, u32 header length), a JSON header
+  file, `terrane-session-slot<N>-<W>x<H>.tses`, **format version 3**: a
+  12-byte prefix (`TSES`, u32 version 3, u32 header length), a JSON header
   (grid, current/undo/redo part byte lengths, total bytes, `droppedUndo`/
   `droppedRedo` = 0, undo limit), then the parts in order: current, undo[0..],
   redo[0..]. The worker prices the session with `tw_session_plan` first; the
@@ -379,7 +379,7 @@ ceiling; 8192×8192 stays closed.
   `tw_session_container_header`; no combined copy is made in the worker. The
   2048×2048 session with four map-bearing undo snapshots (about 400 MiB)
   exports and imports.
-- **Import session** reads a `.tses` file. A **version 2** file is checked in
+- **Import session** reads a `.tses` file. A **version 3** file (and an older **version 2** file) is checked in
   the page first (magic, version, header, part lengths, total bytes, trailing
   bytes, budget, no dropped snapshots) before any snapshot part is read, then
   each part is sliced from the file and staged through
@@ -399,12 +399,12 @@ ceiling; 8192×8192 stays closed.
   island B (65,743 bytes); a reload restored the active slot by name
   ('Island', 128×128); picking 'Alpine ridge' by name restored 256×256 and its
   undo step in 73.6 ms; a duplicate name was refused; export produced
-  `terrane-session-slot1-256x256.tses` (524,846 bytes, `TSES` version 2 header
+  `terrane-session-slot1-256x256.tses` (written by the current build: `TSES` version 3 header
   134 bytes: 262,350 current + 262,350 undo parts); importing it into 'Island'
   restored 256×256 with 1 undo (524,700 bytes stored); an old single-blob
   version 1 copy (524,846 bytes) imported through `tw_session_load` in 63 ms;
   a garbage file and a truncated file were refused with "not a Terrane
-  session blob" and "header is truncated", and an over-budget version 2
+  session blob" and "header is truncated", and an over-budget version 3
   header was refused before any part was read ("… above the 512 MiB .tses
   export budget; nothing was loaded"); the terrain stayed intact each time;
   saving the current terrain as new slot 4 'Alpine copy' (524,700 bytes)

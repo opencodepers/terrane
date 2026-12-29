@@ -3,7 +3,7 @@ use terrane_core::format::{
     self, load_project, migrate_file, parse_project, read_header, save_project, Project,
     FORMAT_VERSION, SCHEMA_VERSION,
 };
-use terrane_core::{Heightfield, Meta};
+use terrane_core::{Heightfield, MaskLayer, Meta, SplatMap};
 
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -80,11 +80,11 @@ fn saved_v1_to_v5_fixtures_load_and_migrate_to_schema_v2() {
         assert_eq!(report.from_schema, None);
         assert_eq!(report.to_version, FORMAT_VERSION);
         assert_eq!(report.to_schema, SCHEMA_VERSION);
-        assert_eq!(report.to_version, 6);
+        assert_eq!(report.to_version, FORMAT_VERSION);
         assert_eq!(report.to_schema, 2);
         assert!(report.migrated);
         let (new_version, new_header) = read_header(&out).unwrap();
-        assert_eq!(new_version, 6);
+        assert_eq!(new_version, FORMAT_VERSION);
         assert_eq!(new_header["schema_version"], 2);
         assert_eq!(load_project(&out).unwrap(), before);
     }
@@ -99,11 +99,11 @@ fn in_place_migration_rewrites_old_file_and_second_run_is_noop() {
     let first = migrate_file(&path, None).unwrap();
     assert!(first.migrated);
     assert_eq!(first.from_version, 1);
-    assert_eq!(read_header(&path).unwrap().0, 6);
+    assert_eq!(read_header(&path).unwrap().0, FORMAT_VERSION);
     assert_eq!(load_project(&path).unwrap(), before);
     let second = migrate_file(&path, None).unwrap();
     assert!(!second.migrated);
-    assert_eq!(second.from_version, 6);
+    assert_eq!(second.from_version, FORMAT_VERSION);
     assert_eq!(second.from_schema, Some(2));
     assert!(!dir.path().join("v1.terrane.migrating").exists());
 }
@@ -118,7 +118,7 @@ fn v2_header_advertises_schema_version_and_is_byte_deterministic() {
     save_project(&b, &project).unwrap();
     assert_eq!(std::fs::read(&a).unwrap(), std::fs::read(&b).unwrap());
     let (version, header) = read_header(&a).unwrap();
-    assert_eq!(version, 6);
+    assert_eq!(version, terrane_core::format::FORMAT_VERSION);
     assert_eq!(header["schema_version"], 2);
 }
 
@@ -256,15 +256,94 @@ fn larger_v5_alpine_fixture_loads_and_migrates_with_graph_and_mask() {
     let report = migrate_file(&in_place, None).unwrap();
     assert_eq!(report.from_version, 5);
     assert_eq!(report.from_schema, None);
-    assert_eq!(report.to_version, 6);
+    assert_eq!(report.to_version, FORMAT_VERSION);
     assert_eq!(report.to_schema, 2);
     assert!(report.migrated);
     assert_eq!(report.preserved_extra_fields, 0);
     let (new_version, new_header) = read_header(&in_place).unwrap();
-    assert_eq!(new_version, 6);
+    assert_eq!(new_version, FORMAT_VERSION);
     assert_eq!(new_header["schema_version"], 2);
     let after = load_project(&in_place).unwrap();
     assert_eq!(after, project);
     assert_eq!(after.heightfield.data, project.heightfield.data);
     assert_eq!(after.masks[0].data, project.masks[0].data);
+}
+
+#[test]
+fn envelope_6_old_file_without_masks_migrates_and_masks_splat_round_trip_in_envelope_7() {
+    let dir = tempfile::tempdir().unwrap();
+    // 1. An old envelope-6 file with no masks or splat: open, save, reopen.
+    let old_src = dir.path().join("old-v6.terrane");
+    save_project(&old_src, &tiny_project()).unwrap();
+    let mut old_bytes = std::fs::read(&old_src).unwrap();
+    old_bytes[8..12].copy_from_slice(&6u32.to_le_bytes());
+    let end = old_bytes.len() - 4;
+    let crc = crc32fast::hash(&old_bytes[..end]);
+    old_bytes[end..].copy_from_slice(&crc.to_le_bytes());
+    let old_path = dir.path().join("envelope6.terrane");
+    std::fs::write(&old_path, &old_bytes).unwrap();
+    let (version, header) = read_header(&old_path).unwrap();
+    assert_eq!(version, 6);
+    assert!(header.get("masks").is_none());
+    assert!(header.get("splat").is_none());
+    let opened = load_project(&old_path).unwrap();
+    assert!(opened.masks.is_empty());
+    assert!(opened.splat.is_none());
+    let resaved = dir.path().join("resaved.terrane");
+    save_project(&resaved, &opened).unwrap();
+    assert_eq!(read_header(&resaved).unwrap().0, 7);
+    let reopened = load_project(&resaved).unwrap();
+    assert_eq!(reopened.masks, opened.masks);
+    assert_eq!(reopened.splat, opened.splat);
+    assert_eq!(reopened.heightfield.data, opened.heightfield.data);
+
+    // 2. Masks and splat weights written as envelope 7 keep their exact bytes.
+    let mut project = tiny_project();
+    let cells = project.heightfield.cells();
+    project.masks = vec![
+        MaskLayer::filled("ridge", 16, 16, 0.4),
+        MaskLayer::filled("valley", 16, 16, 0.25),
+    ];
+    let mut splat = SplatMap::new(vec!["grass".into(), "rock".into(), "sand".into()], cells);
+    splat
+        .assign_from_mask("rock", Some(&project.masks[0].data), 1.0, false)
+        .unwrap();
+    splat
+        .assign_from_mask("sand", Some(&project.masks[1].data), 0.5, false)
+        .unwrap();
+    project.splat = Some(splat);
+    project.materials =
+        terrane_core::default_material_layers(&project.splat.as_ref().unwrap().materials);
+    let saved = dir.path().join("masks-splat.terrane");
+    save_project(&saved, &project).unwrap();
+    let (version, header) = read_header(&saved).unwrap();
+    assert_eq!(version, 7);
+    assert_eq!(header["schema_version"], 2);
+    assert_eq!(header["masks"], serde_json::json!(["ridge", "valley"]));
+    assert_eq!(
+        header["splat"]["materials"],
+        serde_json::json!(["grass", "rock", "sand"])
+    );
+    assert!(header["channels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c == "mask:ridge"));
+    assert!(header["channels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c == "splat:sand"));
+    let back = load_project(&saved).unwrap();
+    assert_eq!(back.masks.len(), 2);
+    for (a, b) in back.masks.iter().zip(project.masks.iter()) {
+        assert_eq!(a.name, b.name);
+        assert_eq!(a.data, b.data);
+    }
+    let bs = back.splat.unwrap();
+    let ps = project.splat.as_ref().unwrap();
+    assert_eq!(bs.materials, ps.materials);
+    for (a, b) in bs.weights.iter().zip(ps.weights.iter()) {
+        assert_eq!(a, b, "splat weights must survive byte-for-byte");
+    }
 }

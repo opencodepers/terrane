@@ -4069,7 +4069,7 @@ mod tests {
         let v2 = dir.path().join("upgraded.terrane");
         opened.save(&v2).unwrap();
         let (version, header) = format::read_header(&v2).unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
         assert!(header.get("graph").is_some());
         let reloaded = format::load_project(&v2).unwrap();
         assert_eq!(reloaded.heightfield.data, hf.data);
@@ -4492,7 +4492,7 @@ mod tests {
         let path = dir.path().join("v3.terrane");
         ed.save(&path).unwrap();
         let (version, header) = format::read_header(&path).unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
         assert!(header["masks"].is_array());
         assert!(header["splat"]["materials"].is_array());
         let opened = format::load_project(&path).unwrap();
@@ -4532,7 +4532,7 @@ mod tests {
         let out = dir.path().join("v2-upgraded.terrane");
         up.save(&out).unwrap();
         let (version, _) = format::read_header(&out).unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
         assert_eq!(format::load(&out).unwrap().data, hf.data);
     }
 
@@ -4723,7 +4723,7 @@ mod tests {
         let path = dir.path().join("textured.terrane");
         ed.save(&path).unwrap();
         let (version, header) = format::read_header(&path).unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
         assert_eq!(header["textures"].as_array().unwrap().len(), 2);
         assert_eq!(header["albedo"]["layers"][0]["name"], "texture-1");
         let mut reopened = Editor::new_default_for_test();
@@ -5082,7 +5082,7 @@ mod tests {
         let path = dir.path().join("v5.terrane");
         ed.save(&path).unwrap();
         let (version, header) = format::read_header(&path).unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
         assert_eq!(header["rivers"][0]["name"], "river");
         assert_eq!(header["roads"][0]["name"], "road");
         assert_eq!(header["objects"].as_array().unwrap().len(), 2);

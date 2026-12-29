@@ -7,10 +7,16 @@ RGBA8 payload and a CRC32 checksum. Older v1-v5 files still open and are
 migrated one-way to v2 on the next save (or immediately with
 `terrane migrate` / `terrane_migrate`).
 
-The envelope version written by Terrane 1.0.0 is **6**. Envelope 6 adds
+The envelope version written by Terrane 1.5.0 is **7**. Envelopes 6 and 7 add
 `schema_version: 2` to the JSON header; envelope versions 1 to 5 are the same
 container without that field. Do not confuse the envelope version in the
-binary prefix (6) with the project schema version in the header (2).
+binary prefix (7) with the project schema version in the header (2).
+
+Terrane 1.5.0 writes envelope 7 so readers can tell a file whose masks and
+splat weights were saved by the browser build (project masks and splat are
+now written by web `.terrane` save and `.tses` snapshots too). Envelope 6
+files load unchanged and migrate to envelope 7 on the next save; envelope 7
+adds no new header fields or channels.
 
 ## Binary layout
 
@@ -19,7 +25,7 @@ All integers are little endian.
 | Offset | Size | Field |
 | --- | --- | --- |
 | 0 | 8 | magic `TERRANE\0` |
-| 8 | 4 | envelope version (`6`; readers accept `1` to `6`) |
+| 8 | 4 | envelope version (`7`; readers accept `1` to `7`) |
 | 12 | 4 | JSON header byte length `H` |
 | 16 | `H` | UTF-8 JSON header (schema below) |
 | `16+H` | variable | float32 payload, channels in header order |
@@ -70,13 +76,13 @@ objects are not promised to round-trip; only the top-level header map is.
 | Field | Type | Required | Rules |
 | --- | --- | --- | --- |
 | `format` | string | yes | Exactly `"terrane"`. |
-| `schema_version` | integer | in envelope 6 | Exactly `2`. Envelope 6 without it, or with another value, is rejected; envelopes 1-5 must not contain it. |
+| `schema_version` | integer | in envelopes 6 and 7 | Exactly `2`. Envelopes 6 and 7 without it, or with another value, are rejected; envelopes 1-5 must not contain it. |
 | `width`, `height` | integer | yes | Both `>= 16` and `<= 8192`; `width * height` must not overflow. |
 | `channels` | array of string | yes | Starts with `"height"`. Core channels are `height`, `erosion`, `deposition`, `flow`, `wetness`; the four maps must appear together. Mask channels are `"mask:<name>"`, splat planes are `"splat:<material>"`. No duplicates, no unknown names. Channel order defines payload order. |
 | `meta` | object | yes | `name` string, `world_size_m >= 1`, `height_scale_m >= 1`, `sea_level_m` finite, `seed` unsigned 64-bit. |
 | `graph` | object | no | Node graph (`terrane-graph` v1); validated on load and save. |
-| `masks` | array of string | no | Mask layer names, unique, non-empty, no `:`. Each name needs a matching `mask:<name>` channel and vice versa. |
-| `splat` | object | no | `{ "materials": [string, ...] }` with at least one unique, non-empty material name without `:`. Each material needs a matching `splat:<material>` channel and vice versa. |
+| `masks` | array of string | no | Mask layer names, unique, non-empty, no `:`. Each name needs a matching `mask:<name>` channel and vice versa. Written by browser mask operations since 1.5.0. |
+| `splat` | object | no | `{ "materials": [string, ...] }` with at least one unique, non-empty material name without `:`. Each material needs a matching `splat:<material>` channel and vice versa. Written by browser splat operations since 1.5.0. |
 | `textures` | array of object | no (v4+) | `{ "name": string, "kind": "albedo" \| "roughness" \| "normal", "width": int >= 1, "height": int >= 1 }`; unique non-empty names without `:`; raw RGBA8 pixels follow the float payload in this order. |
 | `albedo` | object | no (v4+) | Albedo layer stack plus `roughness` and `normal` channel settings; schema in [SPEC.md](SPEC.md) section 2.4. Validated against stored textures, masks and splat. |
 | `rivers` | array of object | no (v5+) | `RiverSpec` list, schema in [SPEC.md](SPEC.md) section 2.5; unique names, paths with at least 2 points in `0..=1`, positive width and depth. |
@@ -146,14 +152,15 @@ per input, and no cycles. Full node parameter schemas are in
 | 3 | 0.3 (masks, splat) | yes | no (`migrate`) |
 | 4 | 0.4 (textures, albedo) | yes | no (`migrate`) |
 | 5 | 0.5 (rivers, roads, objects) / 0.8 (process, plugin nodes) | yes | no (`migrate`) |
-| 6 | 1.0 (project schema v2); 1.1-1.3 add additively to the same format | yes | **yes** |
+| 6 | 1.0 (project schema v2); 1.1-1.4 add additively to the same format | yes | no (`migrate`) |
+| 7 | 1.5.0 (web masks/splat saved; same schema v2 and layout) | yes | **yes** |
 
-- **Open**: `format::load_project` / `format::load` read envelopes 1 to 6. An
+- **Open**: `format::load_project` / `format::load` read envelopes 1 to 7. An
   older file opens with all its data intact; a v1 file has no graph, so the
   editor adds a starter graph while keeping the loaded heightfield until the
   user evaluates.
 - **Automatic upgrade**: saving any opened older project, or calling
-  `terrane migrate`, writes envelope 6 / `schema_version: 2`. Migration is
+  `terrane migrate`, writes envelope 7 / `schema_version: 2`. Migration is
   one-way; Terrane 1.0.0 does not write v1-v5 files.
 - **Strict validation**: malformed JSON, wrong magic, truncated payload,
   trailing bytes, CRC mismatch, bad channel lists, non-finite values, invalid
@@ -170,14 +177,20 @@ per input, and no cycles. Full node parameter schemas are in
   fields that change the meaning of existing data are *not* additive and are
   rejected until a newer schema version is defined.
 - **Stability promise**: Terrane 1.0.x and later 1.x releases read project
-  schema v2 and write schema v2. A future schema v3 or envelope 7 would be a
-  new documented version that still reads v1-v6; see
-  [COMPATIBILITY.md](COMPATIBILITY.md).
+  schema v2 and write schema v2. Envelope 7 (1.5.0) keeps schema v2 and the
+  layout; it marks files written with the browser masks/splat persistence. A
+  future schema v3 or envelope 8 would be a new documented version that still
+  reads v1-v7; see [COMPATIBILITY.md](COMPATIBILITY.md).
 - **Terrane 1.1.0** keeps envelope 6 and `schema_version: 2` unchanged. It adds
   the `stl` mesh object kind (same embedded `vertices`/`triangles` shape and
   limits as `obj`) and the `protect` mask generator (`margin_m`, `feather_m`),
   both inside existing fields, so v1.0.0 files load in 1.1.0 and 1.1.0 files
   without those additions load in 1.0.0.
+- **Terrane 1.5.0** bumps the envelope to 7 and keeps `schema_version: 2`.
+  Masks and splat maps created in the browser panel are written into the
+  project (`masks` + `mask:<name>` channels, `splat` + `splat:<material>`
+  channels) by `.terrane` save and by `.tses` version 3 snapshots. Envelope 1-6
+  files without masks open with empty masks/splat and save as envelope 7.
 - **Terrane 1.2.0** keeps envelope 6 and `schema_version: 2` unchanged. Mesh
   objects gain five additive fields with serde defaults: `rotation_x_deg` (0),
   `rotation_z_deg` (0), `scale_x` (1), `scale_y` (1) and `scale_z` (1). Files
@@ -191,7 +204,7 @@ per input, and no cycles. Full node parameter schemas are in
 ```bash
 terrane migrate --in old.terrane --out migrated.terrane --json
 terrane migrate --in old.terrane --json          # rewrite in place (atomic replace)
-terrane info --in project.terrane --json         # shows format_version 6 and schema_version 2
+terrane info --in project.terrane --json         # shows format_version 7 and schema_version 2
 ```
 
 MCP tool `terrane_migrate` takes `input` and optional `output` and returns a

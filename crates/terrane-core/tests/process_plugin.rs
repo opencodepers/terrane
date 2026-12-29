@@ -628,7 +628,7 @@ fn plugin_runs_inside_a_node_graph_and_roundtrips_v6() {
     assert_eq!(loaded.heightfield, out.heightfield);
     let header = terrane_core::format::read_header(&file).unwrap();
     assert_eq!(header.0, FORMAT_VERSION);
-    assert_eq!(header.0, 6);
+    assert_eq!(header.0, FORMAT_VERSION);
     let rerun = loaded.graph.as_ref().unwrap().run(32, 32, meta()).unwrap();
     assert_eq!(rerun.heightfield.data, out.heightfield.data);
 }
@@ -690,7 +690,10 @@ fn process_node_in_graph_runs_and_roundtrips_v6() {
         let loaded = load_project(&file).unwrap();
         assert_eq!(loaded.graph, project.graph);
         assert_eq!(loaded.heightfield, out.heightfield);
-        assert_eq!(terrane_core::format::read_header(&file).unwrap().0, 6);
+        assert_eq!(
+            terrane_core::format::read_header(&file).unwrap().0,
+            FORMAT_VERSION
+        );
     }
 }
 
