@@ -1784,7 +1784,8 @@ try {
     const splatRefused = bs.aux.lastRefused;
     const sm = /splat assign refused: about (\d+) MiB resident \(768 MiB terrain \+ undo at 16777216 cells, 128 MiB session copy, (\d+) MiB last export buffer, (\d+) MiB masks and splat held, (\d+) MiB new allocation\)/.exec(splatRefused || "");
     ok("splat assignment over the 1,024 MiB resident plan is refused before allocating and creates no splat map",
-      Boolean(sm) && Number(sm[1]) === 896 + heldMiB + lastExportMiB + 257 && Number(sm[2]) === lastExportMiB && Number(sm[3]) === heldMiB && Number(sm[4]) === 257
+      // With no splat map yet, the 256 MiB four-material allocation for a 4096² map is refused first.
+      Boolean(sm) && Number(sm[1]) === 896 + heldMiB + lastExportMiB + 256 && Number(sm[2]) === lastExportMiB && Number(sm[3]) === heldMiB && Number(sm[4]) === 256
         && /Nothing was allocated/.test(splatRefused) && !bs.hasSplat && bs.aux.splat === null && bs.aux.splatBytes === 0,
       `"${(splatRefused || "").slice(0, 200)}"; hasSplat ${bs.hasSplat}, splat ${bs.aux.splat === null ? "none" : "present"}`);
     numbers.maskSplatBudget = {
