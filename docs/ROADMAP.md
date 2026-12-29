@@ -272,6 +272,7 @@ No feature work on any UI surface until the component workbench exists for that 
 - [x] Project library on the web: folders and tags over the named slots, search and filter by name and tag, rename, move between folders, delete inside a folder, old slot records load unfiled with no tags, 512 MiB per-slot budget unchanged (proof: PR #10, `web/scripts/check-library.mjs` 16 checks, `check-web.mjs` library section)
 - [x] Browser evidence: separate Playwright Firefox check (`web/scripts/check-firefox.mjs`, report `web/checks/firefox.json`, CI step + `firefox-checks` artifact) recorded apart from Chromium; CI run on `6e4162f`: Firefox 162.0.1 headed under Xvfb with llvmpipe software GL, 15/15 checks passed. Not tested: hardware GPU, Safari, iOS, a physical phone (named in the Status dialog, `web/README.md` and release notes)
 - [x] Batch docs: README, `web/README.md`, ROADMAP, CHANGELOG, MEASUREMENTS, SPECTRUM2, DESIGN_AUDIT, release notes, workbench cases and screenshots for every new UI state
+- [x] Final main `c5203a6` CI: Chromium 123/123, Firefox 15/15 (llvmpipe under Xvfb), window pixel baseline passed; live Pages build `1.3.0-web.14` (core 1.4.0), wasm 1,794,741 bytes, sha256 `e365dfcc4d062926b4a091da278e6e74e7b7016e397bd1d9d798ca61ddbf13fa`
 
 ## Browser application (shipped web build 1.3.0-web.14; see evidence below)
 

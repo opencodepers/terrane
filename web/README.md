@@ -700,8 +700,9 @@ buffer, so WebGL rejected the map draw call. `draw()` now disables attribute
 arrays it does not use before each draw.
 
 Browser evidence: Chromium is checked by `web/scripts/check-web.mjs`
-(the check count and measured numbers from the final run are in
-`web/checks/report.json`).
+(123/123 checks passed on final main `c5203a6` in CI, headless Chromium with
+SwiftShader software GL; report `web/checks/report.json` in the `web-checks`
+CI artifact).
 Firefox is checked separately by `web/scripts/check-firefox.mjs`; its report is
 `web/checks/firefox.json`, recorded apart from Chromium. In CI on this turn
 (ubuntu-24.04 runner, Playwright Firefox 162.0.1 headed under Xvfb, llvmpipe
