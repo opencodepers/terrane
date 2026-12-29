@@ -82,18 +82,25 @@ Measured in this turn's runs only.
   final integrated run on main `c5203a6` (GitHub ubuntu-24.04 CI runner,
   headless Chromium with SwiftShader software GL) passed 123/123 checks;
   report `web/checks/report.json` in the `web-checks` CI artifact.
-- **Masks and splat at the 4096×4096 ceiling (local Chromium run and CI run on
-  `669221a`):** the resident plan is 768 MiB terrain + undo + 128 MiB session
-  copy = 896 MiB without an export buffer. Local run with a 64 MiB resident
-  last-export buffer: mask generate refused before allocation with "about
-  1024 MiB resident (768 MiB terrain + undo at 16777216 cells, 128 MiB session
-  copy, 64 MiB last export buffer, 0 MiB masks and splat held, 64 MiB new
-  allocation)"; splat assign refused with "about 1216 MiB resident (…, 256 MiB
-  new allocation)". CI fresh worker with no export buffer: the first 64 MiB
-  mask layer fits at 960 MiB; the second mask is refused with "about 1088 MiB
-  resident (…, 64 MiB masks and splat held, 64 MiB new allocation)" and splat
-  assign is refused with "about 1280 MiB resident (…, 256 MiB new
-  allocation)". Nothing was allocated by any refused call.
+- **Masks and splat at the 4096×4096 ceiling (CI, GitHub ubuntu-24.04 runner,
+  headless Chromium, SwiftShader software GL, run on `90a8f26`):** the
+  resident plan is 768 MiB terrain + undo + 128 MiB session copy = 896 MiB
+  without an export buffer. The guard prices a mask layer together with its
+  1 MiB downsampled preview: 65 MiB new allocation at 4096². On a fresh
+  worker one mask layer fits at 961 MiB (observed: masks big1, 67,108,864
+  bytes held); the next mask generate is refused before allocation with
+  "mask generate refused: about 1025 MiB resident (768 MiB terrain + undo at
+  16777216 cells, 128 MiB session copy, 0 MiB last export buffer, 64 MiB masks
+  and splat held, 65 MiB new allocation), above the 1024 MiB browser budget.
+  Nothing was allocated." With a 64 MiB resident last-export buffer the first
+  mask is refused at the same 1,025 MiB figure. With one mask held, splat
+  assign with no splat map yet refuses the 256 MiB four-material splat map
+  allocation first: "splat assign refused: about 1216 MiB resident (768 MiB
+  terrain + undo at 16777216 cells, 128 MiB session copy, 0 MiB last export
+  buffer, 64 MiB masks and splat held, 256 MiB new allocation), above the
+  1024 MiB browser budget. Nothing was allocated." Held masks stayed at one
+  layer and no splat map was created by any refused call. The full Web app
+  job passed on `82411d4` (123/123 Chromium checks).
 - **Splat PNG export at 256×256 (same run):** RGB8 preview 71,636 bytes
   (IHDR 256×256, depth 8, colour 2); grayscale8 rock plane 42,527 bytes
   (IHDR 256×256, depth 8, colour 0).
