@@ -17,6 +17,8 @@ const paths = {
   activeRoad: 0,
   selectedPoint: -1,
   reports: { river: null, road: null },
+  snap: false,
+  snapDiv: 64,
   drag: null,
   overlay: null,
   scheduled: false,
@@ -113,6 +115,9 @@ async function syncPaths(ctx) {
   try {
     const res = await engine.paths({ action: "set", ...completePaths() });
     paths.masks = res.masks || paths.masks;
+    // The worker snapshots the project when paths change; keep the undo/redo
+    // counts in the page state so the Undo button is enabled after an edit.
+    if (res && typeof res.undo === "number") ctx.state.stats = res;
     ctx.updateReadoutNow();
     return res;
   } catch (err) {
@@ -151,6 +156,9 @@ export function pathsStatus() {
     roads: paths.roads.map((r) => ({ ...r, points: r.points.map((p) => [...p]) })),
     masks: paths.masks.slice(),
     reports: paths.reports,
+    snap: paths.snap,
+    snapDiv: paths.snapDiv,
+    draft: paths.rivers.concat(paths.roads).some((p) => !p.points || p.points.length < 2),
   };
 }
 
@@ -290,10 +298,18 @@ function nearestPoint(ctx, clientX, clientY, radius = 12) {
   return best;
 }
 
+// Snap a normalized u,v to the 1/64 grid when the snap switch is on.
+function snapPoint(u, v) {
+  const clamp = (t) => Math.min(1, Math.max(0, t));
+  if (!paths.snap) return [clamp(u), clamp(v)];
+  const d = paths.snapDiv;
+  return [clamp(Math.round(u * d) / d), clamp(Math.round(v * d) / d)];
+}
+
 function pointFromEvent(ctx, ev) {
   const p = ctx.pointerToTerrain(ev);
   if (!p) return null;
-  return [Math.min(1, Math.max(0, p.x)), Math.min(1, Math.max(0, p.y))];
+  return snapPoint(p.x, p.y);
 }
 
 function onPointerDown(ev) {
@@ -465,9 +481,10 @@ export function renderPathsPanel(body, ctx) {
   body.innerHTML = `
     <div class="tw-section">
       <div class="s2-Section-header">${icon("code", 16)} Rivers and roads</div>
-      <p class="s2-Section-note">Click the Terrain or Map view to add a point to the active path. Drag a point to move it. Click a point, then <strong>Delete point</strong>, to remove it. Right-drag orbits the Terrain view. Carving runs <code>terrane-core</code>'s <code>carve_rivers</code> and <code>carve_roads</code> as one undoable edit and stores the carved-river and road masks. Paths and parameters are saved in the <code>.terrane</code> project.</p>
+      <p class="s2-Section-note">Click the Terrain or Map view to add a point to the active path. Drag a point to move it. Click a point, then <strong>Delete point</strong>, to remove it. Right-drag orbits the Terrain view. Point edits and carving are undoable. A path with fewer than 2 points stays a draft in this session and is not written to <code>.terrane</code> until it has 2 points. Complete paths and parameters are saved in the <code>.terrane</code> project.</p>
       ${rowSelect("path-kind", "Edit paths", paths.kind, [["river", "Rivers"], ["road", "Roads"]], "click to add · drag to move")}
-      <p class="s2-Section-note tw-path-points" id="path-points">${p ? `${esc(p.name)}: ${p.points.length} point${p.points.length === 1 ? "" : "s"}${paths.selectedPoint >= 0 ? ` · point ${paths.selectedPoint + 1} selected` : ""}` : "No active path: click the viewport to start one."}</p>
+      <div class="s2-Field-row tw-row-toggle"><label for="path-snap">Snap points to the 1/${paths.snapDiv} grid</label><input class="s2-Switch" type="checkbox" id="path-snap"${paths.snap ? " checked" : ""}></div>
+      <p class="s2-Section-note tw-path-points" id="path-points">${p ? `${esc(p.name)}: ${p.points.length} point${p.points.length === 1 ? "" : "s"}${p.points.length < 2 ? " · draft (needs 2 points to carve)" : ""}${paths.selectedPoint >= 0 ? ` · point ${paths.selectedPoint + 1} selected` : ""}${paths.snap ? ` · snap 1/${paths.snapDiv}` : ""}` : "No active path: click the viewport to start one."}</p>
       <div class="tw-btn-row">
         <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-path-new" type="button">${icon("plus", 16)} New ${isRiver ? "river" : "road"}</button>
         <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-path-delete-point" type="button"${paths.selectedPoint >= 0 ? "" : " disabled"}>${icon("trash", 16)} Delete point</button>
@@ -482,7 +499,7 @@ export function renderPathsPanel(body, ctx) {
       <div class="s2-Section-header">${icon("gear", 16)} ${isRiver ? "River shape" : "Road shape"}</div>
       ${p ? params : `<p class="s2-Section-note">Add or pick a ${isRiver ? "river" : "road"} path to edit its shape.</p>`}
       <div class="tw-btn-row">
-        <button class="s2-Button s2-Button--primary s2-Button--S" id="btn-carve-${isRiver ? "rivers" : "roads"}" type="button"${p ? "" : " disabled"}>${icon("play", 16)} Carve ${isRiver ? "rivers" : "roads"}</button>
+        <button class="s2-Button s2-Button--primary s2-Button--S" id="btn-carve-${isRiver ? "rivers" : "roads"}" type="button"${p && p.points.length >= 2 ? "" : " disabled"}>${icon("play", 16)} Carve ${isRiver ? "rivers" : "roads"}</button>
         <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-${isRiver ? "river" : "road"}-mask" type="button"${hasMask ? "" : " disabled"}>${icon("image", 16)} View ${isRiver ? "river" : "road"} mask</button>
         <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-path-clear-masks" type="button"${paths.masks.some((m) => m === "river-carved" || m === "road-carved") ? "" : " disabled"}>Clear path masks</button>
       </div>
@@ -493,6 +510,11 @@ export function renderPathsPanel(body, ctx) {
   $("path-kind").addEventListener("change", (ev) => {
     paths.kind = ev.target.value === "road" ? "road" : "river";
     paths.selectedPoint = -1;
+    pathsScheduleOverlay();
+    renderPathsPanelInto(ctx);
+  });
+  $("path-snap").addEventListener("change", (ev) => {
+    paths.snap = Boolean(ev.target.checked);
     pathsScheduleOverlay();
     renderPathsPanelInto(ctx);
   });

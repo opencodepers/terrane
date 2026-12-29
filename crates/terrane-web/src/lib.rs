@@ -1765,20 +1765,41 @@ fn session_plan_value(
     })
 }
 
+fn snapshot_project_estimate(project: &Project) -> usize {
+    snapshot_estimate(&project.heightfield)
+        + mask_bytes(&project.masks)
+        + splat_bytes(project.splat.as_ref())
+}
+
 fn session_plan(state: &State) -> Value {
-    let current = snapshot_estimate(&state.project.heightfield);
-    let undo = state
-        .undo
-        .iter()
-        .map(|p| snapshot_estimate(&p.heightfield))
-        .collect();
-    let redo = state
-        .redo
-        .iter()
-        .map(|p| snapshot_estimate(&p.heightfield))
-        .collect();
+    let current = snapshot_project_estimate(&state.project);
+    let undo: Vec<usize> = state.undo.iter().map(snapshot_project_estimate).collect();
+    let redo: Vec<usize> = state.redo.iter().map(snapshot_project_estimate).collect();
     let grid = (state.height().width, state.height().height);
-    session_plan_value(grid, current, undo, redo)
+    let cells = grid.0 * grid.1;
+    let total: usize = current + undo.iter().sum::<usize>() + redo.iter().sum::<usize>();
+    let aux = mask_bytes(&state.project.masks) + splat_bytes(state.project.splat.as_ref());
+    // The 512 MiB slot budget is not the only limit: encoding the session parts
+    // holds a working copy equal to the planned bytes while the current terrain,
+    // undo snapshots, session copy and masks/splat stay resident. At the 4096
+    // ceiling a 64 MiB mask layer pushes that worst case over the 1 GiB budget,
+    // so the save is refused before any part is encoded instead of letting the
+    // wasm renderer run out of memory.
+    let within_memory = resident_peak_for_grid(cells, 0)
+        .saturating_add(aux)
+        .saturating_add(total)
+        <= GRID_BUDGET_BYTES;
+    let mut plan: Value = session_plan_value(grid, current, undo, redo);
+    if !within_memory {
+        plan["fits"] = Value::Bool(false);
+        plan["memoryRefused"] = Value::Bool(true);
+        plan["residentPeakBytes"] = Value::from(
+            resident_peak_for_grid(cells, 0)
+                .saturating_add(aux)
+                .saturating_add(total),
+        );
+    }
+    plan
 }
 
 /// Price the current local session against the 512 MiB per-slot budget.
