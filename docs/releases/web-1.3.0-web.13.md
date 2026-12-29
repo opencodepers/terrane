@@ -10,8 +10,11 @@
   from the tokens.
 - Local wasm `terrane_web.wasm`: 1,525,604 bytes, sha256
   `1f8eb9129abf849955d3a40dc03d36210a9a26cda05aee8fc02d2ea730b9f3b6`.
-- Live Pages build: size and sha256 recorded in the release notes after the
-  Pages run on the merged commit (the Pages toolchain builds its own wasm).
+- Live Pages build (<https://opencodepers.github.io/terrane/build.json>, commit
+  `a7de84c`, built 2026-12-29T01:28:18Z): wasm **1,524,108 bytes**, sha256
+  `d809bf1ee2ed54b8279ca70bd21dad281b5e1d4ffb40f9c745e800a42a26ed19`
+  (the Pages toolchain builds its own wasm; local release was 1,525,604
+  bytes, sha256 `1f8eb9129abf849955d3a40dc03d36210a9a26cda05aee8fc02d2ea730b9f3b6`).
 
 **Not in the browser build:** node graph, masks/splat/material layers,
 rivers/roads/pads/protect masks, mesh objects and CSG, extended erosion
