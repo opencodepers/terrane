@@ -1175,15 +1175,234 @@ try {
     await mpage.waitForFunction(() => { const st = window.__terrane && window.__terrane.status(); return st && st.ready && st.persist.state === "restored"; }, null, { timeout: 60000 });
     const mig = await mpage.evaluate(() => window.__terrane.status());
     const migSum = await mpage.evaluate(() => window.__terrane.heightSum());
-    migInfo = { slotName: mig.persist.slotName, slot: mig.persist.slot, grid: mig.gridW, undo: mig.persist.undo, bytes: mig.persist.bytes };
+    const migSlot1 = (mig.persist.slots || []).find((x) => x.slot === 1) || {};
+    migInfo = { slotName: mig.persist.slotName, slot: mig.persist.slot, grid: mig.gridW, undo: mig.persist.undo, bytes: mig.persist.bytes, folderId: migSlot1.folderId, tags: migSlot1.tags };
+    const migLibDefault = migSlot1.folderId === null && migSlot1.folderName === "Unfiled" && Array.isArray(migSlot1.tags) && migSlot1.tags.length === 0;
     ok("old single-record saves migrate into named slot 'Slot 1' without loss and restore",
-      mig.gridW === 256 && mig.persist.slot === 1 && mig.persist.slotName === "Slot 1" && mig.persist.undo >= 1 && Math.abs(migSum - sumA) < 1e-2 && mig.persist.bytes === exportInfo.v1Bytes,
+      mig.gridW === 256 && mig.persist.slot === 1 && mig.persist.slotName === "Slot 1" && mig.persist.undo >= 1 && Math.abs(migSum - sumA) < 1e-2 && mig.persist.bytes === exportInfo.v1Bytes && migLibDefault,
       `legacy 'current' v1 TSES ${Number(exportInfo.v1Bytes).toLocaleString("en-US")} bytes → slot ${mig.persist.slot} '${mig.persist.slotName}', ${mig.gridW}×${mig.gridH}, ${mig.persist.undo} undo, ${Number(mig.persist.bytes).toLocaleString("en-US")} bytes, sum ${migSum.toFixed(4)} (was ${sumA.toFixed(4)}), message: ${mig.message.slice(0, 80)}`);
     ok("legacy migration page has no console errors", mErrors.length === 0, mErrors.join(" | ").slice(0, 200));
     await mCtx.close();
   } else {
     ok("old single-record saves migrate into named slot 'Slot 1' without loss and restore", false, "no exported .tses file to seed the legacy record");
   }
+  // --------------------------------------- Project library: folders, tags, search
+  section("Project library: folders, tags, search and filter over the named slots");
+  const libCards = () => spage.$$eval("#lib-slot-list .tw-lib-slot", (els) => els.map((e) => ({
+    slot: Number(e.dataset.slotCard),
+    folder: e.dataset.folder,
+    name: (e.querySelector(".tw-lib-slot-name") || {}).value || "",
+    tags: [...e.querySelectorAll(".tw-lib-tag")].map((x) => x.textContent.trim()),
+    meta: (e.querySelector(".tw-lib-slot-meta") || {}).textContent || "",
+  })));
+  const libMsg = (re, timeout = 15000) => spage.waitForFunction((src) => new RegExp(src).test(window.__terrane.status().message), re.source, { timeout });
+  const libFolders = () => spage.$$eval("#lib-folder-list .tw-lib-folder", (els) => els.map((e) => ({
+    id: e.dataset.folderRow, name: (e.querySelector(".tw-lib-folder-name") || {}).textContent || "",
+    count: (e.querySelector(".tw-lib-folder-count") || {}).textContent || "",
+  })));
+  const folderIdByName = async (name) => (await libFolders()).find((f) => f.name === name)?.id || "";
+  await spage.click('.tw-rail-btn[data-panel="library"]');
+  await spage.waitForFunction(() => document.querySelectorAll("#lib-slot-list .tw-lib-slot").length >= 3 && document.querySelector("#panel-title").textContent === "Project library", null, { timeout: 15000 });
+  const lib0 = await libCards();
+  const libTitle = await spage.locator("#panel-title").innerText();
+  const s1Card = lib0.find((c) => c.slot === 1) || {};
+  const s2Card = lib0.find((c) => c.slot === 2) || {};
+  ok("Project library panel lists the named slots; old slots start unfiled with no tags",
+    libTitle === "Project library" && lib0.length >= 3 && s1Card.name === "Alpine ridge" && s1Card.folder === "unfiled" && s1Card.tags.length === 0
+      && s2Card.name === "Island" && s2Card.folder === "unfiled" && s2Card.tags.length === 0,
+    `${lib0.length} slot cards: ${lib0.map((c) => `${c.slot}:${c.name}/${c.folder}/${c.tags.length} tags`).join(", ")}`);
+  // Create two folders.
+  await spage.fill("#lib-folder-name", "Alpine");
+  await spage.click("#btn-lib-folder-save");
+  await libMsg(/Folder 'Alpine' created/);
+  await spage.waitForFunction(() => [...document.querySelectorAll("#lib-folder-list .tw-lib-folder-name")].some((e) => e.textContent === "Alpine"), null, { timeout: 15000 });
+  await spage.fill("#lib-folder-name", "Coast");
+  await spage.click("#btn-lib-folder-save");
+  await libMsg(/Folder 'Coast' created/);
+  await spage.waitForFunction(() => document.querySelectorAll("#lib-folder-list .tw-lib-folder").length === 2, null, { timeout: 15000 });
+  const folders2 = await libFolders();
+  ok("folders are created and listed with slot counts and unique names",
+    folders2.length === 2 && folders2[0].name === "Alpine" && folders2[1].name === "Coast" && folders2.every((f) => /0 slots/.test(f.count)) && folders2.every((f) => f.id),
+    folders2.map((f) => `${f.name} (${f.id}) ${f.count}`).join("; "));
+  // Duplicate folder name (case-insensitive) is refused with a message.
+  await spage.fill("#lib-folder-name", "alpine");
+  await spage.click("#btn-lib-folder-save");
+  await libMsg(/already exists/);
+  const dupFolderErr = await spage.evaluate(() => ({ msg: window.__terrane.status().message, err: document.querySelector("#lib-error").textContent, hidden: document.querySelector("#lib-error").hidden }));
+  const foldersDup = await libFolders();
+  ok("duplicate folder name is refused cleanly and no folder is added",
+    /a folder named 'Alpine' already exists/.test(dupFolderErr.msg) && /already exists/.test(dupFolderErr.err) && !dupFolderErr.hidden && foldersDup.length === 2,
+    `message: "${dupFolderErr.msg}"`);
+  // Rename folder Coast -> Shore.
+  const coastId = await folderIdByName("Coast");
+  await spage.click(`#lib-folder-list [data-lib-action="folder-edit"][data-id="${coastId}"]`);
+  await spage.fill("#lib-folder-name", "Shore");
+  await spage.click("#btn-lib-folder-save");
+  await libMsg(/Folder renamed to 'Shore'/);
+  await spage.waitForFunction(() => [...document.querySelectorAll("#lib-folder-list .tw-lib-folder-name")].some((e) => e.textContent === "Shore"), null, { timeout: 15000 });
+  const foldersRenamed = await libFolders();
+  ok("rename folder keeps its id (slot links follow)",
+    foldersRenamed.some((f) => f.id === coastId && f.name === "Shore") && !foldersRenamed.some((f) => f.name === "Coast"),
+    foldersRenamed.map((f) => `${f.name}:${f.id}`).join(", "));
+  // Tags: add two to slot 1, one to slot 2, refuse a duplicate.
+  await spage.fill("#lib-tag-input-1", "snow");
+  await spage.click('#lib-slot-list [data-lib-action="tag-add"][data-slot="1"]');
+  await libMsg(/Tag added to slot 1/);
+  await spage.waitForFunction(() => [...document.querySelectorAll('[data-slot-card="1"] .tw-lib-tag')].some((e) => e.textContent.trim() === "snow"), null, { timeout: 15000 });
+  await spage.fill("#lib-tag-input-1", "Alpine");
+  await spage.click('#lib-slot-list [data-lib-action="tag-add"][data-slot="1"]');
+  await spage.waitForFunction(() => document.querySelectorAll('[data-slot-card="1"] .tw-lib-tag').length === 2, null, { timeout: 15000 });
+  await spage.fill("#lib-tag-input-2", "water");
+  await spage.click('#lib-slot-list [data-lib-action="tag-add"][data-slot="2"]');
+  await spage.waitForFunction(() => [...document.querySelectorAll('[data-slot-card="2"] .tw-lib-tag')].some((e) => e.textContent.trim() === "water"), null, { timeout: 15000 });
+  await spage.fill("#lib-tag-input-1", "SNOW");
+  await spage.click('#lib-slot-list [data-lib-action="tag-add"][data-slot="1"]');
+  await libMsg(/already on this slot/);
+  const dupTag = await spage.evaluate(() => ({ msg: window.__terrane.status().message, err: document.querySelector("#lib-error").textContent, hidden: document.querySelector("#lib-error").hidden }));
+  const afterTags = await libCards();
+  ok("tags are added per slot; a duplicate tag (case-insensitive) is refused with a message",
+    JSON.stringify((afterTags.find((c) => c.slot === 1) || {}).tags) === JSON.stringify(["snow", "Alpine"])
+      && JSON.stringify((afterTags.find((c) => c.slot === 2) || {}).tags) === JSON.stringify(["water"])
+      && /already on this slot/.test(dupTag.msg) && /already on this slot/.test(dupTag.err) && !dupTag.hidden,
+    `slot 1 tags ${JSON.stringify((afterTags.find((c) => c.slot === 1) || {}).tags)}, slot 2 ${JSON.stringify((afterTags.find((c) => c.slot === 2) || {}).tags)}; "${dupTag.msg}"`);
+  // Rename slot 2 inside the library.
+  await spage.fill("#lib-slot-name-2", "Island bay");
+  await spage.click('#lib-slot-list [data-lib-action="slot-rename"][data-slot="2"]');
+  await libMsg(/Slot 2 renamed to 'Island bay'/);
+  await spage.waitForFunction(() => { const st = window.__terrane.status(); return (st.persist.slots || []).some((x) => x.slot === 2 && x.name === "Island bay"); }, null, { timeout: 15000 });
+  // Move slot 1 -> Alpine, slot 2 -> Shore.
+  const alpineId = await folderIdByName("Alpine");
+  await spage.selectOption("#lib-slot-folder-1", alpineId);
+  await libMsg(/Slot 1 moved to folder 'Alpine'/);
+  await spage.waitForFunction((id) => { const c = document.querySelector('[data-slot-card="1"]'); return c && c.dataset.folder === id; }, alpineId, { timeout: 15000 });
+  const shoreId = await folderIdByName("Shore");
+  await spage.selectOption("#lib-slot-folder-2", shoreId);
+  await libMsg(/Slot 2 moved to folder 'Shore'/);
+  await spage.waitForFunction((id) => { const c = document.querySelector('[data-slot-card="2"]'); return c && c.dataset.folder === id; }, shoreId, { timeout: 15000 });
+  const afterMove = await libCards();
+  const foldersMoved = await libFolders();
+  ok("slots move between folders and the folder counts follow",
+    afterMove.find((c) => c.slot === 1).folder === alpineId && afterMove.find((c) => c.slot === 2).folder === shoreId
+      && afterMove.find((c) => c.slot === 2).name === "Island bay"
+      && foldersMoved.find((f) => f.id === alpineId).count === "1 slot" && foldersMoved.find((f) => f.id === shoreId).count === "1 slot",
+    `slot 1 -> ${afterMove.find((c) => c.slot === 1).folder}, slot 2 -> '${afterMove.find((c) => c.slot === 2).name}' in ${afterMove.find((c) => c.slot === 2).folder}; ${foldersMoved.map((f) => `${f.name}:${f.count}`).join(", ")}`);
+  // Search by slot name, then by tag.
+  await spage.fill("#lib-search", "island");
+  await spage.waitForFunction(() => document.querySelectorAll("#lib-slot-list .tw-lib-slot").length === 1, null, { timeout: 10000 });
+  const searchName = await libCards();
+  await spage.fill("#lib-search", "SNO");
+  await spage.waitForFunction(() => { const c = document.querySelectorAll("#lib-slot-list .tw-lib-slot"); return c.length === 1 && c[0].dataset.slotCard === "1"; }, null, { timeout: 10000 });
+  const searchTag = await libCards();
+  await spage.fill("#lib-search", "");
+  await spage.waitForFunction(() => document.querySelectorAll("#lib-slot-list .tw-lib-slot").length >= 3, null, { timeout: 10000 });
+  ok("search matches slot names and tags (case-insensitive substring)",
+    searchName.length === 1 && searchName[0].slot === 2 && searchTag.length === 1 && searchTag[0].slot === 1,
+    `"island" -> slot ${searchName.map((c) => c.slot).join(",")}; "SNO" -> slot ${searchTag.map((c) => c.slot).join(",")}`);
+  // Folder filter: Alpine, unfiled (empty state), all.
+  await spage.selectOption("#lib-folder-filter", alpineId);
+  await spage.waitForFunction(() => { const c = document.querySelectorAll("#lib-slot-list .tw-lib-slot"); return c.length === 1 && c[0].dataset.slotCard === "1"; }, null, { timeout: 10000 });
+  const folderAlpine = await libCards();
+  await spage.selectOption("#lib-folder-filter", "unfiled");
+  await spage.waitForFunction(() => { const c = document.querySelectorAll("#lib-slot-list .tw-lib-slot"); return c.length === 1 && c[0].dataset.slotCard === "3"; }, null, { timeout: 10000 });
+  const unfiledCards = await libCards();
+  await spage.selectOption("#lib-folder-filter", "all");
+  await spage.waitForFunction(() => document.querySelectorAll("#lib-slot-list .tw-lib-slot").length >= 3, null, { timeout: 10000 });
+  ok("folder filter shows one folder, unfiled, or all",
+    folderAlpine.length === 1 && folderAlpine[0].slot === 1 && unfiledCards.length === 1 && unfiledCards[0].slot === 3 && unfiledCards[0].folder === "unfiled",
+    `Alpine -> slot ${folderAlpine.map((c) => c.slot).join(",")}; unfiled -> slot ${unfiledCards.map((c) => c.slot).join(",")}`);
+  // Tag filter: water -> slot 2; combined with Alpine folder -> empty state.
+  await spage.selectOption("#lib-tag-filter", "water");
+  await spage.waitForFunction(() => { const c = document.querySelectorAll("#lib-slot-list .tw-lib-slot"); return c.length === 1 && c[0].dataset.slotCard === "2"; }, null, { timeout: 10000 });
+  const tagWater = await libCards();
+  await spage.selectOption("#lib-folder-filter", alpineId);
+  await spage.waitForFunction(() => { const e = document.querySelector("#lib-slot-empty"); return !e.hidden && /tag/.test(e.textContent) && /Alpine/.test(e.textContent); }, null, { timeout: 10000 });
+  const comboEmpty = await spage.locator("#lib-slot-empty").innerText();
+  await spage.selectOption("#lib-folder-filter", "all");
+  await spage.selectOption("#lib-tag-filter", "");
+  await spage.waitForFunction(() => document.querySelectorAll("#lib-slot-list .tw-lib-slot").length >= 3, null, { timeout: 10000 });
+  ok("tag filter is an exact match and combines with the folder filter (empty state names both)",
+    tagWater.length === 1 && tagWater[0].slot === 2 && /folder “Alpine”/.test(comboEmpty) && /tag “water”/.test(comboEmpty),
+    `tag water -> slot ${tagWater.map((c) => c.slot).join(",")}; Alpine + water -> "${comboEmpty}"`);
+  // Save a new extra slot from the current terrain, move it to a folder, tag it, then delete it inside that folder.
+  await spage.click('.tw-rail-btn[data-panel="export"]');
+  await spage.waitForTimeout(200);
+  await spage.fill("#slot-name", "Library copy");
+  await spage.click("#btn-save-as-slot");
+  await spage.waitForFunction(() => { const st = window.__terrane.status(); return st.persist.slot > 3 && st.persist.slotName === "Library copy" && st.persist.state === "saved" && st.persist.grid && st.persist.grid[0] === 256; }, null, { timeout: 60000 });
+  const copySt = await sStatus();
+  const copySlot = copySt.persist.slot;
+  await spage.click('.tw-rail-btn[data-panel="library"]');
+  await spage.waitForFunction((n) => document.querySelector(`[data-slot-card="${n}"]`), copySlot, { timeout: 15000 });
+  const alpineId2 = await folderIdByName("Alpine");
+  await spage.selectOption(`#lib-slot-folder-${copySlot}`, alpineId2);
+  await libMsg(/moved to folder 'Alpine'/);
+  await spage.waitForFunction((n) => { const c = document.querySelector(`[data-slot-card="${n}"]`); return c && c.dataset.folder !== "unfiled"; }, copySlot, { timeout: 15000 });
+  await spage.fill(`#lib-tag-input-${copySlot}`, "temp");
+  await spage.click(`#lib-slot-list [data-lib-action="tag-add"][data-slot="${copySlot}"]`);
+  await libMsg(/Tag added to slot/);
+  await spage.waitForFunction((n) => [...document.querySelectorAll(`[data-slot-card="${n}"] .tw-lib-tag`)].some((e) => e.textContent.trim() === "temp"), copySlot, { timeout: 15000 });
+  await spage.screenshot({ path: path.join(CHECKS, "library-panel-dark-1440.png") });
+  // Layout scan at 1440 and at 960x640.
+  const libScan1440 = await layoutScan(spage);
+  await spage.setViewportSize({ width: 960, height: 640 });
+  await spage.waitForTimeout(150);
+  const libScan960 = await layoutScan(spage);
+  await spage.screenshot({ path: path.join(CHECKS, "library-panel-960x640.png") });
+  await spage.setViewportSize({ width: 1440, height: 900 });
+  await spage.waitForTimeout(100);
+  await setTheme(spage, "light");
+  await spage.waitForTimeout(120);
+  await spage.screenshot({ path: path.join(CHECKS, "library-panel-light-1440.png") });
+  await setTheme(spage, "dark");
+  await spage.waitForTimeout(100);
+  ok("Project library fits at 1440x900 and 960x640 with no sideways scroll or clipped text (dark and light)",
+    libScan1440.bad.length === 0 && libScan1440.scrollWidth <= 1440 && libScan960.bad.length === 0 && libScan960.scrollWidth <= 960,
+    `1440: ${libScan1440.scrollWidth}/1440 issues ${libScan1440.bad.length ? libScan1440.bad.join(" ; ") : "none"}; 960×640: ${libScan960.scrollWidth}/960 issues ${libScan960.bad.length ? libScan960.bad.join(" ; ") : "none"}`);
+  // Delete the extra slot inside its folder.
+  await spage.click(`#lib-slot-list [data-lib-action="slot-delete"][data-slot="${copySlot}"]`);
+  await libMsg(new RegExp("Slot 'Library copy' deleted inside its folder"));
+  await spage.waitForFunction((n) => !document.querySelector(`[data-slot-card="${n}"]`) && !(window.__terrane.status().persist.slots || []).some((x) => x.slot === n), copySlot, { timeout: 15000 });
+  const afterDelCopy = await sStatus();
+  const libCardsAfterDel = await libCards();
+  const alpineAfterDel = (await libFolders()).find((f) => f.id === alpineId2);
+  ok("delete inside a folder removes an extra named slot completely (snapshots, tags and folder link) and returns to an existing slot",
+    !libCardsAfterDel.some((c) => c.slot === copySlot) && !(afterDelCopy.persist.slots || []).some((x) => x.slot === copySlot)
+      && afterDelCopy.persist.slot <= 3 && afterDelCopy.persist.slotName === "Alpine ridge" && alpineAfterDel && alpineAfterDel.count === "1 slot" && afterDelCopy.gridW === 256,
+    `deleted slot ${copySlot}; now in '${afterDelCopy.persist.slotName}' (slot ${afterDelCopy.persist.slot}); Alpine folder: ${alpineAfterDel ? alpineAfterDel.count : "missing"}`);
+  // Reload: folders, tags, names and moves persisted in IndexedDB.
+  await spage.reload({ waitUntil: "load" });
+  await spage.waitForFunction(() => { const st = window.__terrane && window.__terrane.status(); return st && st.ready && st.persist.state === "restored"; }, null, { timeout: 60000 });
+  await spage.click('.tw-rail-btn[data-panel="library"]');
+  await spage.waitForFunction(() => document.querySelectorAll("#lib-slot-list .tw-lib-slot").length >= 3, null, { timeout: 15000 });
+  const libReload = await libCards();
+  const foldersReload = await libFolders();
+  const libAlpineId = await folderIdByName("Alpine");
+  const libShoreId = await folderIdByName("Shore");
+  const r1 = libReload.find((c) => c.slot === 1) || {};
+  const r2 = libReload.find((c) => c.slot === 2) || {};
+  ok("folders, tags, slot name and folder moves survive a page reload; slot bytes are unchanged by library metadata",
+    foldersReload.length === 2 && foldersReload.some((f) => f.name === "Alpine") && foldersReload.some((f) => f.name === "Shore")
+      && r1.name === "Alpine ridge" && r1.folder === libAlpineId && JSON.stringify(r1.tags) === JSON.stringify(["snow", "Alpine"])
+      && r2.name === "Island bay" && r2.folder === libShoreId && JSON.stringify(r2.tags) === JSON.stringify(["water"])
+      && ((await sStatus()).persist.slots.find((x) => x.slot === 1) || {}).bytes === slot1Rec.bytes,
+    `folders ${foldersReload.map((f) => f.name).join(",")}; slot 1 '${r1.name}' in ${r1.folder} tags ${JSON.stringify(r1.tags)}; slot 2 '${r2.name}' in ${r2.folder} tags ${JSON.stringify(r2.tags)}`);
+  // Delete folder Shore: its slot moves to Unfiled and keeps its name and tags.
+  const shoreId2 = await folderIdByName("Shore");
+  await spage.click(`#lib-folder-list [data-lib-action="folder-delete"][data-id="${shoreId2}"]`);
+  await libMsg(/Folder deleted; 1 slot moved to Unfiled/);
+  await spage.waitForFunction((id) => ![...document.querySelectorAll("#lib-folder-list .tw-lib-folder")].some((e) => e.dataset.folderRow === id), shoreId2, { timeout: 15000 });
+  const afterFolderDel = await libCards();
+  const fd2 = afterFolderDel.find((c) => c.slot === 2) || {};
+  ok("deleting a folder moves its slots to Unfiled and keeps their names, tags and data",
+    fd2.folder === "unfiled" && fd2.name === "Island bay" && JSON.stringify(fd2.tags) === JSON.stringify(["water"]) && (await libFolders()).length === 1,
+    `slot 2 '${fd2.name}' folder ${fd2.folder} tags ${JSON.stringify(fd2.tags)}; folders left ${(await libFolders()).length}`);
+  numbers.library = {
+    folders: (await libFolders()).map((f) => f.name),
+    slot1Tags: r1.tags, slot2Tags: r2.tags, slot2Name: r2.name,
+    scans: { w1440: libScan1440.scrollWidth, issues1440: libScan1440.bad.length, w960: libScan960.scrollWidth, issues960: libScan960.bad.length },
+    extraSlotDeleted: copySlot, slot1BytesUnchanged: ((await sStatus()).persist.slots.find((x) => x.slot === 1) || {}).bytes === slot1Rec.bytes,
+  };
+  ok("Project library flow has no console errors", sErrors.length === 0, sErrors.join(" | ").slice(0, 300));
   numbers.slots = {
     slot1Bytes: slot1Rec.bytes, slot2Bytes: slot2Rec.bytes, slot1Grid: slot1Rec.grid, slot2Grid: slot2Rec.grid,
     slot1Undo: slot1Rec.undo, slot1Name: slot1Rec.name, slot2Name: slot2Rec.name,
@@ -1197,7 +1416,7 @@ try {
     newSlot: copySaved.persist.slot, newSlotName: copySaved.persist.slotName, newSlotBytes: copySaved.persist.bytes,
     afterDeleteSlotName: afterDelete.persist.slotName, migration: migInfo,
   };
-  ok("named slots and session flow has no console errors", sErrors.length === 0, sErrors.join(" | ").slice(0, 220));
+  ok("named slots and session flow has no console errors", sErrors.length === 0, sErrors.join(" | ").slice(0, 300));
   await sCtx.close();
 
   // ------------------------------------- 8192² refusal under a capped JS heap
