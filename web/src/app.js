@@ -68,6 +68,19 @@ const state = {
     thermalIterations: 12,
     thermalRate: 0.35,
   },
+  aux: { masks: [], active: "", splat: null, maskBytes: 0, splatBytes: 0, lastMessage: "", lastRefused: "", lastPaint: null, exportBytes: 0, exportMessage: "" },
+  auxPreview: null,
+  maskCfg: {
+    active: "", name: "slope", generator: "slope",
+    slopeMin: 0, slopeMax: 60, hLow: 0, hHigh: 1, curvStrength: 8, wetRadius: 3,
+    noiseSeed: 7, noiseFreq: 4, noiseOct: 5, noiseLac: 2, noiseGain: 0.5, noiseOffset: 0,
+    paintedName: "painted", createValue: 0,
+    op: "invert", opRadius: 2, opBLayer: "", opTarget: "",
+    lvInLow: 0, lvInHigh: 1, lvGamma: 1, lvOutLow: 0, lvOutHigh: 1,
+    combMode: "multiply", combAmount: 0.5,
+    paintX: 0.5, paintY: 0.5, paintRadius: 0.1, paintStrength: 0.8, paintValue: 1, paintLayer: "",
+  },
+  splatCfg: { material: "rock", fromMask: "", weight: 0.7, replace: false, previewPlane: false, newMaterial: "" },
   meshMax: 65536,
   exportMapKind: "shaded",
   lastMs: 0,
@@ -834,6 +847,14 @@ async function runCore(label, fn, params) {
 async function applyStats(stats) {
   state.editSeq = (state.editSeq || 0) + 1;
   state.stats = stats;
+  if (state.aux) {
+    const s0 = stats || {};
+    if (Number(s0.maskCount || 0) === 0 && !s0.hasSplat && (state.aux.masks.length || state.aux.splat)) {
+      state.aux.masks = []; state.aux.active = ""; state.aux.splat = null; state.aux.maskBytes = 0; state.aux.splatBytes = 0; state.aux.lastMessage = ""; state.aux.lastPaint = null;
+      state.auxPreview = null;
+      state.maskCfg.active = "";
+    }
+  }
   state.ready = true;
   state.gridW = stats.width;
   state.gridH = stats.height;
@@ -1718,7 +1739,7 @@ function updateStatus() {
     $("status-grid").innerHTML = `grid <b>${s.width}×${s.height}</b> (${Number(s.cells).toLocaleString("en-US")} cells)`;
     $("status-backend").innerHTML = `renderer <b>${esc(state.backend)}</b>`;
     const res = state.lastExportBytes ? ` · last export buffer ${mibOf(state.lastExportBytes)} resident` : "";
-    $("status-limits").innerHTML = `limits: grid 64–4096 (8192 refused by the 1,024 MiB resident plan; the last export buffer counts toward it${res}) · hydraulic + thermal erosion only (hydraulic waves report real progress) · core calls run in a Web Worker · undo ${s.undoLimit} steps · named local save slots in IndexedDB (512 MiB budget each, separate snapshots) with folders and tags + part-based .tses export/import (v2, 512 MiB budget; reads old v1 files) · rivers and roads with carved-river and road masks only (no other masks, splat, materials, objects, node graph or extended processes in the browser)`;
+    $("status-limits").innerHTML = `limits: grid 64–4096 (8192 refused by the 1,024 MiB resident plan; the last export buffer counts toward it${res}) · hydraulic + thermal erosion only (hydraulic waves report real progress) · core calls run in a Web Worker · undo ${s.undoLimit} steps · named local save slots in IndexedDB (512 MiB budget each, separate snapshots) with folders and tags + part-based .tses export/import (v2, 512 MiB budget; reads old v1 files) · rivers and roads with carved-river and road masks · masks and splat maps (browser session) · no materials, objects, node graph or extended processes in the browser`;
   } else {
     $("status-grid").textContent = "grid —";
     $("status-backend").innerHTML = `renderer <b>${esc(state.backend)}</b>`;
@@ -1930,7 +1951,27 @@ async function paintAtPoint(p, begin) {
 }
 
 async function refreshMap() {
+  if ($("map-kind")) $("map-kind").disabled = Boolean(state.auxPreview);
   if (!state.ready) return false;
+  if (state.auxPreview) {
+    const p = state.auxPreview;
+    try {
+      const payload = p.kind === "splat" ? { action: "preview", plane: p.plane || undefined } : { action: "preview", name: p.name };
+      const data = p.kind === "splat" ? await state.engine.splat(payload) : await state.engine.mask(payload);
+      if (!data.raster) throw new Error(data.message || "preview failed");
+      state.mapData = { width: data.previewWidth, height: data.previewHeight, raster: data.raster };
+      uploadMapTexture();
+      $("canvas-msg").hidden = true;
+      draw();
+      return true;
+    } catch (err) {
+      state.mapData = null;
+      $("canvas-msg").textContent = String((err && err.message) || err);
+      $("canvas-msg").hidden = false;
+      draw();
+      return false;
+    }
+  }
   try {
     if (state.mapMask) {
       const res = await state.engine.paths({ action: "mask", name: state.mapMask });
@@ -1980,6 +2021,369 @@ function updateErosionReport() {
 }
 
 // ---------------------------------------------------------------------------
+// Masks and splat maps (browser session state, terrane-core backed)
+// ---------------------------------------------------------------------------
+function maskGeneratorPayload() {
+  const c = state.maskCfg;
+  switch (c.generator) {
+    case "slope": return { type: "slope", min_deg: c.slopeMin, max_deg: c.slopeMax };
+    case "height": return { type: "height", low: c.hLow, high: c.hHigh };
+    case "curvature": return { type: "curvature", strength: c.curvStrength };
+    case "flow": return { type: "flow" };
+    case "wetness": return { type: "wetness", radius: Math.round(c.wetRadius) };
+    case "noise": return { type: "noise", seed: Math.round(c.noiseSeed), frequency: c.noiseFreq, octaves: Math.round(c.noiseOct), lacunarity: c.noiseLac, gain: c.noiseGain, offset: c.noiseOffset };
+    case "painted": return { type: "painted", name: (c.paintedName || "painted").trim() };
+    default: return { type: "noise" };
+  }
+}
+
+function maskOpPayload() {
+  const c = state.maskCfg;
+  switch (c.op) {
+    case "blur": return { op: "blur", radius: Math.round(c.opRadius) };
+    case "erode": return { op: "erode", radius: Math.round(c.opRadius) };
+    case "dilate": return { op: "dilate", radius: Math.round(c.opRadius) };
+    case "levels": return { op: "levels", in_low: c.lvInLow, in_high: c.lvInHigh, gamma: c.lvGamma, out_low: c.lvOutLow, out_high: c.lvOutHigh };
+    case "combine": return { op: "combine", mode: c.combMode, amount: c.combAmount };
+    case "invert":
+    default: return { op: "invert" };
+  }
+}
+
+function maskReportHtml() {
+  const a = state.aux;
+  const lines = [];
+  if (!a.masks.length) {
+    lines.push("No mask layers yet. Create a painted base or generate a mask.");
+  } else {
+    lines.push("Masks: " + a.masks.map((m) => `${esc(m.name)} (mean ${Number(m.mean).toFixed(3)} · min ${Number(m.min).toFixed(3)} · max ${Number(m.max).toFixed(3)})`).join(" · "));
+  }
+  if (a.splat) {
+    lines.push("Splat: " + a.splat.materials.map((m, i) => `${esc(m)} ${Number(a.splat.means[i]).toFixed(3)}`).join(" · "));
+  } else {
+    lines.push("Splat: not initialized (grass, rock, sand and snow are created on the first assign).");
+  }
+  lines.push(`Held by masks and splat: ${mibOf((a.maskBytes || 0) + (a.splatBytes || 0))} of the 1,024 MiB resident budget (the last export buffer counts toward it).`);
+  if (a.lastMessage) lines.push(`Last: ${esc(a.lastMessage)}`);
+  if (a.exportMessage) lines.push(`${esc(a.exportMessage)}`);
+  if (a.lastRefused) lines.push(`Refused: ${esc(a.lastRefused)}`);
+  return lines.map((l) => `<div>${l}</div>`).join("");
+}
+
+function applyAuxResult(res) {
+  const a = state.aux;
+  a.masks = res.masks || [];
+  a.active = res.active || "";
+  a.splat = res.splat || null;
+  a.maskBytes = res.maskBytes || 0;
+  a.splatBytes = res.splatBytes || 0;
+  a.lastMessage = res.message || "";
+  a.lastRefused = "";
+  if (res.paint) a.lastPaint = res.paint;
+  if (state.stats) {
+    state.stats.maskCount = a.masks.length;
+    state.stats.maskBytes = a.maskBytes;
+    state.stats.hasSplat = Boolean(a.splat);
+  }
+  if (a.active) state.maskCfg.active = a.active;
+  if (res.preview && res.raster) {
+    state.auxPreview = {
+      kind: res.previewKind || "mask",
+      name: res.previewName || "",
+      plane: res.previewKind === "splat" && res.previewName !== "splat" ? res.previewName : "",
+    };
+    state.mapData = { width: res.previewWidth, height: res.previewHeight, raster: res.raster };
+    uploadMapTexture();
+    if (state.view !== "map") switchView("map");
+    else {
+      $("canvas-msg").hidden = true;
+      draw();
+    }
+  }
+  if (res.message) setMessage(res.message);
+  updateLayerCards();
+}
+
+async function auxCall(kind, payload, label) {
+  if (!state.ready) { setMessage("Generate terrain first", true); return null; }
+  setBusy(label + "…");
+  await new Promise((r) => setTimeout(r, 20));
+  try {
+    const t0 = performance.now();
+    const res = kind === "mask" ? await state.engine.mask(payload) : await state.engine.splat(payload);
+    state.lastMs = performance.now() - t0;
+    applyAuxResult(res);
+    return res;
+  } catch (err) {
+    state.aux.lastRefused = String((err && err.message) || err);
+    setMessage(state.aux.lastRefused, true);
+    return null;
+  } finally {
+    setBusy(null);
+    if (state.panel === "masks") renderMasksPanel();
+  }
+}
+
+function doMaskGenerate() {
+  const c = state.maskCfg;
+  const name = (c.name || c.generator).trim();
+  if (!name) { setMessage("Mask name must not be empty", true); return Promise.resolve(null); }
+  return auxCall("mask", { action: "generate", name, generator: maskGeneratorPayload(), preview: true }, "Generating mask");
+}
+
+function doMaskCreate() {
+  const c = state.maskCfg;
+  return auxCall("mask", { action: "create", name: (c.paintedName || "painted").trim() || "painted", value: c.createValue, preview: true }, "Creating painted mask");
+}
+
+function doMaskOp() {
+  const c = state.maskCfg;
+  if (!c.active) { setMessage("No mask selected: create or generate a mask first", true); return Promise.resolve(null); }
+  const payload = { action: "op", mask: c.active, op: maskOpPayload(), preview: true };
+  const target = (c.opTarget || "").trim();
+  if (target) payload.target = target;
+  if (c.op === "combine") {
+    if (!c.opBLayer) { setMessage("Combine needs a second mask: pick one in Mask B", true); return Promise.resolve(null); }
+    payload.b = c.opBLayer;
+  }
+  return auxCall("mask", payload, "Applying mask operation");
+}
+
+function doMaskPaint() {
+  const c = state.maskCfg;
+  const mask = (c.paintLayer || c.active || "painted").trim();
+  return auxCall("mask", { action: "paint", mask, x: c.paintX, y: c.paintY, radius: c.paintRadius, strength: c.paintStrength, value: c.paintValue, preview: true }, "Painting mask");
+}
+
+function doMaskDelete() {
+  const c = state.maskCfg;
+  if (!c.active) { setMessage("No mask selected: pick a mask to delete", true); return Promise.resolve(null); }
+  return auxCall("mask", { action: "delete", name: c.active }, "Deleting mask").then((res) => {
+    if (res) { state.aux.lastMessage = `Mask '${c.active}' deleted`; }
+    return res;
+  });
+}
+
+function doMaskPreview() {
+  const c = state.maskCfg;
+  if (!c.active) { setMessage("No mask selected: create or generate a mask first", true); return Promise.resolve(null); }
+  return auxCall("mask", { action: "preview", name: c.active }, "Rendering mask preview");
+}
+
+function doSplatInit() {
+  return auxCall("splat", { action: "init", materials: ["grass", "rock", "sand", "snow"], preview: true }, "Initializing splat map");
+}
+
+function doSplatAssign() {
+  const sc = state.splatCfg;
+  const payload = { action: "assign", material: sc.material, weight: sc.weight, replace: Boolean(sc.replace), preview: true };
+  if (sc.fromMask) payload.mask = sc.fromMask;
+  return auxCall("splat", payload, "Assigning splat weight");
+}
+
+function doSplatAdd() {
+  const sc = state.splatCfg;
+  const material = (sc.newMaterial || "").trim();
+  if (!material) { setMessage("New material name must not be empty", true); return Promise.resolve(null); }
+  return auxCall("splat", { action: "add-material", material, preview: true }, "Adding splat material");
+}
+
+function doSplatPreview() {
+  const sc = state.splatCfg;
+  const payload = { action: "preview" };
+  if (sc.previewPlane) payload.plane = sc.material;
+  return auxCall("splat", payload, "Rendering splat preview");
+}
+
+async function exportSplat(kind) {
+  if (!state.ready) { setMessage("Generate terrain first", true); return; }
+  const sc = state.splatCfg;
+  const spec = kind === "plane" ? { kind: "plane", material: sc.material } : { kind: "preview" };
+  try {
+    setBusy("Writing splat 8-bit PNG…");
+    await new Promise((r) => setTimeout(r, 20));
+    const t0 = performance.now();
+    const bytes = await state.engine.exportSplat(spec);
+    const ms = performance.now() - t0;
+    recordExportResident(bytes.length);
+    state.aux.exportBytes = bytes.length;
+    state.aux.lastRefused = "";
+    const name = kind === "plane" ? `terrane-splat-${sc.material}.png` : "terrane-splat.png";
+    download(name, new Blob([bytes], { type: "image/png" }));
+    state.aux.exportMessage = `Splat ${kind === "plane" ? "plane " + sc.material : "preview"} exported as 8-bit PNG: ${bytes.length.toLocaleString("en-US")} bytes in ${ms.toFixed(0)} ms`;
+    setMessage(state.aux.exportMessage);
+  } catch (err) {
+    state.aux.lastRefused = String((err && err.message) || err);
+    setMessage(state.aux.lastRefused, true);
+  } finally {
+    setBusy(null);
+    if (state.panel === "masks") renderMasksPanel();
+  }
+}
+
+function renderMasksPanel() {
+  const body = $("panel-body");
+  if (!body) return;
+  const c = state.maskCfg;
+  const sc = state.splatCfg;
+  const a = state.aux;
+  const names = a.masks.map((m) => m.name);
+  if (!names.includes(c.active)) c.active = (a.active && names.includes(a.active)) ? a.active : (names[0] || "");
+  const mats = a.splat && a.splat.materials.length ? a.splat.materials.slice() : ["grass", "rock", "sand", "snow"];
+  if (!mats.includes(sc.material)) sc.material = mats[0];
+  if (c.opBLayer && !names.includes(c.opBLayer)) c.opBLayer = "";
+  if (sc.fromMask && !names.includes(sc.fromMask)) sc.fromMask = "";
+  const paintLayer = c.paintLayer && names.includes(c.paintLayer) ? c.paintLayer : (c.active || (names[0] || "painted"));
+  const maskOptions = [["", "(none)"]].concat(names.map((n) => [n, n]));
+  const opBOptions = names.length ? names.map((n) => [n, n]) : [["", "(no other masks yet)"]];
+  const paintOptions = names.length ? names.map((n) => [n, n]) : [["painted", "painted"]];
+  const gen = c.generator;
+  const op = c.op;
+  body.innerHTML = `
+    <div class="tw-section">
+      <div class="s2-Section-header"><span data-icon="table"></span> Mask layers</div>
+      <p class="s2-Section-note">Mask layers come from <code>terrane-core</code>'s <code>MaskGenerator</code> (slope, height, curvature, flow, wetness, noise, painted) and <code>apply_mask_op_sized</code> (invert, blur, erode, dilate, levels, combine). Previews draw in the Map view. Every allocation is priced against the 1,024 MiB resident budget before it happens, including the last export buffer.</p>
+      ${rowSelect("mask-active", "Active mask", c.active, maskOptions, `${names.length} layer${names.length === 1 ? "" : "s"}`)}
+      <div class="tw-btn-row">
+        <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-mask-preview" type="button"><span data-icon="image"></span> Preview mask</button>
+        <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-mask-back-map" type="button">Terrain map layer</button>
+        <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-mask-delete" type="button"${c.active ? "" : " disabled"}><span data-icon="trash"></span> Delete mask</button>
+      </div>
+      <div class="s2-InlineAlert tw-info-box" id="mask-report">${maskReportHtml()}</div>
+    </div>
+    <div class="tw-section">
+      <div class="s2-Section-header"><span data-icon="image"></span> Generate a mask</div>
+      ${rowSelect("mask-gen", "Generator", gen, [["slope", "Slope (degrees to 0..1)"], ["height", "Height range"], ["curvature", "Curvature"], ["flow", "Flow accumulation"], ["wetness", "Wetness (blurred flow)"], ["noise", "fBm noise"], ["painted", "Painted layer"]])}
+      ${rowText("mask-name", "Layer name", c.name, "saved over a layer with the same name", 'maxlength="32" autocomplete="off" spellcheck="false"')}
+      ${gen === "slope" ? rowRange("mask-slope-min", "Min angle (deg)", c.slopeMin, 0, 89, 1, "mapped to 0", 0) : ""}
+      ${gen === "slope" ? rowRange("mask-slope-max", "Max angle (deg)", c.slopeMax, 1, 90, 1, "mapped to 1", 0) : ""}
+      ${gen === "height" ? rowRange("mask-h-low", "Low height", c.hLow, 0, 1, 0.01, "mapped to 0") : ""}
+      ${gen === "height" ? rowRange("mask-h-high", "High height", c.hHigh, 0, 1, 0.01, "mapped to 1") : ""}
+      ${gen === "curvature" ? rowRange("mask-curv-strength", "Strength", c.curvStrength, 0.5, 32, 0.5, "ridge and hollow contrast", 1) : ""}
+      ${gen === "wetness" ? rowRange("mask-wet-radius", "Blur radius", c.wetRadius, 0, 16, 1, "cells", 0) : ""}
+      ${gen === "noise" ? rowRange("mask-noise-seed", "Noise seed", c.noiseSeed, 1, 9999, 1, "", 0) : ""}
+      ${gen === "noise" ? rowRange("mask-noise-freq", "Frequency", c.noiseFreq, 0.5, 16, 0.1, "cycles", 1) : ""}
+      ${gen === "noise" ? rowRange("mask-noise-oct", "Octaves", c.noiseOct, 1, 12, 1, "", 0) : ""}
+      ${gen === "noise" ? rowRange("mask-noise-lac", "Lacunarity", c.noiseLac, 1, 3, 0.05, "", 2) : ""}
+      ${gen === "noise" ? rowRange("mask-noise-gain", "Gain", c.noiseGain, 0.05, 0.95, 0.05, "", 2) : ""}
+      ${gen === "noise" ? rowRange("mask-noise-offset", "Offset", c.noiseOffset, -0.5, 0.5, 0.01, "added after normalization") : ""}
+      ${gen === "painted" ? rowText("mask-painted-name", "Painted layer", c.paintedName, "existing painted mask layer name", 'maxlength="32" autocomplete="off" spellcheck="false"') : ""}
+      ${gen === "painted" ? rowRange("mask-create-value", "Base value", c.createValue, 0, 1, 0.05, "filled before painting", 2) : ""}
+      <div class="tw-btn-row">
+        <button class="s2-Button s2-Button--primary s2-Button--S" id="btn-mask-generate" type="button"><span data-icon="play"></span> Generate mask</button>
+        ${gen === "painted" ? `<button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-mask-create" type="button">Create painted base</button>` : ""}
+      </div>
+    </div>
+    <div class="tw-section">
+      <div class="s2-Section-header"><span data-icon="gear"></span> Combine and edit</div>
+      ${rowSelect("mask-op", "Operation", op, [["invert", "Invert (1 - a)"], ["blur", "Blur"], ["erode", "Erode (minimum)"], ["dilate", "Dilate (maximum)"], ["levels", "Levels"], ["combine", "Combine with second mask"]])}
+      ${op === "blur" || op === "erode" || op === "dilate" ? rowRange("mask-op-radius", "Radius", c.opRadius, 0, 64, 1, "cells", 0) : ""}
+      ${op === "levels" ? rowRange("mask-lv-in-low", "Input low", c.lvInLow, 0, 1, 0.01, "black point") : ""}
+      ${op === "levels" ? rowRange("mask-lv-in-high", "Input high", c.lvInHigh, 0, 1, 0.01, "white point") : ""}
+      ${op === "levels" ? rowRange("mask-lv-gamma", "Gamma", c.lvGamma, 0.1, 4, 0.05, "") : ""}
+      ${op === "levels" ? rowRange("mask-lv-out-low", "Output low", c.lvOutLow, 0, 1, 0.01, "") : ""}
+      ${op === "levels" ? rowRange("mask-lv-out-high", "Output high", c.lvOutHigh, 0, 1, 0.01, "") : ""}
+      ${op === "combine" ? rowSelect("mask-comb-mode", "Combine mode", c.combMode, [["add", "Add"], ["multiply", "Multiply"], ["min", "Min"], ["max", "Max"], ["subtract", "Subtract"], ["screen", "Screen"]]) : ""}
+      ${op === "combine" ? rowRange("mask-comb-amount", "Amount", c.combAmount, 0, 1, 0.05, "0 keeps a, 1 uses the combined value") : ""}
+      ${op === "combine" ? rowSelect("mask-op-b", "Mask B", c.opBLayer || (names[0] || ""), opBOptions, "second input mask") : ""}
+      ${rowText("mask-op-target", "Store as", c.opTarget, "empty overwrites the active mask", 'maxlength="32" autocomplete="off" spellcheck="false" placeholder="overwrite active mask"')}
+      <div class="tw-btn-row">
+        <button class="s2-Button s2-Button--primary s2-Button--S" id="btn-mask-op" type="button"><span data-icon="play"></span> Apply operation</button>
+      </div>
+      <div class="s2-Section-header"><span data-icon="gear"></span> Paint dab</div>
+      ${rowRange("mask-paint-x", "X", c.paintX, 0, 1, 0.01, "0 left … 1 right")}
+      ${rowRange("mask-paint-y", "Y", c.paintY, 0, 1, 0.01, "0 top … 1 bottom")}
+      ${rowRange("mask-paint-radius", "Radius", c.paintRadius, 0.01, 0.5, 0.01, "fraction of the tile")}
+      ${rowRange("mask-paint-strength", "Strength", c.paintStrength, 0, 1, 0.05, "")}
+      ${rowRange("mask-paint-value", "Value", c.paintValue, 0, 1, 0.05, "target value", 2)}
+      ${rowSelect("mask-paint-layer", "Paint into", paintLayer, paintOptions, "painted mask layer")}
+      <div class="tw-btn-row">
+        <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-mask-paint" type="button"><span data-icon="gear"></span> Paint dab</button>
+      </div>
+    </div>
+    <div class="tw-section">
+      <div class="s2-Section-header"><span data-icon="table"></span> Splat weights</div>
+      <p class="s2-Section-note">Splat weights use <code>terrane-core</code>'s <code>SplatMap</code>: one normalized weight plane per material, assigned from a mask layer (or the whole field) and painted with soft dabs. Assigning creates the default grass, rock, sand and snow materials when no splat exists yet.</p>
+      ${rowSelect("splat-material", "Material", sc.material, mats.map((m) => [m, m]), `${mats.length} material${mats.length === 1 ? "" : "s"}`)}
+      ${rowSelect("splat-mask", "From mask", sc.fromMask, [["", "(whole field)"]].concat(names.map((n) => [n, n])), "or the whole field")}
+      ${rowRange("splat-weight", "Weight", sc.weight, 0, 1, 0.05, "at mask value 1.0")}
+      <div class="s2-Field-row tw-row-toggle"><label for="splat-replace">Replace other materials (otherwise add)</label><input class="s2-Switch" type="checkbox" id="splat-replace"${sc.replace ? " checked" : ""}></div>
+      <div class="tw-btn-row">
+        <button class="s2-Button s2-Button--primary s2-Button--S" id="btn-splat-assign" type="button"><span data-icon="play"></span> Assign to material</button>
+        <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-splat-preview" type="button"><span data-icon="image"></span> Preview splat</button>
+        <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-splat-init" type="button">Reset splat</button>
+      </div>
+      <div class="s2-Field-row tw-row-toggle"><label for="splat-preview-plane">Preview the selected material plane only</label><input class="s2-Switch" type="checkbox" id="splat-preview-plane"${sc.previewPlane ? " checked" : ""}></div>
+      ${rowText("splat-new-material", "New material", sc.newMaterial, "adds an empty weight plane", 'maxlength="32" autocomplete="off" spellcheck="false" placeholder="e.g. mud"')}
+      <div class="tw-btn-row">
+        <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-splat-add" type="button">Add material</button>
+      </div>
+      <div class="s2-Section-header"><span data-icon="download"></span> 8-bit splat PNG export</div>
+      <p class="s2-Section-note">Written by <code>terrane-core</code> as 8-bit PNG: the preview is RGB8 (combined material colours) and the material plane is grayscale8 (that material's weights). The export buffer counts toward the 1,024 MiB resident plan, like every other export.</p>
+      <div class="tw-btn-row">
+        <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-splat-export" type="button"><span data-icon="download"></span> Splat preview PNG (8-bit)</button>
+        <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-splat-export-plane" type="button"><span data-icon="download"></span> Material plane PNG (8-bit)</button>
+      </div>
+      <p class="s2-Section-note">Mask layers and the splat map are browser session state. They are cleared when the terrain grid is replaced and are not written to <code>.terrane</code> or <code>.tses</code> files; the desktop app keeps its own masks and material layers.</p>
+    </div>`;
+
+  $("mask-active").addEventListener("change", (ev) => { c.active = ev.target.value; renderMasksPanel(); });
+  $("btn-mask-preview").addEventListener("click", () => doMaskPreview());
+  $("btn-mask-back-map").addEventListener("click", () => { state.auxPreview = null; if (state.view !== "map") switchView("map"); else refreshMap(); renderMasksPanel(); });
+  $("btn-mask-delete").addEventListener("click", () => doMaskDelete());
+  $("mask-gen").addEventListener("change", (ev) => { const v = ev.target.value; if (!c.name || c.name === c.generator) c.name = v; c.generator = v; renderMasksPanel(); });
+  $("mask-name").addEventListener("input", (ev) => { c.name = ev.target.value; });
+  if ($("mask-slope-min")) bindRange("mask-slope-min", c, "slopeMin", 0);
+  if ($("mask-slope-max")) bindRange("mask-slope-max", c, "slopeMax", 0);
+  if ($("mask-h-low")) bindRange("mask-h-low", c, "hLow");
+  if ($("mask-h-high")) bindRange("mask-h-high", c, "hHigh");
+  if ($("mask-curv-strength")) bindRange("mask-curv-strength", c, "curvStrength", 1);
+  if ($("mask-wet-radius")) bindRange("mask-wet-radius", c, "wetRadius", 0);
+  if ($("mask-noise-seed")) bindRange("mask-noise-seed", c, "noiseSeed", 0);
+  if ($("mask-noise-freq")) bindRange("mask-noise-freq", c, "noiseFreq", 1);
+  if ($("mask-noise-oct")) bindRange("mask-noise-oct", c, "noiseOct", 0);
+  if ($("mask-noise-lac")) bindRange("mask-noise-lac", c, "noiseLac", 2);
+  if ($("mask-noise-gain")) bindRange("mask-noise-gain", c, "noiseGain", 2);
+  if ($("mask-noise-offset")) bindRange("mask-noise-offset", c, "noiseOffset");
+  if ($("mask-painted-name")) $("mask-painted-name").addEventListener("input", (ev) => { c.paintedName = ev.target.value; });
+  if ($("mask-create-value")) bindRange("mask-create-value", c, "createValue");
+  $("btn-mask-generate").addEventListener("click", () => doMaskGenerate());
+  if ($("btn-mask-create")) $("btn-mask-create").addEventListener("click", () => doMaskCreate());
+  $("mask-op").addEventListener("change", (ev) => { c.op = ev.target.value; renderMasksPanel(); });
+  if ($("mask-op-radius")) bindRange("mask-op-radius", c, "opRadius", 0);
+  if ($("mask-lv-in-low")) bindRange("mask-lv-in-low", c, "lvInLow");
+  if ($("mask-lv-in-high")) bindRange("mask-lv-in-high", c, "lvInHigh");
+  if ($("mask-lv-gamma")) bindRange("mask-lv-gamma", c, "lvGamma");
+  if ($("mask-lv-out-low")) bindRange("mask-lv-out-low", c, "lvOutLow");
+  if ($("mask-lv-out-high")) bindRange("mask-lv-out-high", c, "lvOutHigh");
+  if ($("mask-comb-mode")) $("mask-comb-mode").addEventListener("change", (ev) => { c.combMode = ev.target.value; });
+  if ($("mask-comb-amount")) bindRange("mask-comb-amount", c, "combAmount");
+  if ($("mask-op-b")) $("mask-op-b").addEventListener("change", (ev) => { c.opBLayer = ev.target.value; });
+  $("mask-op-target").addEventListener("input", (ev) => { c.opTarget = ev.target.value; });
+  $("btn-mask-op").addEventListener("click", () => doMaskOp());
+  bindRange("mask-paint-x", c, "paintX");
+  bindRange("mask-paint-y", c, "paintY");
+  bindRange("mask-paint-radius", c, "paintRadius");
+  bindRange("mask-paint-strength", c, "paintStrength");
+  bindRange("mask-paint-value", c, "paintValue");
+  $("mask-paint-layer").addEventListener("change", (ev) => { c.paintLayer = ev.target.value; });
+  $("btn-mask-paint").addEventListener("click", () => doMaskPaint());
+
+  $("splat-material").addEventListener("change", (ev) => { sc.material = ev.target.value; renderMasksPanel(); });
+  $("splat-mask").addEventListener("change", (ev) => { sc.fromMask = ev.target.value; });
+  bindRange("splat-weight", sc, "weight");
+  $("splat-replace").addEventListener("change", (ev) => { sc.replace = ev.target.checked; });
+  $("splat-preview-plane").addEventListener("change", (ev) => { sc.previewPlane = ev.target.checked; });
+  $("btn-splat-assign").addEventListener("click", () => doSplatAssign());
+  $("btn-splat-preview").addEventListener("click", () => doSplatPreview());
+  $("btn-splat-init").addEventListener("click", () => doSplatInit());
+  $("splat-new-material").addEventListener("input", (ev) => { sc.newMaterial = ev.target.value; });
+  $("btn-splat-add").addEventListener("click", () => doSplatAdd());
+  $("btn-splat-export").addEventListener("click", () => exportSplat("preview"));
+  $("btn-splat-export-plane").addEventListener("click", () => exportSplat("plane"));
+}
+
+// ---------------------------------------------------------------------------
 // Panels
 // ---------------------------------------------------------------------------
 const PANEL_META = {
@@ -1988,6 +2392,7 @@ const PANEL_META = {
   brush: { title: "Brush", icon: "gear", chip: "paint height" },
   paths: { title: "Rivers and roads", icon: "code", chip: "paths · masks" },
   views: { title: "Views and maps", icon: "table", chip: "WebGL" },
+  masks: { title: "Masks and splat", icon: "table", chip: "masks · splat PNG8" },
   export: { title: "Export", icon: "download", chip: "PNG · OBJ · STL · project" },
   library: { title: "Project library", icon: "book", chip: "folders · tags · slots" },
 };
@@ -2449,7 +2854,7 @@ function renderPanel() {
           <button class="s2-Button s2-Button--primary s2-Button--S" id="btn-erode" type="button"><span data-icon="zap"></span> Apply erosion</button>
         </div>
         <div class="s2-InlineAlert tw-info-box" id="erosion-report" hidden></div>
-        <p class="s2-Section-note">Desktop only: mask generators and combine operations, splat maps, protect corridors, extended processes (fluvial, coastal, wind, glacial, snow, debris), stratification hardness and GPU erosion.</p>
+        <p class="s2-Section-note">Desktop only: protect corridors, extended processes (fluvial, coastal, wind, glacial, snow, debris), stratification hardness and GPU erosion.</p>
       </div>`;
     bindRange("ero-droplets", e, "droplets");
     bindRange("ero-capacity", e, "capacity");
@@ -2552,6 +2957,11 @@ function renderPanel() {
     return;
   }
 
+  if (panel === "masks") {
+    renderMasksPanel();
+    return;
+  }
+
   if (panel === "library") {
     renderLibraryPanel();
     return;
@@ -2594,7 +3004,7 @@ function renderPanel() {
       </div>
       <div class="tw-section">
         <div class="s2-Section-header"><span data-icon="file-binary"></span> Project</div>
-        <p class="s2-Section-note">The <code>.terrane</code> file is encoded by the repository's project writer (schema v2, envelope 6) and opens in the desktop app. It holds the heightfield, erosion maps, river and road paths, and the carved-river and road masks. Splat maps, materials, graph, textures and objects are desktop only.</p>
+        <p class="s2-Section-note">The <code>.terrane</code> file is encoded by the repository's project writer (schema v2, envelope 6) and opens in the desktop app. It holds the heightfield, erosion maps, river and road paths, and the carved-river and road masks. Browser mask layers and splat maps are session state and are not written to the file; materials, graph, textures and objects are desktop only.</p>
         <div class="tw-btn-row">
           <button class="s2-Button s2-Button--primary s2-Button--S" id="btn-save-project" type="button"><span data-icon="download"></span> Save .terrane</button>
           <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-open-project" type="button"><span data-icon="upload"></span> Open .terrane</button>
@@ -2602,7 +3012,7 @@ function renderPanel() {
         <div class="tw-btn-row">
           <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-copy-stats" type="button"><span data-icon="code"></span> Copy status JSON</button>
         </div>
-        <p class="s2-Section-note">Not in the browser build: TIFF, GeoTIFF, RAW, still images and multi-channel EXR, glTF/GLB scene export, OBJ/STL import, WASM plugins, general mask generators and combine operations, splat maps, material layers and node graph.</p>
+        <p class="s2-Section-note">Not in the browser build: TIFF, GeoTIFF, RAW, still images and multi-channel EXR, glTF/GLB scene export, OBJ/STL import, WASM plugins, material layers and node graph.</p>
       </div>
       <div class="tw-section">
         <div class="s2-Section-header"><span data-icon="file-binary"></span> Local save</div>
@@ -2666,6 +3076,8 @@ function selectPanel(name) {
   canvas.classList.toggle("is-paths", name === "paths");
   $("canvas-hint").textContent = name === "brush"
     ? "Drag to paint · right-drag to orbit · wheel to zoom"
+    : name === "masks"
+      ? "Mask and splat previews show in Map view · Preview mask redraws"
     : name === "paths"
       ? "Click to add a point · drag a point to move · click a point then Delete point · right-drag to orbit"
       : "Drag to orbit · wheel to zoom · double-click to reset camera";
@@ -2686,6 +3098,7 @@ const LAYER_META = {
   brush: { title: "Brush", icon: "gear", line1: "Paint height: raise, smooth", line2: "lower, flatten · undoable" },
   paths: { title: "Rivers and roads", icon: "code", line1: "Click, drag and delete paths", line2: "carve · river and road masks" },
   views: { title: "Views and maps", icon: "table", line1: "Terrain, Map and Mesh views", line2: "nine map layers · WebGL 2" },
+  masks: { title: "Masks and splat", icon: "table", line1: "Mask generators, ops, splat", line2: "8-bit PNG splat export" },
   export: { title: "Export", icon: "download", line1: "PNG, OBJ, STL, .terrane", line2: "local save slots and .tses" },
   library: { title: "Project library", icon: "book", line1: "Folders, tags, search", line2: "named local slots" },
 };
@@ -2697,6 +3110,7 @@ function layerDetail(panel) {
   if (panel === "brush") return state.lastBrush ? `${state.lastBrush.tool} · ${state.lastBrush.changed_cells} cells changed` : LAYER_META.brush.line2;
   if (panel === "paths") { const p = pathsStatus(); return `${p.rivers.length} river(s) · ${p.roads.length} road(s)`; }
   if (panel === "views") return `view: ${state.view}${state.view === "map" ? " · " + state.mapKind : ""}`;
+  if (panel === "masks") return state.aux.masks.length ? `${state.aux.masks.length} masks · splat ${state.aux.splat ? state.aux.splat.materials.length + " materials" : "not initialized"}` : LAYER_META.masks.line2;
   if (panel === "export") return LAYER_META.export.line2;
   if (panel === "library") {
     const nf = state.library.folders.length;
@@ -3098,6 +3512,7 @@ function buildStatusBody() {
       <li><strong>Views:</strong> lit 3D terrain mesh, 3D wireframe mesh, and 2D map layers (shaded, height, normal, colour, flow, sediment, erosion, deposition, wetness) in WebGL 2, with a WebGL 1 fallback (<code>?gl=1</code>).</li>
       <li><strong>Export:</strong> PNG map from <code>terrane-core</code>, 16-bit grayscale PNG and uncompressed half-float OpenEXR of the height and erosion maps (also flow, deposition, wetness, sediment and shaded; 16-bit PNG and EXR written by <code>terrane-core</code>), PNG viewport snapshot, OBJ and binary STL meshes, <code>.terrane</code> project save (schema v2) and open.</li>
       <li><strong>Import:</strong> heightfield import from a 16-bit or 8-bit grayscale PNG or an uncompressed single-channel OpenEXR (half or float) through the Generate panel; the grid must be 64–4096 per side and the import is priced against the resident memory plan (including the last export buffer) before the terrain is replaced.</li>
+      <li><strong>Masks and splat:</strong> mask layers from <code>terrane-core</code>'s generators (slope, height, curvature, flow, wetness, noise, painted) with invert, blur, erode, dilate, levels and combine operations and a painted dab, plus a splat map with one normalized weight plane per material (assign from a mask, paint dabs) and an 8-bit PNG splat export (RGB8 preview or grayscale8 material plane). Masks and splat are priced against the 1,024 MiB resident budget before allocation, show in the Map view, and are cleared when the grid changes; they are not written to <code>.terrane</code>.</li>
       <li><strong>Project library:</strong> folders and tags over the named local save slots. Create, rename and delete folders; put tags on a slot; search slots by name or tag; filter by folder and by exact tag; rename a slot, move it between folders and delete it inside its folder. Folders and tags are additive meta records in this browser's IndexedDB, so old slot records load with no folder and no tags and the 512 MiB per-slot session budget is unchanged.</li>
       <li><strong>Local save:</strong> the current terrain and its undo/redo stacks are encoded snapshot by snapshot by the worker (<code>tw_session_part</code>) and stored as separate IndexedDB records in a named slot (slots 1–3 exist by default; extra named slots can be created, renamed or deleted). Each slot has a 512 MiB budget, priced by <code>tw_session_plan</code> before encoding; a session over budget is refused with a message and the last saved session is kept. A session can be exported to a part-based <code>.tses</code> file (format version 2: a header plus separate snapshot parts, same 512 MiB budget, part-by-part encode and restore) and imported back; old single-blob version 1 <code>.tses</code> files (128 MiB cap) still import. Quota or read errors are shown, not hidden.</li>
       <li><strong>Memory plan and refusal:</strong> grids are planned from the written memory plan (24 bytes/cell with all maps, current terrain plus undo snapshots, plus a 128 MiB session copy and the last export buffer still resident); a request above the 1,024 MiB resident ceiling is refused before any wasm allocation. 4096×4096 fits with 1 undo step (896 MiB plan, leaving 128 MiB for the last export buffer); 8192×8192 needs about 3,200 MiB and is refused. A session or project import is refused before staging anything when its resident worst case plus the last export buffer is above the ceiling. The Local save panel shows the measured peak wasm memory.</li>
@@ -3105,7 +3520,7 @@ function buildStatusBody() {
     <h3>Missing against the desktop app</h3>
     <ul>
       <li>wgpu offscreen renderer (colour render with materials and objects) and the tile render farm.</li>
-      <li>Node graph editor, general mask generators and combine operations, splat maps, material layers, colour/albedo stack, textures, pads, protect masks and mesh objects with CSG.</li>
+      <li>Node graph editor, material layers, colour/albedo stack, textures, pads, protect masks and mesh objects with CSG.</li>
       <li>Extended erosion processes (fluvial, coastal, wind, glacial, snow, debris), stratification hardness, erosion protection and WASM plugins.</li>
       <li>TIFF, GeoTIFF, RAW, still-image render and multi-channel EXR export; glTF/GLB scene export; OBJ/STL/glTF import; native file dialogs. Heightfield import covers single-channel grayscale PNG and uncompressed EXR heightmaps only.</li>
       <li>8192 grid: the browser ceiling is 4096×4096 with 1 undo step (memory plan in <code>web/README.md</code>; 8192×8192 needs about 3,200 MiB and is refused by the plan with a clear message under the 1,024 MiB resident ceiling). One Web Worker runs the core, with no shared-memory threads.</li>
@@ -3231,6 +3646,8 @@ function wireStaticUi() {
   drawGraph();
   $("map-kind").addEventListener("change", (ev) => {
     state.mapKind = ev.target.value;
+    state.auxPreview = null;
+    if ($("map-kind")) $("map-kind").disabled = false;
     state.mapMask = null;
     refreshMap();
     draw();
@@ -3361,6 +3778,19 @@ window.__terrane = {
       count: state.recycle.count,
       lastError: state.recycle.lastError,
       last: state.recycle.last ? JSON.parse(JSON.stringify(state.recycle.last)) : null,
+    },
+    aux: {
+      active: state.aux.active,
+      masks: (state.aux.masks || []).map((m) => ({ ...m })),
+      splat: state.aux.splat ? { materials: state.aux.splat.materials.slice(), means: state.aux.splat.means.slice(), cells: state.aux.splat.cells } : null,
+      maskBytes: state.aux.maskBytes,
+      splatBytes: state.aux.splatBytes,
+      lastMessage: state.aux.lastMessage,
+      lastRefused: state.aux.lastRefused,
+      lastPaint: state.aux.lastPaint ? { ...state.aux.lastPaint } : null,
+      exportBytes: state.aux.exportBytes,
+      exportMessage: state.aux.exportMessage,
+      preview: state.auxPreview ? { ...state.auxPreview } : null,
     },
     persist: {
       supported: state.persist.supported,

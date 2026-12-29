@@ -144,6 +144,31 @@ pub fn encode_gray16_be_png(width: usize, height: usize, data: &[u8]) -> Result<
     Ok(out)
 }
 
+/// Encode 8-bit grayscale pixels as PNG bytes in memory.
+pub fn encode_gray8_png(width: usize, height: usize, data: &[u8]) -> Result<Vec<u8>> {
+    if data.len() != width * height {
+        return Err(TerraneError::Invalid(format!(
+            "8-bit grayscale buffer has {} values, expected {}",
+            data.len(),
+            width * height
+        )));
+    }
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, width as u32, height as u32);
+    encoder.set_color(png::ColorType::Grayscale);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder
+        .write_header()
+        .map_err(|e| TerraneError::Png(format!("{e}")))?;
+    writer
+        .write_image_data(data)
+        .map_err(|e| TerraneError::Png(format!("{e}")))?;
+    writer
+        .finish()
+        .map_err(|e| TerraneError::Png(format!("{e}")))?;
+    Ok(out)
+}
+
 /// Write a 16-bit grayscale PNG from big-endian sample bytes.
 pub fn write_gray16_be(path: &Path, width: usize, height: usize, data: &[u8]) -> Result<()> {
     let bytes = encode_gray16_be_png(width, height, data)?;

@@ -220,6 +220,29 @@ function pane(mode, density) {
         </div>
       </div>
 
+    <div class="wb-sec" data-wb-case="masks-splat"><h3 class="wb-sec-title">Masks and splat: layer list (active, hover), generator and operation fields, splat weights, 8-bit splat export, over-budget refusal</h3>
+      <div class="wb-grid">
+        <div class="wb-col">
+          <div class="wb-scroll s2-scroll"><ul class="s2-List" aria-label="Mask layers">
+            <li class="s2-ListItem" aria-selected="true"><span>slope</span><span class="s2-Badge s2-Badge--accent">selected</span></li>
+            <li class="s2-ListItem is-hover"><span>noise</span><span>mean 0.500</span></li>
+            <li class="s2-ListItem"><span>painted</span><span>mean 0.250</span></li>
+          </ul></div>
+          <div class="wb-row"><span class="s2-Badge s2-Badge--positive">rock 0.42</span><span class="s2-Badge s2-Badge--info">grass 0.38</span><span class="s2-Badge s2-Badge--notice">sand 0.20</span></div>
+        </div>
+        <div class="wb-col">
+          <div class="wb-field"><label class="s2-Field-label" for="ms-gen-${id}">Generator</label><div class="s2-Picker"><select class="s2-Picker-input" id="ms-gen-${id}" aria-label="Mask generator"><option>Slope</option><option>Noise</option><option>Painted layer</option></select></div></div>
+          <div class="wb-field"><label class="s2-Field-label" for="ms-op-${id}">Operation</label><div class="s2-Picker"><select class="s2-Picker-input" id="ms-op-${id}" aria-label="Mask operation"><option>Levels</option><option>Blur</option><option>Combine with second mask</option></select></div></div>
+          <div class="wb-field"><label class="s2-Field-label" for="ms-splat-${id}">Splat material</label><div class="s2-Picker"><select class="s2-Picker-input" id="ms-splat-${id}" aria-label="Splat material"><option>rock</option><option>grass</option></select></div></div>
+          <div class="wb-row">
+            <button class="s2-Button s2-Button--primary s2-Button--S" type="button">${icon("play", 16)}Generate mask</button>
+            <button class="s2-Button s2-Button--secondary s2-Button--S" type="button">Assign to material</button>
+            <button class="s2-Button s2-Button--secondary s2-Button--S" type="button">${icon("download", 16)}Splat PNG (8-bit)</button>
+            <button class="s2-Button s2-Button--secondary s2-Button--S" type="button" disabled>Delete mask</button>
+          </div>
+          <div class="s2-InlineAlert"><strong>Refused:</strong> mask generate refused: about 1,153 MiB resident (768 MiB terrain + undo, 128 MiB session copy, 192 MiB masks and splat held, 64 MiB new allocation, 1 MiB preview), above the 1,024 MiB browser budget. Nothing was allocated.</div>
+        </div>
+      </div>
     <div class="wb-sec"><h3 class="wb-sec-title">Rivers and roads path editor: selected/disabled path buttons, parameter rows, carve report, mask badges</h3>
       <div class="wb-row">
         <button class="s2-Button s2-Button--primary s2-Button--S" type="button">River 1 · 3 pts</button>
