@@ -302,7 +302,7 @@ fn project_roundtrips_rivers_roads_and_objects_as_v5() {
     let path = dir.path().join("v5.terrane");
     save_project(&path, &project).unwrap();
     let (version, header) = terrane_core::format::read_header(&path).unwrap();
-    assert_eq!(version, 6);
+    assert_eq!(version, terrane_core::format::FORMAT_VERSION);
     assert_eq!(header["rivers"][0]["name"], "river");
     assert_eq!(header["roads"][0]["mode"], "fill");
     let loaded = load_project(&path).unwrap();

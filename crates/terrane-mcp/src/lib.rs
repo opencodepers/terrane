@@ -4139,7 +4139,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "terrane_migrate",
-            "description": "Migrate a .terrane v1-v6 file to the stable project schema v2 (envelope version 6). One-way: older files are read with strict validation and rewritten; unknown additive v2 header fields are preserved. Replaces the input in place unless output is given.",
+            "description": "Migrate a .terrane v1-v7 file to the stable project schema v2 (envelope version 7). One-way: older files are read with strict validation and rewritten; unknown additive v2 header fields are preserved. Replaces the input in place unless output is given.",
             "inputSchema": obj_schema(json!({
                 "input": string,
                 "output": string,

@@ -377,7 +377,7 @@ struct InfoArgs {
 
 #[derive(Args, Debug)]
 struct MigrateArgs {
-    /// Input .terrane file (v1-v6). Rewritten in place unless --out is given
+    /// Input .terrane file (v1-v7). Rewritten in place unless --out is given
     #[arg(long = "in")]
     input: PathBuf,
     /// Write the migrated file here instead of replacing the input

@@ -43,9 +43,10 @@ Consumers should ignore unknown fields.
 
 ## `.terrane` format compatibility promise
 
-- The stable project format is **v2**: envelope version **6** with
-  `schema_version: 2` in the JSON header. Terrane 1.0.0 reads envelopes **1 to
-  6** and writes envelope 6 / project schema v2. The documented JSON schema is
+- The stable project format is **v2**: envelope version **7** (writers from
+  1.5.0; envelope 6 files still load) with `schema_version: 2` in the JSON
+  header. Terrane 1.5.0 reads envelopes **1 to 7** and writes envelope 7 /
+  project schema v2. The documented JSON schema is
   [FORMAT.md](FORMAT.md).
 - **Stability promise:** Terrane 1.0.x and all later 1.x releases read and
   write project schema v2. An existing v2 file must never fail to load in a
@@ -55,7 +56,7 @@ Consumers should ignore unknown fields.
   or major release with explicit migration notes.
 - **Older files never break:** v1 (0.1), v2 (0.2), v3 (0.3), v4 (0.4) and v5
   (0.5-0.8) files load with all their data intact. They migrate one-way to
-  envelope 6 / schema v2 automatically on the next save or immediately with
+  envelope 7 / schema v2 automatically on the next save or immediately with
   `terrane migrate` / `terrane_migrate`. Terrane 1.0.0 does not write v1-v5
   files. Saved fixtures for v1-v5 are kept in
   `crates/terrane-core/tests/fixtures/` and tested on every run.
@@ -65,6 +66,13 @@ Consumers should ignore unknown fields.
   unknown graph node types and fields that change existing payload semantics
   are not additive; they are rejected with clear errors until a newer schema
   version is defined.
+- Terrane 1.5.0 bumps the `.terrane` envelope from 6 to 7 while keeping
+  `schema_version: 2`, the header schema and the payload layout unchanged.
+  The bump marks files whose browser masks and splat weights are saved in the
+  project; envelope 1-6 files still load, and save/migrate one-way to envelope
+  7. Browser `.tses` session containers move from version 2 to version 3 for
+  the same reason; version 1 and version 2 files still load and migrate on the
+  next save/export.
 - Terrane 1.3.0 keeps envelope 6 and `schema_version: 2` unchanged. It adds
   additive top-level header fields `materials` (one `MaterialLayer` per splat
   material: colour, roughness, texture names, tiling, mute and automatic

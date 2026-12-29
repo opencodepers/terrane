@@ -81,9 +81,12 @@ fn v1_files_load_and_rewrite_as_v4() {
     let v3_path = dir.path().join("new.terrane");
     save(&v3_path, &loaded_again).unwrap();
     let rewritten = std::fs::read(&v3_path).unwrap();
-    assert_eq!(u32::from_le_bytes(rewritten[8..12].try_into().unwrap()), 6);
+    assert_eq!(
+        u32::from_le_bytes(rewritten[8..12].try_into().unwrap()),
+        terrane_core::format::FORMAT_VERSION
+    );
     let (version, header) = format::read_header(&v3_path).unwrap();
-    assert_eq!(version, 6);
+    assert_eq!(version, terrane_core::format::FORMAT_VERSION);
     assert!(header.get("graph").is_none());
     assert_eq!(load(&v3_path).unwrap(), original);
 }
@@ -121,7 +124,7 @@ fn project_save_and_load_roundtrip_with_graph_and_maps() {
     assert_eq!(loaded.heightfield, h);
     assert_eq!(load(&path).unwrap(), h);
     let (version, header) = format::read_header(&path).unwrap();
-    assert_eq!(version, 6);
+    assert_eq!(version, terrane_core::format::FORMAT_VERSION);
     assert_eq!(header["graph"]["format"], "terrane-graph");
     assert_eq!(header["channels"].as_array().unwrap().len(), 5);
 }

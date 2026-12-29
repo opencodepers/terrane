@@ -1549,7 +1549,7 @@ async function exportSession() {
       parts.push(blob);
     };
     // One snapshot at a time, like the local slot store: no combined copy in
-    // the worker. The file is a version 2 container: prefix + JSON header
+    // the worker. The file is a version 3 container: prefix + JSON header
     // listing the part byte lengths, then current, undo[0..], redo[0..].
     await fetchPart("current", 0);
     for (let i = 0; i < plan.undo; i++) await fetchPart("undo", i);
@@ -1562,7 +1562,7 @@ async function exportSession() {
     download(name, new Blob([header, ...parts], { type: "application/octet-stream" }));
     const ms = performance.now() - t0;
     await sampleMemory();
-    setMessage(`Session exported: ${name}, ${total.toLocaleString("en-US")} bytes (${lens.undo.length + lens.redo.length} undo/redo snapshots, part-based TSES v2) in ${ms.toFixed(0)} ms`);
+    setMessage(`Session exported: ${name}, ${total.toLocaleString("en-US")} bytes (${lens.undo.length + lens.redo.length} undo/redo snapshots, part-based TSES v3) in ${ms.toFixed(0)} ms`);
     // The worker usually sits at its highest linear-memory mark after an
     // export. Recycle it once the page is idle, reusing the parts already
     // fetched for the file so no snapshot is encoded twice.
@@ -1616,7 +1616,7 @@ async function importSession(file) {
       }
       const bytes = new Uint8Array(await file.arrayBuffer());
       stats = await state.engine.sessionLoad(bytes);
-    } else if (version === 2) {
+    } else if (version === 2 || version === 3) {
       // Part-based container: prefix + JSON header + snapshot parts. Check
       // the header and the budget before reading any snapshot part, then
       // stage each part in the worker one at a time.
@@ -1627,7 +1627,7 @@ async function importSession(file) {
       let header;
       try { header = JSON.parse(new TextDecoder().decode(headerBytes)); } catch (e) { throw new Error(`saved session header is invalid: ${e.message}`); }
       if (!header || typeof header !== "object" || Array.isArray(header)) throw new Error("saved session header is invalid");
-      if (header.version !== 2) throw new Error("saved session header version does not match the file");
+      if (header.version !== version) throw new Error("saved session header version does not match the file");
       const lensOf = (key) => {
         const arr = header[key];
         if (!Array.isArray(arr)) throw new Error(`saved session header has no '${key}' list`);
@@ -1695,7 +1695,7 @@ async function importSession(file) {
     // Save the imported terrain into the active slot so a reload keeps it.
     setBusy(null);
     await persistNow();
-    setMessage(`Session ${file.name} imported: ${stats.width}×${stats.height}, ${p.undo} undo / ${p.redo} redo (${byteLen.toLocaleString("en-US")} bytes, ${format === "parts" ? "part-based TSES v2" : "old single-blob TSES v1"}) in ${ms.toFixed(0)} ms`);
+    setMessage(`Session ${file.name} imported: ${stats.width}×${stats.height}, ${p.undo} undo / ${p.redo} redo (${byteLen.toLocaleString("en-US")} bytes, ${format === "parts" ? "part-based TSES v3" : "old single-blob TSES v1"}) in ${ms.toFixed(0)} ms`);
     // A large import raises the worker's linear memory. Recycle it once the
     // imported state is saved and the page is idle; the old worker encodes the
     // parts again for the new worker.
@@ -3034,7 +3034,7 @@ function renderPanel() {
           <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-export-session" type="button"><span data-icon="download"></span> Export session</button>
           <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-import-session" type="button"><span data-icon="upload"></span> Import session</button>
         </div>
-        <p class="s2-Section-note">Export session downloads the active slot's terrain and undo history as a part-based <code>.tses</code> file (format version 2: a JSON header plus the current, undo and redo snapshots encoded and written one at a time; same 512 MiB budget as the local slots, priced before encoding, so an over-budget session is refused with a message and nothing is downloaded). A 2048² session with four map-bearing undo snapshots (about 400 MiB) exports and imports. Import session reads both version 2 part-based files (each snapshot staged through the worker validator) and old version 1 single-blob <code>.tses</code> files (128 MiB cap), and restores the result into the active slot; bad or truncated files are refused with the current terrain intact. After a large export or import finishes and the engine is idle, the page recycles the Web Worker: it drops it, starts a new one and re-imports the current terrain and undo/redo stacks through the same part-based path, so idle wasm memory drops back to the live session footprint (the import peak itself is not lowered). Folders and tags group, search and filter the named slots in the Project library panel and stay in this browser profile; local saves are not synced between browsers or devices.</p>
+        <p class="s2-Section-note">Export session downloads the active slot's terrain and undo history as a part-based <code>.tses</code> file (format version 3: a JSON header plus the current, undo and redo snapshots encoded and written one at a time; same 512 MiB budget as the local slots, priced before encoding, so an over-budget session is refused with a message and nothing is downloaded). A 2048² session with four map-bearing undo snapshots (about 400 MiB) exports and imports. Import session reads both version 3 and version 2 part-based files (each snapshot staged through the worker validator) and old version 1 single-blob <code>.tses</code> files (128 MiB cap), and restores the result into the active slot; bad or truncated files are refused with the current terrain intact. After a large export or import finishes and the engine is idle, the page recycles the Web Worker: it drops it, starts a new one and re-imports the current terrain and undo/redo stacks through the same part-based path, so idle wasm memory drops back to the live session footprint (the import peak itself is not lowered). Folders and tags group, search and filter the named slots in the Project library panel and stay in this browser profile; local saves are not synced between browsers or devices.</p>
       </div>`;
     $("btn-rename-slot").addEventListener("click", () => renameActiveSlot());
     $("btn-save-as-slot").addEventListener("click", () => saveAsNewSlot());
@@ -3514,7 +3514,7 @@ function buildStatusBody() {
       <li><strong>Import:</strong> heightfield import from a 16-bit or 8-bit grayscale PNG or an uncompressed single-channel OpenEXR (half or float) through the Generate panel; the grid must be 64–4096 per side and the import is priced against the resident memory plan (including the last export buffer) before the terrain is replaced.</li>
       <li><strong>Masks and splat:</strong> mask layers from <code>terrane-core</code>'s generators (slope, height, curvature, flow, wetness, noise, painted) with invert, blur, erode, dilate, levels and combine operations and a painted dab, plus a splat map with one normalized weight plane per material (assign from a mask, paint dabs) and an 8-bit PNG splat export (RGB8 preview or grayscale8 material plane). Masks and splat are priced against the 1,024 MiB resident budget before allocation, show in the Map view, and are cleared when the grid changes; they are not written to <code>.terrane</code>.</li>
       <li><strong>Project library:</strong> folders and tags over the named local save slots. Create, rename and delete folders; put tags on a slot; search slots by name or tag; filter by folder and by exact tag; rename a slot, move it between folders and delete it inside its folder. Folders and tags are additive meta records in this browser's IndexedDB, so old slot records load with no folder and no tags and the 512 MiB per-slot session budget is unchanged.</li>
-      <li><strong>Local save:</strong> the current terrain and its undo/redo stacks are encoded snapshot by snapshot by the worker (<code>tw_session_part</code>) and stored as separate IndexedDB records in a named slot (slots 1–3 exist by default; extra named slots can be created, renamed or deleted). Each slot has a 512 MiB budget, priced by <code>tw_session_plan</code> before encoding; a session over budget is refused with a message and the last saved session is kept. A session can be exported to a part-based <code>.tses</code> file (format version 2: a header plus separate snapshot parts, same 512 MiB budget, part-by-part encode and restore) and imported back; old single-blob version 1 <code>.tses</code> files (128 MiB cap) still import. Quota or read errors are shown, not hidden.</li>
+      <li><strong>Local save:</strong> the current terrain and its undo/redo stacks are encoded snapshot by snapshot by the worker (<code>tw_session_part</code>) and stored as separate IndexedDB records in a named slot (slots 1–3 exist by default; extra named slots can be created, renamed or deleted). Each slot has a 512 MiB budget, priced by <code>tw_session_plan</code> before encoding; a session over budget is refused with a message and the last saved session is kept. A session can be exported to a part-based <code>.tses</code> file (format version 3: a header plus separate snapshot parts, same 512 MiB budget, part-by-part encode and restore) and imported back; old part-based version 2 files and single-blob version 1 <code>.tses</code> files (128 MiB cap) still import and migrate to version 3 on the next export. Quota or read errors are shown, not hidden.</li>
       <li><strong>Memory plan and refusal:</strong> grids are planned from the written memory plan (24 bytes/cell with all maps, current terrain plus undo snapshots, plus a 128 MiB session copy and the last export buffer still resident); a request above the 1,024 MiB resident ceiling is refused before any wasm allocation. 4096×4096 fits with 1 undo step (896 MiB plan, leaving 128 MiB for the last export buffer); 8192×8192 needs about 3,200 MiB and is refused. A session or project import is refused before staging anything when its resident worst case plus the last export buffer is above the ceiling. The Local save panel shows the measured peak wasm memory.</li>
     </ul>
     <h3>Missing against the desktop app</h3>

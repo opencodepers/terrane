@@ -698,7 +698,7 @@ try {
       && Math.abs(sumRestored4 - (await page.evaluate(() => window.__terrane.heightSum()))) < 1e-6,
     `restored ${restored4.gridW}×${restored4.gridH} with ${restored4.persist.undo} undo in ${restored4.persist.restoreMs.toFixed(0)} ms, ${Number(restored4.persist.bytes).toLocaleString("en-US")} bytes (same as saved), height sum ${sumRestored4.toFixed(2)}`);
   // Export the 2048² session with four map-bearing undo snapshots as a
-  // part-based .tses file (format version 2), then import it back.
+  // part-based .tses file (format version 3), then import it back.
   let exp2048 = null;
   try {
     await page.click('.tw-rail-btn[data-panel="export"]');
@@ -718,16 +718,16 @@ try {
     const encExp = restored4.persist.encoding || { current: 0, undo: [] };
     const totalParts = header.current + header.undo.reduce((a, b) => a + b, 0) + header.redo.reduce((a, b) => a + b, 0);
     exp2048 = { name: dl.name, path: dl.path, size, magic, version, headerLen, header, ms: expMs, message: stExp.message, peakWasmBytes: stExp.memory.peakWasmBytes };
-    ok("2048 × 2048 session with four map-bearing undo snapshots exports as a part-based .tses file (version 2)",
-      magic === "TSES" && version === 2 && header.version === 2 && header.bytes === size && size === dl.buf.length
+    ok("2048 × 2048 session with four map-bearing undo snapshots exports as a part-based .tses file (version 3)",
+      magic === "TSES" && version === 3 && header.version === 3 && header.bytes === size && size === dl.buf.length
         && header.droppedUndo === 0 && header.droppedRedo === 0 && header.undo.length === 4 && header.redo.length === 0
         && header.current > mapSnapThreshold && header.undo.every((n) => n > mapSnapThreshold) && header.current === encExp.current
         && header.undo.every((n, i) => n === encExp.undo[i])
         && size === 12 + headerLen + totalParts && size > 400 * 1024 * 1024 && size <= 512 * 1024 * 1024
-        && /part-based TSES v2/.test(stExp.message) && /in \d+ ms/.test(stExp.message),
+        && /part-based TSES v3/.test(stExp.message) && /in \d+ ms/.test(stExp.message),
       `${dl.name}, ${size.toLocaleString("en-US")} bytes = header ${headerLen} B + ${Number(header.current).toLocaleString("en-US")} current + ${header.undo.map((n) => Number(n).toLocaleString("en-US")).join(", ")} undo parts (0 dropped); export ${expMs} ms (page: "${stExp.message.slice(stExp.message.indexOf(" in ") + 1)}"), peak wasm ${memMiB(stExp.memory.peakWasmBytes)} MiB`);
   } catch (e) {
-    ok("2048 × 2048 session with four map-bearing undo snapshots exports as a part-based .tses file (version 2)", false, String(e.message || e).slice(0, 200));
+    ok("2048 × 2048 session with four map-bearing undo snapshots exports as a part-based .tses file (version 3)", false, String(e.message || e).slice(0, 200));
   }
   let expRecycle = null;
   if (exp2048) {
@@ -760,7 +760,7 @@ try {
     const sumBeforeImport = await page.evaluate(() => window.__terrane.heightSum());
     const tImp = Date.now();
     await page.setInputFiles("#file-session", exp2048.path);
-    await page.waitForFunction(() => /part-based TSES v2/.test(window.__terrane.status().message) && /imported/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 300000 });
+    await page.waitForFunction(() => /part-based TSES v3/.test(window.__terrane.status().message) && /imported/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 300000 });
     const impMs = Date.now() - tImp;
     const stImp = await page.evaluate(() => window.__terrane.status());
     const sumImp = await page.evaluate(() => window.__terrane.heightSum());
@@ -768,7 +768,7 @@ try {
     imp2048 = { ms: impMs, peakWasmBytes: memImp.peakWasmBytes, workerPeakWasmBytes: memImp.workerPeakWasmBytes, memoryBytes: memImp.memoryBytes, workerIndex: memImp.workerIndex, message: stImp.message, sumBeforeImport, sumAfterImport: sumImp, undo: stImp.stats.undo, redo: stImp.stats.redo, persistBytes: stImp.persist.bytes };
     ok("2048 × 2048 part-based .tses file imports part by part on the recycled worker, restores all four map-bearing undo snapshots and stays inside the 1,024 MiB budget (export-then-import case)",
       stImp.gridW === 2048 && stImp.stats.undo === 4 && stImp.stats.redo === 0 && stImp.stats.hasMaps && Math.abs(sumImp - sumRestored4) < 1e-2
-        && stImp.persist.undo === 4 && stImp.persist.droppedUndo === 0 && /part-based TSES v2/.test(stImp.message)
+        && stImp.persist.undo === 4 && stImp.persist.droppedUndo === 0 && /part-based TSES v3/.test(stImp.message)
         && memImp.workerPeakWasmBytes <= 1024 * 1024 * 1024
         && memImp.peakWasmBytes <= 1024 * 1024 * 1024,
       `export-then-import (worker ${memImp.workerIndex} after the export recycle): restored ${stImp.gridW}×${stImp.gridH}, ${stImp.stats.undo} undo / ${stImp.stats.redo} redo, height sum ${sumImp.toFixed(2)} (before import ${sumBeforeImport.toFixed(2)}, saved ${sumRestored4.toFixed(2)}); import+restore+resave ${impMs} ms, ${Number(stImp.persist.bytes).toLocaleString("en-US")} bytes stored back; this worker peak ${memMiB(memImp.workerPeakWasmBytes)} MiB (${memImp.workerPeakWasmBytes.toLocaleString("en-US")} bytes), session high-water still ${memMiB(memImp.peakWasmBytes)} MiB; now ${memMiB(memImp.memoryBytes)} MiB`);
@@ -788,7 +788,7 @@ try {
         `import recycle: ${rec2.ms} ms total (encode ${rec2.encodeMs} ms, stage+commit ${rec2.stageMs} ms); worker peak ${memMiB(rec2.before.workerPeakWasmBytes)} MiB → ${memMiB(rec2.after.workerPeakWasmBytes)} MiB; now ${memMiB(rec2.before.memoryBytes)} → ${memMiB(rec2.after.memoryBytes)} MiB; sum ${sumR2.toFixed(2)}, ${rec2.undo} undo / ${rec2.redo} redo kept`);
       const tAgain = Date.now();
       await page.setInputFiles("#file-session", exp2048.path);
-      await page.waitForFunction(() => /part-based TSES v2/.test(window.__terrane.status().message) && /imported/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 300000 });
+      await page.waitForFunction(() => /part-based TSES v3/.test(window.__terrane.status().message) && /imported/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 300000 });
       const againMs = Date.now() - tAgain;
       await page.waitForFunction(() => { const st = window.__terrane.status(); return st.recycle.count >= 3 && !st.busy && !st.recycle.lastError; }, null, { timeout: 300000 });
       const stA = await page.evaluate(() => window.__terrane.status());
@@ -816,7 +816,7 @@ try {
     try {
       const tFresh = Date.now();
       await fpage.setInputFiles("#file-session", exp2048.path);
-      await fpage.waitForFunction(() => /part-based TSES v2/.test(window.__terrane.status().message) && /imported/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 300000 });
+      await fpage.waitForFunction(() => /part-based TSES v3/.test(window.__terrane.status().message) && /imported/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 300000 });
       const freshMs = Date.now() - tFresh;
       const stFresh = await fpage.evaluate(() => window.__terrane.status());
       const memFresh = await fpage.evaluate(() => window.__terrane.memory());
@@ -824,7 +824,7 @@ try {
       freshImp = { ms: freshMs, peakWasmBytes: memFresh.peakWasmBytes, workerPeakWasmBytes: memFresh.workerPeakWasmBytes, memoryBytes: memFresh.memoryBytes, message: stFresh.message, undo: stFresh.stats.undo, redo: stFresh.stats.redo, sum: sumFresh };
       ok("2048 × 2048 part-based .tses file imports into a fresh worker and stays inside the 1,024 MiB budget",
         stFresh.gridW === 2048 && stFresh.stats.undo === 4 && stFresh.stats.redo === 0 && stFresh.stats.hasMaps && Math.abs(sumFresh - sumRestored4) < 1e-2
-          && stFresh.persist.undo === 4 && stFresh.persist.droppedUndo === 0 && /part-based TSES v2/.test(stFresh.message)
+          && stFresh.persist.undo === 4 && stFresh.persist.droppedUndo === 0 && /part-based TSES v3/.test(stFresh.message)
           && memFresh.peakWasmBytes <= 1024 * 1024 * 1024 && fErrors.length === 0,
         `fresh context (new worker, empty IndexedDB), restored ${stFresh.gridW}×${stFresh.gridH}, ${stFresh.stats.undo} undo / ${stFresh.stats.redo} redo, height sum ${sumFresh.toFixed(2)} (saved ${sumRestored4.toFixed(2)}); import+restore+resave ${freshMs} ms, ${Number(stFresh.persist.bytes).toLocaleString("en-US")} bytes stored; peak wasm ${memMiB(memFresh.peakWasmBytes)} MiB (${memFresh.peakWasmBytes.toLocaleString("en-US")} bytes)${fErrors.length ? "; errors: " + fErrors.slice(0, 2).join(" | ") : ""}`);
       const freshIsQuoted = freshImp && freshImp.peakWasmBytes <= 1024 * 1024 * 1024 && (!impAgain || freshImp.peakWasmBytes <= impAgain.workerPeakWasmBytes + 32 * 1024 * 1024);
@@ -1012,12 +1012,12 @@ try {
     const headerLen = pre.readUInt32LE(8);
     const header = JSON.parse(dl.buf.subarray(12, 12 + headerLen).toString("utf8"));
     exportInfo = { name: dl.name, bytes: dl.buf.length, path: dl.path, version, headerLen, header };
-    ok("Export session downloads the active slot as a part-based .tses file (format version 2)",
-      /\.tses$/.test(dl.name) && dl.buf.length > 1000 && pre.subarray(0, 4).toString("latin1") === "TSES" && version === 2
-        && header.version === 2 && header.bytes === dl.buf.length && header.droppedUndo === 0 && header.droppedRedo === 0
+    ok("Export session downloads the active slot as a part-based .tses file (format version 3)",
+      /\.tses$/.test(dl.name) && dl.buf.length > 1000 && pre.subarray(0, 4).toString("latin1") === "TSES" && version === 3
+        && header.version === 3 && header.bytes === dl.buf.length && header.droppedUndo === 0 && header.droppedRedo === 0
         && header.undo.length === backSlot1.persist.encoding.undo.length && header.redo.length === backSlot1.persist.encoding.redo.length
         && Math.abs(dl.buf.length - backSlot1.persist.bytes) < 4096,
-      `${dl.name}, ${dl.buf.length.toLocaleString("en-US")} bytes, TSES v2 header ${headerLen} bytes: current ${Number(header.current).toLocaleString("en-US")} + ${header.undo.length} undo + ${header.redo.length} redo parts, within 4 KiB of slot 1's stored snapshot bytes (${Number(backSlot1.persist.bytes).toLocaleString("en-US")})`);
+      `${dl.name}, ${dl.buf.length.toLocaleString("en-US")} bytes, TSES v3 header ${headerLen} bytes: current ${Number(header.current).toLocaleString("en-US")} + ${header.undo.length} undo + ${header.redo.length} redo parts, within 4 KiB of slot 1's stored snapshot bytes (${Number(backSlot1.persist.bytes).toLocaleString("en-US")})`);
     // Make an old version-1 single-blob copy of the same session for the old-file path.
     const v1 = Buffer.from(dl.buf);
     v1.writeUInt32LE(1, 4);
@@ -1027,7 +1027,7 @@ try {
     fs.writeFileSync(v1Path, v1);
     exportInfo.v1Path = v1Path; exportInfo.v1Bytes = v1.length;
   } catch (e) {
-    ok("Export session downloads the active slot as a part-based .tses file (format version 2)", false, String(e.message || e).slice(0, 160));
+    ok("Export session downloads the active slot as a part-based .tses file (format version 3)", false, String(e.message || e).slice(0, 160));
   }
   // Import the exported session into slot 2 ('Island'), selected by name.
   const optB = await spage.$eval("#persist-slot", (sel) => {
@@ -1088,8 +1088,8 @@ try {
     bad1.gridW === 256 && Math.abs(bad1Sum - sumBeforeBad) < 1e-6 && /not a Terrane session blob/.test(bad1.lastError)
       && bad2.gridW === 256 && Math.abs(bad2Sum - sumBeforeBad) < 1e-6 && /truncated/.test(bad2.lastError),
     `bad file: "${bad1.lastError.slice(0, 60)}"; truncated file: "${bad2.lastError.slice(0, 60)}"; terrain stayed 256×256 sum ${bad2Sum.toFixed(2)}`);
-  // A version 2 header that prices over the 512 MiB export budget is refused
-  // before any snapshot part is read.
+  // An old version 2 header that prices over the 512 MiB export budget is
+  // refused before any snapshot part is read (old containers still read).
   const obHeader = Buffer.from(JSON.stringify({ version: 2, grid: [2048, 2048], current: 100 * 1024 * 1024, undo: [110 * 1024 * 1024, 110 * 1024 * 1024, 110 * 1024 * 1024, 110 * 1024 * 1024], redo: [], bytes: 540 * 1024 * 1024, droppedUndo: 0, droppedRedo: 0, undoLimit: 4 }));
   const obPre = Buffer.alloc(12); obPre.write("TSES", 0, "latin1"); obPre.writeUInt32LE(2, 4); obPre.writeUInt32LE(obHeader.length, 8);
   const obPath = path.join(TMP, "over-budget.tses"); fs.writeFileSync(obPath, Buffer.concat([obPre, obHeader]));
