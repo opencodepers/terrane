@@ -80,6 +80,15 @@ export async function loadEngine(url) {
     brush(params) {
       return jsonCall(ex.tw_brush, JSON.stringify(params));
     },
+    // Rivers and roads: get/set paths, carve, render a carved-corridor mask.
+    // Returns the JSON reply; actions that render a mask also carry `raster`.
+    paths(input) {
+      const meta = jsonCall(ex.tw_paths, JSON.stringify(input || {}));
+      if (meta && meta.hasRaster) {
+        return { ...meta, raster: new Uint8Array(memory(), ex.tw_raster_ptr(), ex.tw_raster_len()).slice() };
+      }
+      return meta;
+    },
     map(name) {
       writeInput(name);
       call(ex.tw_map());
