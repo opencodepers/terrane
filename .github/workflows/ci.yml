@@ -152,6 +152,8 @@ jobs:
       # Serves web/dist and drives real Chromium: generators, erosion, brush
       # edits, undo/redo, maps, mesh views, PNG/OBJ/STL/project exports,
       # 1440 and 390 px, dark and light, the WebGL 1 fallback and the console.
+      - name: Project library unit check
+        run: node web/scripts/check-library.mjs
       - name: Browser check
         run: node web/scripts/check-web.mjs
 

@@ -38,3 +38,22 @@ body.wb { margin: 0; padding: 0; background: var(--t2-surface-base); color: var(
   .wb-top .s2-PanelHeader { flex: 1 1 100%; flex-wrap: wrap; }
   .wb-top .s2-PanelHeader-note { flex: 1 1 100%; white-space: normal; }
 }
+
+/* Project library specimen (matches the app's Project library panel). */
+.wb-lib-stack { display: flex; flex-direction: column; gap: var(--t2-gap-xs); min-width: 0; }
+.wb-lib-folder { display: flex; align-items: center; gap: var(--s2-spacing-50); flex-wrap: wrap; padding: var(--s2-spacing-50) 0; border-top: var(--t2-border-hairline) solid var(--t2-border-subtle); min-width: 0; }
+.wb-lib-folder:first-child { border-top: 0; }
+.wb-lib-folder-name { flex: 1 1 auto; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.wb-lib-folder-count { color: var(--s2-neutral-subdued-content-color-default); font-size: var(--s2-detail-size-s); white-space: nowrap; }
+.wb-lib-row { display: flex; align-items: center; gap: var(--s2-spacing-75); min-width: 0; }
+.wb-lib-row .s2-TextField, .wb-lib-row .s2-SearchField { flex: 1 1 auto; min-width: 0; }
+.wb-lib-row .s2-Picker { flex: 1 1 auto; min-width: 0; }
+.wb-lib-row .s2-Field-label { flex: none; }
+.wb-lib-slot { display: flex; flex-direction: column; gap: var(--s2-spacing-75); padding: var(--s2-spacing-100); min-width: 0; }
+.wb-lib-slot-head { display: flex; align-items: center; gap: var(--s2-spacing-75); min-width: 0; }
+.wb-lib-slot-head .s2-TextField { flex: 1 1 auto; min-width: 0; }
+.wb-lib-meta { color: var(--s2-neutral-subdued-content-color-default); font-size: var(--s2-detail-size-s); overflow-wrap: anywhere; }
+.wb-lib-tags { display: flex; flex-wrap: wrap; gap: var(--s2-spacing-50); align-items: center; min-width: 0; }
+.wb-lib-tag { display: inline-flex; align-items: center; gap: var(--s2-spacing-25); }
+.wb-lib-tag .s2-ActionButton--S { width: var(--t3-iconbutton-size-small); height: var(--t3-iconbutton-size-small); min-width: 0; }
+.wb-lib-no-tags { color: var(--s2-neutral-subdued-content-color-default); font-size: var(--s2-detail-size-s); }

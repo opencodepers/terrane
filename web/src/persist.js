@@ -7,6 +7,10 @@
 // numbered slots) stay readable and are migrated on access. Every error is
 // passed back to the caller; nothing fails silently.
 
+import {
+  normalizeLibrary, enrichSlots, validateFolderName, validateTags, addTag, removeTag, MAX_TAGS,
+} from "./library.js";
+
 const DB_NAME = "terrane-web";
 const DB_VERSION = 3;
 const STORE = "sessions";
@@ -15,6 +19,8 @@ const META = "meta";
 const LEGACY_KEY = "current";
 const NAMES_KEY = "slotNames";
 const ACTIVE_KEY = "activeSlot";
+const FOLDERS_KEY = "libraryFolders";
+const SLOTS_KEY = "librarySlots";
 export const SLOT_COUNT = 3;
 export const SLOT_BUDGET_BYTES = 512 << 20;
 const MAX_NAME = 64;
@@ -355,6 +361,7 @@ export async function clearStoredSession(slot = 1) {
 export async function listStoredSessions() {
   await ready();
   const names = await readNames();
+  const library = await getLibrary();
   const records = await runStores("readonly", [STORE], async (s) => {
     const keys = await reqP(s[STORE].getAllKeys());
     const out = [];
@@ -384,15 +391,18 @@ export async function listStoredSessions() {
     if (!validSlot(slot) || slots.has(slot)) continue;
     slots.set(slot, { slot, name: effectiveName(names, slot), empty: true, bytes: 0, savedAt: "", grid: null, undo: 0, redo: 0 });
   }
-  return [...slots.values()].sort((a, b) => a.slot - b.slot);
+  const sorted = [...slots.values()].sort((a, b) => a.slot - b.slot);
+  return enrichSlots(sorted, library.folders, library.slots);
 }
 
-/** Create a new named slot (id above the default slots) and return it. */
-export async function createSlot(name) {
+/** Create a new named slot (id above the default slots) and return it; optional folder id. */
+export async function createSlot(name, folderId = null) {
   const clean = cleanName(name);
   await ready();
   return runStores("readwrite", [STORE, META], async (s) => {
     const names = (await reqP(s[META].get(NAMES_KEY))) || {};
+    const lib = normalizeLibrary(await reqP(s[META].get(FOLDERS_KEY)), await reqP(s[META].get(SLOTS_KEY)));
+    if (folderId != null && !lib.folders.some((f) => f.id === folderId)) throw new Error(`folder '${folderId}' does not exist`);
     const keys = await reqP(s[STORE].getAllKeys());
     let max = SLOT_COUNT;
     for (const k of keys) {
@@ -405,7 +415,12 @@ export async function createSlot(name) {
     const slot = max + 1;
     names[slot] = clean;
     await reqP(s[META].put(names, NAMES_KEY));
-    return { slot, name: clean };
+    if (folderId != null) {
+      lib.slots[String(slot)] = { folder: folderId, tags: [] };
+      await reqP(s[META].put(lib.folders, FOLDERS_KEY));
+      await reqP(s[META].put(lib.slots, SLOTS_KEY));
+    }
+    return { slot, name: clean, folderId: folderId || null };
   });
 }
 
@@ -442,6 +457,11 @@ export async function deleteSlot(slot) {
     const had = names[slot];
     delete names[slot];
     await reqP(s[META].put(names, NAMES_KEY));
+    const lib = normalizeLibrary(await reqP(s[META].get(FOLDERS_KEY)), await reqP(s[META].get(SLOTS_KEY)));
+    if (lib.slots[String(slot)]) {
+      delete lib.slots[String(slot)];
+      await reqP(s[META].put(lib.slots, SLOTS_KEY));
+    }
     let active = await reqP(s[META].get(ACTIVE_KEY));
     if (active === slot || !validSlot(active)) {
       active = 1;
@@ -452,6 +472,152 @@ export async function deleteSlot(slot) {
   });
   return { slot, removed, cleared: true, active: nextActive.active, nameRemoved: nextActive.nameRemoved };
 }
+
+// ---------------------------------------------------------------------------
+// Project library: folders and tags over the named slots. Stored as additive
+// meta records next to slotNames, so old databases and old slot records open
+// unchanged (missing folder/tag fields read as unfiled with no tags) and the
+// 512 MiB per-slot budget is untouched.
+// ---------------------------------------------------------------------------
+
+/** Current library: `{ folders: [{ id, name }], slots: { "<slot>": { folder, tags } } }`. */
+export async function getLibrary() {
+  await ready();
+  return runStores("readonly", [META], async (s) => {
+    return normalizeLibrary(await reqP(s[META].get(FOLDERS_KEY)), await reqP(s[META].get(SLOTS_KEY)));
+  });
+}
+
+async function slotExistsIn(s, slot, names) {
+  if (!validSlot(slot)) return false;
+  if (slot <= SLOT_COUNT || names[slot]) return true;
+  const rec = await reqP(s[STORE].get(slotKey(slot)));
+  return Boolean(rec);
+}
+
+function newFolderId(folders) {
+  let id;
+  do {
+    id = `f-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+  } while (folders.some((f) => f.id === id));
+  return id;
+}
+
+/** Create a folder; names are unique (case-insensitive) and 1..48 characters. */
+export async function createFolder(name) {
+  await ready();
+  return runStores("readwrite", [META], async (s) => {
+    const lib = normalizeLibrary(await reqP(s[META].get(FOLDERS_KEY)), await reqP(s[META].get(SLOTS_KEY)));
+    const clean = validateFolderName(lib.folders, name);
+    const folder = { id: newFolderId(lib.folders), name: clean };
+    lib.folders.push(folder);
+    await reqP(s[META].put(lib.folders, FOLDERS_KEY));
+    return folder;
+  });
+}
+
+/** Rename a folder; slot folder links follow the id and are kept. */
+export async function renameFolder(id, name) {
+  await ready();
+  return runStores("readwrite", [META], async (s) => {
+    const lib = normalizeLibrary(await reqP(s[META].get(FOLDERS_KEY)), await reqP(s[META].get(SLOTS_KEY)));
+    const folder = lib.folders.find((f) => f.id === id);
+    if (!folder) throw new Error(`folder '${id}' does not exist`);
+    const clean = validateFolderName(lib.folders, name, id);
+    folder.name = clean;
+    await reqP(s[META].put(lib.folders, FOLDERS_KEY));
+    return { id, name: clean };
+  });
+}
+
+/** Delete a folder; its slots become unfiled and keep their names, data and tags. */
+export async function deleteFolder(id) {
+  await ready();
+  return runStores("readwrite", [META], async (s) => {
+    const lib = normalizeLibrary(await reqP(s[META].get(FOLDERS_KEY)), await reqP(s[META].get(SLOTS_KEY)));
+    const idx = lib.folders.findIndex((f) => f.id === id);
+    if (idx < 0) throw new Error(`folder '${id}' does not exist`);
+    lib.folders.splice(idx, 1);
+    let moved = 0;
+    for (const key of Object.keys(lib.slots)) {
+      if (lib.slots[key].folder === id) {
+        lib.slots[key].folder = null;
+        moved++;
+      }
+    }
+    await reqP(s[META].put(lib.folders, FOLDERS_KEY));
+    await reqP(s[META].put(normalizeLibrary(lib.folders, lib.slots).slots, SLOTS_KEY));
+    return { id, removed: true, movedToUnfiled: moved };
+  });
+}
+
+/** Move a slot into a folder (or to Unfiled with null). Tags stay attached. */
+export async function moveSlotToFolder(slot, folderId) {
+  if (!validSlot(slot)) throw new Error(`slot ${slot} is not a valid save slot`);
+  await ready();
+  return runStores("readwrite", [META, STORE], async (s) => {
+    const names = (await reqP(s[META].get(NAMES_KEY))) || {};
+    if (!(await slotExistsIn(s, slot, names))) throw new Error(`slot ${slot} does not exist`);
+    const lib = normalizeLibrary(await reqP(s[META].get(FOLDERS_KEY)), await reqP(s[META].get(SLOTS_KEY)));
+    const target = folderId == null || folderId === "" ? null : String(folderId);
+    if (target !== null && !lib.folders.some((f) => f.id === target)) throw new Error(`folder '${target}' does not exist`);
+    const entry = lib.slots[String(slot)] || { folder: null, tags: [] };
+    entry.folder = target;
+    lib.slots[String(slot)] = entry;
+    await reqP(s[META].put(normalizeLibrary(lib.folders, lib.slots).slots, SLOTS_KEY));
+    return { slot, folderId: target };
+  });
+}
+
+/** Add one tag to a slot; duplicates and over-long tags are refused with a message. */
+export async function addSlotTag(slot, raw) {
+  if (!validSlot(slot)) throw new Error(`slot ${slot} is not a valid save slot`);
+  await ready();
+  return runStores("readwrite", [META, STORE], async (s) => {
+    const names = (await reqP(s[META].get(NAMES_KEY))) || {};
+    if (!(await slotExistsIn(s, slot, names))) throw new Error(`slot ${slot} does not exist`);
+    const lib = normalizeLibrary(await reqP(s[META].get(FOLDERS_KEY)), await reqP(s[META].get(SLOTS_KEY)));
+    const entry = lib.slots[String(slot)] || { folder: null, tags: [] };
+    entry.tags = addTag(entry.tags, raw);
+    lib.slots[String(slot)] = entry;
+    await reqP(s[META].put(normalizeLibrary(lib.folders, lib.slots).slots, SLOTS_KEY));
+    return { slot, tags: entry.tags.slice() };
+  });
+}
+
+/** Remove one tag from a slot (case-insensitive). */
+export async function removeSlotTag(slot, raw) {
+  if (!validSlot(slot)) throw new Error(`slot ${slot} is not a valid save slot`);
+  await ready();
+  return runStores("readwrite", [META, STORE], async (s) => {
+    const names = (await reqP(s[META].get(NAMES_KEY))) || {};
+    if (!(await slotExistsIn(s, slot, names))) throw new Error(`slot ${slot} does not exist`);
+    const lib = normalizeLibrary(await reqP(s[META].get(FOLDERS_KEY)), await reqP(s[META].get(SLOTS_KEY)));
+    const entry = lib.slots[String(slot)] || { folder: null, tags: [] };
+    entry.tags = removeTag(entry.tags, raw);
+    lib.slots[String(slot)] = entry;
+    await reqP(s[META].put(normalizeLibrary(lib.folders, lib.slots).slots, SLOTS_KEY));
+    return { slot, tags: entry.tags.slice() };
+  });
+}
+
+/** Replace a slot's full tag list (validated: 1..32 characters each, at most MAX_TAGS). */
+export async function setSlotTags(slot, tags) {
+  if (!validSlot(slot)) throw new Error(`slot ${slot} is not a valid save slot`);
+  await ready();
+  return runStores("readwrite", [META, STORE], async (s) => {
+    const names = (await reqP(s[META].get(NAMES_KEY))) || {};
+    if (!(await slotExistsIn(s, slot, names))) throw new Error(`slot ${slot} does not exist`);
+    const lib = normalizeLibrary(await reqP(s[META].get(FOLDERS_KEY)), await reqP(s[META].get(SLOTS_KEY)));
+    const entry = lib.slots[String(slot)] || { folder: null, tags: [] };
+    entry.tags = validateTags(tags);
+    lib.slots[String(slot)] = entry;
+    await reqP(s[META].put(normalizeLibrary(lib.folders, lib.slots).slots, SLOTS_KEY));
+    return { slot, tags: entry.tags.slice() };
+  });
+}
+
+export { MAX_TAGS };
 
 /** Remove every slot's stored data and names (used by tests and a full reset). */
 export async function clearAllSessions() {
