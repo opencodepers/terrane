@@ -188,8 +188,8 @@ try {
   numbers.gl = gl ? { version: gl.version, renderer: gl.renderer } : null;
 
   const st0 = await page.evaluate(() => window.__terrane.status());
-  ok("boot: terrane-core 1.4.0 in WebAssembly in a Web Worker with WebGL",
-    st0.coreVersion === "1.4.0" && st0.worker === true && /^WebGL/.test(st0.backend) && st0.gridW === 256 && st0.cells === 65536 && st0.wasmBytes > 500000,
+  ok("boot: terrane-core 1.5.0 in WebAssembly in a Web Worker with WebGL",
+    st0.coreVersion === "1.5.0" && st0.worker === true && /^WebGL/.test(st0.backend) && st0.gridW === 256 && st0.cells === 65536 && st0.wasmBytes > 500000,
     `core ${st0.coreVersion}, wasm ${st0.wasmBytes} bytes, worker ${st0.worker}, ${st0.backend}, ${gl ? gl.version + " / " + gl.renderer : "WebGL unavailable"}, ${st0.gridW}×${st0.gridH}`);
   ok("Firefox creates a WebGL context for the viewport", Boolean(gl), gl ? `${gl.version}: ${gl.renderer}` : "no WebGL context; console errors: " + errors.join(" | ").slice(0, 200));
 

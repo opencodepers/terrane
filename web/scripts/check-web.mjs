@@ -139,11 +139,11 @@ try {
   const st0 = await page.evaluate(() => window.__terrane.status());
   const px0 = await page.evaluate(() => window.__terrane.renderNow());
   const statusLine = await page.locator("#status-line").innerText();
-  ok("boot: terrane-core 1.4.0 in WebAssembly, WebGL 2, 256×256 opening terrain",
-    st0.coreVersion === "1.4.0" && st0.backend === "WebGL 2" && st0.gridW === 256 && st0.cells === 65536 && st0.wasmBytes > 500000,
+  ok("boot: terrane-core 1.5.0 in WebAssembly, WebGL 2, 256×256 opening terrain",
+    st0.coreVersion === "1.5.0" && st0.backend === "WebGL 2" && st0.gridW === 256 && st0.cells === 65536 && st0.wasmBytes > 500000,
     `core ${st0.coreVersion}, wasm ${st0.wasmBytes} bytes, ${st0.backend}, ${st0.gridW}×${st0.gridH}, cells ${st0.cells}`);
   ok("status line names solver version, grid, renderer backend and limits",
-    /Terrane core 1\.4\.0/.test(statusLine) && /256×256/.test(statusLine) && /WebGL 2/.test(statusLine) && /limits: grid 64–4096/.test(statusLine) && /Web Worker/.test(statusLine) && /named local save slots in IndexedDB \(512 MiB budget each, separate snapshots\)/.test(statusLine),
+    /Terrane core 1\.5\.0/.test(statusLine) && /256×256/.test(statusLine) && /WebGL 2/.test(statusLine) && /limits: grid 64–4096/.test(statusLine) && /Web Worker/.test(statusLine) && /named local save slots in IndexedDB \(512 MiB budget each, separate snapshots\)/.test(statusLine),
     statusLine.replace(/\s+/g, " ").slice(0, 240));
   ok("terrain viewport draws real pixels", px0 && px0.mean > 4 && px0.bright > 100, px0 ? `mean ${px0.mean.toFixed(2)}, bright ${px0.bright} of ${px0.width}×${px0.height}` : "no pixels");
   await page.screenshot({ path: path.join(CHECKS, "desktop-dark-1440.png") });
@@ -368,7 +368,7 @@ try {
   await page.selectOption("#export-mesh-max", "65536");
   const objDl = await grabDownload(page, () => page.click("#btn-export-obj"));
   const objText = objDl.buf.toString("utf8");
-  ok("OBJ mesh export comes from terrane-core's OBJ writer", objDl.name === "terrane.obj" && objText.includes("o terrain") && objText.includes("v ") && objText.includes("f ") && objText.includes("Terrane 1.4.0"),
+  ok("OBJ mesh export comes from terrane-core's OBJ writer", objDl.name === "terrane.obj" && objText.includes("o terrain") && objText.includes("v ") && objText.includes("f ") && objText.includes("Terrane 1.5.0"),
     `${objDl.buf.length.toLocaleString("en-US")} bytes, ${objText.split("\n").filter((l) => l.startsWith("v ")).length} vertices`);
   numbers.obj = { bytes: objDl.buf.length };
 
@@ -1782,7 +1782,7 @@ try {
     // local save is refused before encoding with a clear message.
     let bp = { state: "pending", msg: "" };
     try {
-      await bpage.waitForFunction(() => { const st = window.__terrane.status(); return st.persist.state === "error" || st.persist.state === "refused" || /local save refused before encoding/.test(st.message); }, null, { timeout: 30000 });
+      await bpage.waitForFunction(() => /local save refused before encoding/.test(window.__terrane.status().message), null, { timeout: 30000 });
       bp = await bpage.evaluate(() => ({ state: window.__terrane.status().persist.state, msg: window.__terrane.status().message }));
     } catch (e) { bp = { state: "timeout", msg: String(e.message || e).slice(0, 120) }; }
     ok("4096² local save with a mask layer is refused before encoding, keeping the page alive",
