@@ -2757,7 +2757,7 @@ function buildStatusBody() {
     </ul>
     <h3>Not tested</h3>
     <ul>
-      <li>A hardware GPU, Firefox, Safari, iOS or a physical phone. The browser check runs in headless Chromium with SwiftShader (software GL).</li>
+      <li>A hardware GPU, Safari, iOS or a physical phone are not tested. The main browser check runs in headless Chromium with SwiftShader (software GL). CI also runs a separate Firefox check (headed under Xvfb with software GL); its result is recorded separately in <code>web/checks/firefox.json</code>.</li>
       <li>Local persistence was tested in headless Chromium with a normal profile; the 8192 refusal is a pre-flight plan check (8192² was not allocated). 4096×4096 is priced and guarded at 896 MiB plus the last export buffer; its measured peak is recorded in <code>web/README.md</code> after the 1.4.0 measurement run. Browsers in private mode or with a full quota show a "Local save failed" message instead of saving.</li>
       <li>Exports, maps and heights are copied once out of the worker (transferred buffers). Thermal erosion runs as one core call after the hydraulic waves, so progress counts hydraulic droplets and then shows the thermal phase, not per-iteration thermal progress.</li>
     </ul>`;
