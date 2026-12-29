@@ -5,6 +5,64 @@ All notable changes to Terrane are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 Terrane uses [Semantic Versioning](https://semver.org/).
 
+## [1.4.0] and [1.3.0-web.13] - 2026-12-29
+
+**Interface and export turn:** heightfield export and import in real formats,
+a larger grid ceiling with measured numbers, desktop panels on the shared
+primitives, non-ASCII UI glyphs, density-aware web node truncation.
+
+### Added
+
+- 16-bit PNG and OpenEXR export of the heightfield and erosion (and the other
+  scalar maps) through `terrane-core`: `maps::encode_gray16_be_png`,
+  `interchange::raster_bytes` (in-memory EXR/TIFF, used by wasm), existing
+  `--format png16|exr16 --map height|erosion` CLI and MCP flags verified with
+  new tests. Desktop Map viewer gains `EXR` (and existing `PNG16`) with a
+  `DialogKind::ExportMapExr` file dialog entry; web gains Height/Erosion/Map
+  16-bit PNG and EXR download buttons through wasm `tw_export_raster`.
+- Heightfield import: `interchange::import_heightfield` /
+  `import_heightfield_bytes` read 16-bit or 8-bit grayscale PNG and our
+  uncompressed scanline EXR (half or float). CLI `terrane heightmap-import`,
+  desktop Map viewer `Import` dialog entry (`DialogKind::ImportHeight`), web
+  Generate panel "Import heightmap (PNG16 / EXR)" through wasm
+  `tw_import_heightmap`. Round-trip tests in core, CLI, desktop editor and
+  wasm.
+- Larger grid ceiling on web: 4096x4096 with 1 undo step (plan 896 MiB plus the
+  resident last-export buffer against the 1,024 MiB ceiling; 8192x8192 refused
+  at 3,200 MiB). Import, session and project loads are guarded against the
+  resident last-export buffer. `docs/MEASUREMENTS.md` records peak RSS and wasm
+  memory per grid size from this machine.
+- Desktop font atlas: middle dot, multiplication sign, em/en dash, ellipsis,
+  arrows, bullet, degree, quotes, math marks and more from the embedded Source
+  Sans 3; characters truly missing show a hollow-box placeholder instead of
+  "?". Test walks every string literal in the desktop UI sources and fails on
+  a character without a glyph.
+- Shared desktop primitives: `sidebar_frame`, `floating_frame`, `list_item`,
+  `thumb_card`, `empty_state`, `field_label`, `path_dialog`; workbench
+  "Panels and dialogs" specimen; goldens `panel-{materials,map,objects,mask,
+  export-dialog}-dark` (11 goldens total).
+- `--modal NAME` snapshot/window flag to open export/import dialogs for
+  screenshots.
+
+### Changed
+
+- Desktop Materials, Objects, Map viewer, Masks/Colour panels and the
+  path/export dialogs now draw from the shared primitives with metrics from
+  the token tiers only; old overlapping material rows, hand-drawn headers and
+  abbreviated stats are fixed (see `docs/DESIGN_AUDIT.md`).
+- Web graph nodes read density-aware type sizes and spacing from the tokens
+  and use the desktop node-card geometry (156x52, title/id/sub budgets), so
+  the same node text truncates at the same character count as desktop.
+
+### Verified / not verified
+
+- PNG16 read back with the `png` crate (independent decoder) in core, CLI,
+  desktop and wasm tests. EXR is our uncompressed half-float scanline writer;
+  there is no independent OpenEXR decoder on this machine, so EXR files are
+  verified by a test-side parser of that layout and by magic bytes. EXR16 is
+  half float, so it suits normalised heights (0..1); TIFF/GeoTIFF are not
+  exposed in the browser.
+
 ## [1.3.2] and [1.3.0-web.12] - 2026-12-28
 
 **Design system turn:** token tiers, shared primitives, workbench on both
