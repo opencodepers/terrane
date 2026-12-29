@@ -173,11 +173,13 @@ jobs:
       - name: Build the WebAssembly core
         run: cargo build --release --locked -p terrane-web --target wasm32-unknown-unknown
 
-      - name: Install web dependencies and Chromium
+      - name: Install web dependencies, Chromium and Firefox
         working-directory: web
         run: |
           npm ci --no-audit --no-fund
-          npx playwright install --with-deps chromium
+          npx playwright install --with-deps chromium firefox
+          # Software OpenGL for the headed Firefox check under Xvfb.
+          sudo apt-get install -y libgl1-mesa-dri libegl1 libgl1
 
       - name: Install the pinned Spectrum 2 token generator
         working-directory: tools/spectrum2
@@ -195,9 +197,28 @@ jobs:
       - name: Browser check
         run: node web/scripts/check-web.mjs
 
+      # Real Firefox run, separate from the Chromium report above. Headed
+      # under Xvfb so WebGL uses Mesa's software renderer. The script writes
+      # web/checks/firefox.json and refuses to pass if Firefox or WebGL is
+      # unavailable.
+      - name: Firefox browser check
+        env:
+          TERRANE_FIREFOX_HEADED: "1"
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: xvfb-run -a -s "-screen 0 1440x900x24" node web/scripts/check-firefox.mjs
+
       - name: Upload screenshots and report
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: web-checks
           path: web/checks/
+
+      - name: Upload Firefox report and screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: firefox-checks
+          path: |
+            web/checks/firefox.json
+            web/checks/firefox-*.png

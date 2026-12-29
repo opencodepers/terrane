@@ -9,6 +9,9 @@
 
 use serde_json::{json, Value};
 use std::sync::Mutex;
+use terrane_core::carve::{
+    carve_rivers, carve_roads, validate_rivers, validate_roads, RiverSpec, RoadSpec,
+};
 use terrane_core::format::encode_project;
 use terrane_core::generator::{FbmParams, Generator, Pipeline};
 use terrane_core::heightfield::{Heightfield, Meta};
@@ -61,6 +64,32 @@ fn guard_import_cells(cells: usize, last_export_bytes: usize) -> Result<(), Stri
     }
     Ok(())
 }
+/// Written mask layers cost 4 bytes/cell each in the current project and in
+/// every undo snapshot that carries them. Refuse a mask/carve operation before
+/// allocating anything when the resident peak would pass the 1 GiB budget.
+fn guard_mask_layers(
+    cells: usize,
+    last_export_bytes: usize,
+    new_layers: usize,
+    label: &str,
+) -> Result<(), String> {
+    let base = resident_peak_for_grid(cells, last_export_bytes);
+    let extra = cells * 4 * new_layers * (1 + undo_limit_for_cells(cells));
+    let peak = base + extra;
+    if peak > GRID_BUDGET_BYTES {
+        return Err(format!(
+            "{label} refused: about {} MiB resident ({} MiB terrain + undo at {cells} cells, {} MiB session copy, {} MiB last export buffer, {} MiB for {new_layers} mask layer(s) in current + undo), above the {} MiB browser budget. The current terrain is unchanged.",
+            peak >> 20,
+            (cells * 24 * (1 + undo_limit_for_cells(cells))) >> 20,
+            SESSION_COPY_BYTES >> 20,
+            last_export_bytes >> 20,
+            extra >> 20,
+            GRID_BUDGET_BYTES >> 20
+        ));
+    }
+    Ok(())
+}
+
 /// Largest old version-1 single-blob `.tses` file (header + project
 /// snapshots). Version 2 is part-based and uses `SESSION_BUDGET_BYTES`.
 const MAX_SESSION_BYTES: usize = 128 << 20;
@@ -76,6 +105,9 @@ const SESSION_VERSION_V1: u32 = 1;
 /// lengths, then the snapshot parts one after another. Capped at
 /// `SESSION_BUDGET_BYTES`; the page encodes and stages one part at a time.
 const SESSION_VERSION: u32 = 2;
+/// Fixed names of the carved-corridor mask layers (stored in `Project.masks`).
+const RIVER_MASK_NAME: &str = "river-carved";
+const ROAD_MASK_NAME: &str = "road-carved";
 
 /// Snapshots staged by the page for a part-by-part local restore.
 #[derive(Default)]
@@ -196,6 +228,9 @@ impl State {
             "maxSediment": max_of(&hf.maps.sediment),
             "undo": self.undo.len(),
             "redo": self.redo.len(),
+            "riverCount": self.project.rivers.len(),
+            "roadCount": self.project.roads.len(),
+            "maskCount": self.project.masks.len(),
             "gridLimit": [MIN_GRID, MAX_GRID],
             "undoLimit": self.undo_limit(),
             "lastExportBytes": self.last_export_bytes,
@@ -685,6 +720,227 @@ fn export_raster(state: &mut State, input: &Value) -> Result<(), String> {
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// Rivers and roads: editable polyline paths, carving, carved-corridor masks.
+// ---------------------------------------------------------------------------
+
+/// Parse a river list from JSON (array of RiverSpec objects).
+fn parse_rivers_value(v: &Value) -> Result<Vec<RiverSpec>, String> {
+    serde_json::from_value::<Vec<RiverSpec>>(v.clone())
+        .map_err(|e| format!("river path input error: {e}"))
+}
+
+/// Parse a road list from JSON (array of RoadSpec objects).
+fn parse_roads_value(v: &Value) -> Result<Vec<RoadSpec>, String> {
+    serde_json::from_value::<Vec<RoadSpec>>(v.clone())
+        .map_err(|e| format!("road path input error: {e}"))
+}
+
+fn store_mask(project: &mut Project, mask: terrane_core::mask::MaskLayer) {
+    if let Some(existing) = project.masks.iter_mut().find(|m| m.name == mask.name) {
+        *existing = mask;
+    } else {
+        project.masks.push(mask);
+    }
+}
+
+/// Shape returned by every `tw_paths` action: the usual stats plus the path
+/// lists and mask names so the page can redraw and re-edit.
+fn paths_state(state: &State) -> Value {
+    let mut out = state.stats();
+    if let Some(obj) = out.as_object_mut() {
+        obj.insert("ok".to_string(), Value::Bool(true));
+        obj.insert(
+            "rivers".to_string(),
+            serde_json::to_value(&state.project.rivers).unwrap_or(Value::Null),
+        );
+        obj.insert(
+            "roads".to_string(),
+            serde_json::to_value(&state.project.roads).unwrap_or(Value::Null),
+        );
+        obj.insert(
+            "masks".to_string(),
+            Value::Array(
+                state
+                    .project
+                    .masks
+                    .iter()
+                    .map(|m| Value::String(m.name.clone()))
+                    .collect(),
+            ),
+        );
+    }
+    out
+}
+
+fn paths_action(state: &mut State, input: &Value) -> Result<Value, String> {
+    if !state.ready {
+        return Err("no terrain yet: generate one first".to_string());
+    }
+    let action = input.get("action").and_then(Value::as_str).unwrap_or("get");
+    match action {
+        "get" => {}
+        "set" => {
+            let rivers = match input.get("rivers") {
+                Some(v) => parse_rivers_value(v)?,
+                None => state.project.rivers.clone(),
+            };
+            let roads = match input.get("roads") {
+                Some(v) => parse_roads_value(v)?,
+                None => state.project.roads.clone(),
+            };
+            validate_rivers(&rivers).map_err(|e| format!("river path error: {e}"))?;
+            validate_roads(&roads).map_err(|e| format!("road path error: {e}"))?;
+            let (nr, nd) = (rivers.len(), roads.len());
+            state.project.rivers = rivers;
+            state.project.roads = roads;
+            state.message = format!("Paths saved: {nr} river(s), {nd} road(s)");
+        }
+        "carveRivers" => {
+            let rivers = state.project.rivers.clone();
+            if rivers.is_empty() {
+                return Err("no rivers to carve: add a river path with at least two points first".to_string());
+            }
+            validate_rivers(&rivers).map_err(|e| format!("river path error: {e}"))?;
+            let exists = state.project.masks.iter().any(|m| m.name == RIVER_MASK_NAME);
+            let cells = state.height().cells();
+            guard_mask_layers(
+                cells,
+                state.last_export_bytes,
+                usize::from(!exists),
+                "river carve",
+            )?;
+            state.snapshot();
+            let result = carve_rivers(&mut state.project.heightfield, &rivers, Some(RIVER_MASK_NAME))
+                .map_err(|e| format!("river carve failed: {e}"))?;
+            if let Some(mask) = result.mask {
+                store_mask(&mut state.project, mask);
+            }
+            let carved: usize = result.reports.iter().map(|r| r.carved_cells).sum();
+            let max_cut = result
+                .reports
+                .iter()
+                .fold(0.0f32, |a, r| a.max(r.max_cut_m));
+            state.message = format!(
+                "Rivers carved: {} river(s), {carved} cells changed, max cut {max_cut:.3} m, mask '{RIVER_MASK_NAME}' stored",
+                result.reports.len()
+            );
+            let mut out = paths_state(state);
+            if let Some(obj) = out.as_object_mut() {
+                obj.insert(
+                    "reports".to_string(),
+                    serde_json::to_value(&result.reports).map_err(|e| e.to_string())?,
+                );
+            }
+            return Ok(out);
+        }
+        "carveRoads" => {
+            let roads = state.project.roads.clone();
+            if roads.is_empty() {
+                return Err("no roads to carve: add a road path with at least two points first".to_string());
+            }
+            validate_roads(&roads).map_err(|e| format!("road path error: {e}"))?;
+            let exists = state.project.masks.iter().any(|m| m.name == ROAD_MASK_NAME);
+            let cells = state.height().cells();
+            guard_mask_layers(
+                cells,
+                state.last_export_bytes,
+                usize::from(!exists),
+                "road carve",
+            )?;
+            state.snapshot();
+            let result = carve_roads(&mut state.project.heightfield, &roads, Some(ROAD_MASK_NAME))
+                .map_err(|e| format!("road carve failed: {e}"))?;
+            if let Some(mask) = result.mask {
+                store_mask(&mut state.project, mask);
+            }
+            let changed: usize = result.reports.iter().map(|r| r.changed_cells).sum();
+            let max_cut = result
+                .reports
+                .iter()
+                .fold(0.0f32, |a, r| a.max(r.max_cut_m));
+            let max_fill = result
+                .reports
+                .iter()
+                .fold(0.0f32, |a, r| a.max(r.max_fill_m));
+            state.message = format!(
+                "Roads carved: {} road(s), {changed} cells changed, max cut {max_cut:.3} m, max fill {max_fill:.3} m, mask '{ROAD_MASK_NAME}' stored",
+                result.reports.len()
+            );
+            let mut out = paths_state(state);
+            if let Some(obj) = out.as_object_mut() {
+                obj.insert(
+                    "reports".to_string(),
+                    serde_json::to_value(&result.reports).map_err(|e| e.to_string())?,
+                );
+            }
+            return Ok(out);
+        }
+        "mask" => {
+            let name = input
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or(RIVER_MASK_NAME);
+            let hf = state.height();
+            let cells = hf.cells();
+            let layer = state
+                .project
+                .masks
+                .iter()
+                .find(|m| m.name == name)
+                .ok_or_else(|| {
+                    format!("mask '{name}' is not stored yet: carve the path first")
+                })?;
+            if layer.data.len() != cells {
+                return Err(format!("mask '{name}' does not match the current grid"));
+            }
+            let mut rgba = Vec::with_capacity(cells * 4);
+            for &v in &layer.data {
+                let g = (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+                rgba.extend_from_slice(&[g, g, g, 255]);
+            }
+            let (w, h) = (hf.width, hf.height);
+            state.raster = rgba;
+            state.raster_w = w;
+            state.raster_h = h;
+            state.message = format!("Mask {name} rendered ({w}x{h})");
+            let mut out = paths_state(state);
+            if let Some(obj) = out.as_object_mut() {
+                obj.insert("hasRaster".to_string(), Value::Bool(true));
+                obj.insert("map".to_string(), Value::String(name.to_string()));
+                obj.insert("width".to_string(), json!(w));
+                obj.insert("height".to_string(), json!(h));
+                obj.insert("bytes".to_string(), json!(state.raster.len()));
+            }
+            return Ok(out);
+        }
+        "clearMasks" => {
+            let before = state.project.masks.len();
+            state
+                .project
+                .masks
+                .retain(|m| m.name != RIVER_MASK_NAME && m.name != ROAD_MASK_NAME);
+            let removed = before - state.project.masks.len();
+            state.message = format!("Cleared {removed} carved-path mask layer(s)");
+        }
+        other => {
+            return Err(format!(
+                "unknown paths action '{other}' (use get, set, carveRivers, carveRoads, mask or clearMasks)"
+            ))
+        }
+    }
+    Ok(paths_state(state))
+}
+
+#[no_mangle]
+pub extern "C" fn tw_paths() -> u32 {
+    let r = with_state(|s| {
+        let input = read_input(s)?;
+        paths_action(s, &input)
+    });
+    finish_json(r)
+}
+
 #[no_mangle]
 pub extern "C" fn tw_export_raster() -> u32 {
     let r = with_state(|s| {
@@ -936,16 +1192,29 @@ pub extern "C" fn tw_load_project() -> u32 {
         let bytes = s.input.clone();
         let project = terrane_core::format::parse_project(&bytes)
             .map_err(|e| format!("project load failed: {e}"))?;
-        guard_import_cells(project.heightfield.cells(), s.last_export_bytes)?;
+        let cells = project.heightfield.cells();
+        guard_import_cells(cells, s.last_export_bytes)?;
+        if !project.masks.is_empty() {
+            guard_mask_layers(
+                cells,
+                s.last_export_bytes,
+                project.masks.len(),
+                "project load",
+            )?;
+        }
+        let path_summary = (project.rivers.len(), project.roads.len());
         s.project = project;
         s.undo.clear();
         s.redo.clear();
         s.ready = true;
         s.last_export_bytes = 0;
         s.message = format!(
-            "Project loaded: {}x{}, schema v2",
+            "Project loaded: {}x{}, schema v2, {} mask(s), {} river(s), {} road(s)",
             s.height().width,
-            s.height().height
+            s.height().height,
+            s.project.masks.len(),
+            path_summary.0,
+            path_summary.1
         );
         Ok(s.stats())
     });
@@ -2584,5 +2853,152 @@ mod tests {
         assert!(message().contains("header says"), "{}", message());
         // The previous state was kept through every refusal.
         assert_eq!(out_name(), "Container");
+    }
+
+    #[test]
+    fn rivers_and_roads_carve_masks_and_survive_project_roundtrip() {
+        let _guard = lock_tests();
+        send(r#"{"preset":"alpine","size":128,"seed":11,"name":"Paths"}"#);
+        assert_eq!(tw_new(), 0);
+        // Two-point river and road with explicit parameters.
+        let river = json!({
+            "name": "Main river",
+            "points": [[0.12, 0.2], [0.5, 0.5], [0.88, 0.78]],
+            "width": 80.0, "depth": 18.0, "bed_slope": 0.02,
+            "meander": 15.0, "meander_frequency": 2.5, "meander_seed": 9,
+            "bank_falloff": 40.0, "flow_detail": 0.4, "enabled": true
+        });
+        let road = json!({
+            "name": "Ridge road",
+            "points": [[0.1, 0.85], [0.45, 0.62], [0.9, 0.3]],
+            "width": 14.0, "shoulder": 8.0, "mode": "both",
+            "max_cut_slope": 1.2, "max_fill_slope": 0.8, "crown": 0.12,
+            "smoothing": 25.0, "enabled": true
+        });
+        send(&json!({"action": "set", "rivers": [river], "roads": [road]}).to_string());
+        assert_eq!(tw_paths(), 0, "{}", message());
+        let st = out();
+        assert_eq!(st["rivers"].as_array().unwrap().len(), 1);
+        assert_eq!(st["roads"].as_array().unwrap().len(), 1);
+        assert!((st["rivers"][0]["bed_slope"].as_f64().unwrap() - 0.02).abs() < 1e-6);
+        assert_eq!(st["roads"][0]["mode"], "both");
+        assert_eq!(st["masks"].as_array().unwrap().len(), 0);
+
+        let before = with_state(|s| Ok(s.height().data.clone())).unwrap();
+        send(r#"{"action":"carveRivers"}"#);
+        assert_eq!(tw_paths(), 0, "{}", message());
+        let st = out();
+        assert!(st["reports"][0]["carved_cells"].as_u64().unwrap() > 0);
+        assert!(st["masks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m == "river-carved"));
+        assert_eq!(st["undo"], 1);
+        let after_river = with_state(|s| Ok(s.height().data.clone())).unwrap();
+        assert_ne!(before, after_river);
+
+        send(r#"{"action":"carveRoads"}"#);
+        assert_eq!(tw_paths(), 0, "{}", message());
+        let st = out();
+        let rep = &st["reports"][0];
+        assert!(rep["changed_cells"].as_u64().unwrap() > 0);
+        assert!(st["masks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m == "road-carved"));
+        let after_road = with_state(|s| Ok(s.height().data.clone())).unwrap();
+        assert_ne!(after_river, after_road);
+
+        // Mask render returns a grayscale RGBA raster with lit cells.
+        send(r#"{"action":"mask","name":"river-carved"}"#);
+        assert_eq!(tw_paths(), 0, "{}", message());
+        let st = out();
+        assert_eq!(st["hasRaster"], true);
+        assert_eq!(st["width"], 128);
+        let raster = with_state(|s| Ok(s.raster.clone())).unwrap();
+        assert_eq!(raster.len(), 128 * 128 * 4);
+        assert!(raster.iter().step_by(4).any(|&g| g > 0));
+        assert!(raster.iter().step_by(4).any(|&g| g == 0));
+
+        // A road mask without a carve is refused cleanly.
+        send(r#"{"action":"clearMasks"}"#);
+        assert_eq!(tw_paths(), 0, "{}", message());
+        send(r#"{"action":"mask","name":"road-carved"}"#);
+        assert_eq!(tw_paths(), 1);
+        assert!(message().contains("not stored yet"), "{}", message());
+
+        // Undo reverts the road carve and keeps paths; redo restores it.
+        assert_eq!(tw_undo(), 0);
+        let undone = with_state(|s| Ok(s.height().data.clone())).unwrap();
+        assert_eq!(undone, after_river);
+
+        // .terrane save -> load keeps identical river/road specs and parameters.
+        assert_eq!(tw_save_project(), 0, "{}", message());
+        let project_bytes = with_state(|s| Ok(s.output.clone())).unwrap();
+        send(r#"{"preset":"island","size":64,"seed":2,"name":"Other"}"#);
+        assert_eq!(tw_new(), 0);
+        with_state(|s| {
+            s.input = project_bytes;
+            Ok(())
+        });
+        assert_eq!(tw_load_project(), 0, "{}", message());
+        let loaded = out();
+        assert_eq!(loaded["riverCount"], 1);
+        assert_eq!(loaded["roadCount"], 1);
+        send(r#"{"action":"get"}"#);
+        assert_eq!(tw_paths(), 0, "{}", message());
+        let got = out();
+        let expect = [[0.12f64, 0.2], [0.5, 0.5], [0.88, 0.78]];
+        let pts = got["rivers"][0]["points"].as_array().unwrap();
+        assert_eq!(pts.len(), 3);
+        for (i, p) in expect.iter().enumerate() {
+            assert!((pts[i][0].as_f64().unwrap() - p[0]).abs() < 1e-4);
+            assert!((pts[i][1].as_f64().unwrap() - p[1]).abs() < 1e-4);
+        }
+        assert!((got["rivers"][0]["width"].as_f64().unwrap() - 80.0).abs() < 1e-4);
+        assert!((got["rivers"][0]["depth"].as_f64().unwrap() - 18.0).abs() < 1e-4);
+        assert!((got["rivers"][0]["bed_slope"].as_f64().unwrap() - 0.02).abs() < 1e-6);
+        assert!((got["rivers"][0]["meander"].as_f64().unwrap() - 15.0).abs() < 1e-4);
+        assert!((got["rivers"][0]["bank_falloff"].as_f64().unwrap() - 40.0).abs() < 1e-4);
+        assert!((got["roads"][0]["shoulder"].as_f64().unwrap() - 8.0).abs() < 1e-4);
+        assert!((got["roads"][0]["max_cut_slope"].as_f64().unwrap() - 1.2).abs() < 1e-4);
+        assert!((got["roads"][0]["max_fill_slope"].as_f64().unwrap() - 0.8).abs() < 1e-4);
+        assert!((got["roads"][0]["crown"].as_f64().unwrap() - 0.12).abs() < 1e-4);
+        assert_eq!(got["roads"][0]["mode"], "both");
+
+        // Invalid path input is refused and keeps the stored paths.
+        send(
+            r#"{"action":"set","rivers":[{"name":"bad","points":[[0.5,0.5]],"width":10.0,"depth":2.0}]}"#,
+        );
+        assert_eq!(tw_paths(), 1);
+        assert!(message().contains("at least two points"), "{}", message());
+        send(r#"{"action":"get"}"#);
+        assert_eq!(tw_paths(), 0);
+        assert_eq!(out()["rivers"].as_array().unwrap().len(), 1);
+
+        // Budget guard: a resident last export that fills the budget refuses a
+        // mask/carve operation before allocating and keeps the height intact.
+        let heights = with_state(|s| Ok(s.height().data.clone())).unwrap();
+        let undo_len = with_state(|s| Ok(s.undo.len())).unwrap();
+        let guard_msg = with_state(|s| {
+            s.last_export_bytes = GRID_BUDGET_BYTES;
+            Ok(())
+        });
+        let _ = guard_msg;
+        send(r#"{"action":"carveRivers"}"#);
+        assert_eq!(tw_paths(), 1);
+        let msg = message();
+        assert!(
+            msg.contains("river carve refused") && msg.contains("browser budget"),
+            "{msg}"
+        );
+        with_state(|s| {
+            assert_eq!(s.undo.len(), undo_len);
+            assert_eq!(s.height().data, heights);
+            s.last_export_bytes = 0;
+            Ok(())
+        });
     }
 }

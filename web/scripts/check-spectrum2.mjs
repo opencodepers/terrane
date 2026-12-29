@@ -62,7 +62,7 @@ for (const block of [':root, [data-color-mode="light"]', '[data-color-mode="dark
 check(`generated Spectrum 2 token layer (${declared.size} custom properties, version 15.9.1, motion from @react-spectrum/s2 1.9.0)`, genProblems);
 
 // 2. No hard-coded colour, font size, spacing or radius outside the token file.
-const files = ["index.html", "gallery.html", "workbench.html", "src/s2.css", "src/app.css", "src/gallery.css", "src/workbench.css", "src/app.js", "src/workbench.js", "src/icons.js", "src/persist.js", "src/wasm.js", "src/engine-client.js", "src/engine-worker.js"]
+const files = ["index.html", "gallery.html", "workbench.html", "src/s2.css", "src/app.css", "src/gallery.css", "src/workbench.css", "src/paths.css", "src/app.js", "src/workbench.js", "src/paths.js", "src/icons.js", "src/persist.js", "src/wasm.js", "src/engine-client.js", "src/engine-worker.js"]
   .map((f) => path.join(WEB, f)).filter((f) => fs.existsSync(f));
 const literalProblems = [];
 const hexRe = /#[0-9a-fA-F]{3,8}\b/;
@@ -143,7 +143,7 @@ function scanControls(rel, src, startLine = 1) {
     }
   });
 }
-for (const f of ["index.html", "gallery.html", "workbench.html", "src/app.js", "src/workbench.js"]) scanControls(f, fs.readFileSync(path.join(WEB, f), "utf8"));
+for (const f of ["index.html", "gallery.html", "workbench.html", "src/app.js", "src/paths.js", "src/workbench.js"]) scanControls(f, fs.readFileSync(path.join(WEB, f), "utf8"));
 check("every interactive control carries its S2 component class", [...new Set(controlProblems)]);
 
 // 5. Fonts: free two bundled with OFL, stack order Adobe Clean -> Source Sans 3 -> Inter.
