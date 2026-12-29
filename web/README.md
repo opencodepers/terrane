@@ -708,7 +708,13 @@ Firefox is checked separately by `web/scripts/check-firefox.mjs`; its report is
 (ubuntu-24.04 runner, Playwright Firefox 162.0.1 headed under Xvfb, llvmpipe
 software GL) it passed 15/15 checks. In the local build VM Firefox launched but
 could not create a WebGL context, so the Firefox result is CI evidence only.
-Not tested: a hardware GPU, Safari, iOS or a physical phone.
+WebKit is checked separately by `web/scripts/check-webkit.mjs`; its report is
+`web/checks/webkit.json`, recorded apart from Chromium and Firefox. This is
+the Linux Playwright WebKit build, **not Safari on macOS or iOS**. When WebKit
+cannot launch or cannot create a WebGL context on the runner, the report marks
+`untested: true` with the exact reason and CI records it as a named untested
+case instead of a pass; when it starts with WebGL, its checks must pass.
+Not tested: a hardware GPU, Safari on macOS, iOS or a physical phone.
 
 ## Limits stated in the app
 
