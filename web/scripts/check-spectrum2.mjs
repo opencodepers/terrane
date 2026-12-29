@@ -232,7 +232,7 @@ check(`workbench covers ${Object.keys(PRIMITIVES).length} primitives in web and 
 
 // 9. Desktop snapshot goldens for the workbench and main window.
 const goldenDir = path.join(ROOT, "crates/terrane-app/tests/golden");
-const goldens = ["workbench-dark-comfortable.png", "workbench-light-comfortable.png", "workbench-dark-compact.png", "workbench-light-compact.png", "app-dark-1440.png", "app-light-1440.png"];
+const goldens = ["workbench-dark-comfortable.png", "workbench-light-comfortable.png", "workbench-dark-compact.png", "workbench-light-compact.png", "app-dark-1440.png", "app-light-1440.png", "panel-materials-dark.png", "panel-map-dark.png", "panel-objects-dark.png", "panel-mask-dark.png", "panel-export-dialog-dark.png"];
 const goldenProblems = [];
 for (const g of goldens) {
   const f = path.join(goldenDir, g);
@@ -240,7 +240,7 @@ for (const g of goldens) {
   else if (fs.statSync(f).size < 4096) goldenProblems.push(`golden ${g} is suspiciously small`);
 }
 if (!fs.existsSync(path.join(ROOT, "crates/terrane-app/tests/workbench_snapshot.rs"))) goldenProblems.push("missing workbench_snapshot.rs");
-check(`${goldens.length} desktop snapshot goldens present (workbench 4 variants + app dark/light)`, goldenProblems);
+check(`${goldens.length} desktop snapshot goldens present (workbench 4 variants, app dark/light, 5 panel/dialog cases)`, goldenProblems);
 
 if (failed) {
   console.log(`\nSpectrum 2 check failed: ${failed} problem(s).`);
