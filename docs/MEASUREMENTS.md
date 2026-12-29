@@ -79,14 +79,21 @@ Measured in this turn's runs only.
 - **Browser checks (local VM, headless Chromium, SwiftShader software GL,**
   **Linux x86_64, 2 vCPU):** the full `web/scripts/check-web.mjs` run on the
   mask/splat branch passed 98/98 checks (before the library merge). The
-  check count from the final integrated run on main is recorded in the docs
-  batch pull request and in `web/checks/report.json`.
-- **Masks and splat at the 4096×4096 ceiling (same local Chromium run):**
-  mask generate refused before allocation with
-  "about 1024 MiB resident (768 MiB terrain + undo at 16777216 cells, 128 MiB
-  session copy, 64 MiB last export buffer, 0 MiB masks and splat held, 64 MiB
-  new allocation)"; splat assign refused with "about 1216 MiB resident (…,
-  256 MiB new allocation)". Nothing was allocated in both cases.
+  final integrated run on main `c5203a6` (GitHub ubuntu-24.04 CI runner,
+  headless Chromium with SwiftShader software GL) passed 123/123 checks;
+  report `web/checks/report.json` in the `web-checks` CI artifact.
+- **Masks and splat at the 4096×4096 ceiling (local Chromium run and CI run on
+  `669221a`):** the resident plan is 768 MiB terrain + undo + 128 MiB session
+  copy = 896 MiB without an export buffer. Local run with a 64 MiB resident
+  last-export buffer: mask generate refused before allocation with "about
+  1024 MiB resident (768 MiB terrain + undo at 16777216 cells, 128 MiB session
+  copy, 64 MiB last export buffer, 0 MiB masks and splat held, 64 MiB new
+  allocation)"; splat assign refused with "about 1216 MiB resident (…, 256 MiB
+  new allocation)". CI fresh worker with no export buffer: the first 64 MiB
+  mask layer fits at 960 MiB; the second mask is refused with "about 1088 MiB
+  resident (…, 64 MiB masks and splat held, 64 MiB new allocation)" and splat
+  assign is refused with "about 1280 MiB resident (…, 256 MiB new
+  allocation)". Nothing was allocated by any refused call.
 - **Splat PNG export at 256×256 (same run):** RGB8 preview 71,636 bytes
   (IHDR 256×256, depth 8, colour 2); grayscale8 rock plane 42,527 bytes
   (IHDR 256×256, depth 8, colour 0).

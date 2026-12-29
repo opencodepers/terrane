@@ -33,5 +33,13 @@ Browser feature turn. All facts below are from this turn's runs;
   processes, plugins, TIFF/GeoTIFF/RAW/glTF export, OBJ/STL/glTF import, native
   file dialogs, CLI, MCP server, persistence of browser masks/splat in
   `.terrane`, and sync between browsers or devices.
+- **Evidence on final main `c5203a6` (CI, ubuntu-24.04):** Chromium check
+  123/123 (`web-checks` artifact, `report.json`); Firefox check 15/15
+  (`firefox-checks` artifact, `firefox.json`); desktop window pixel baseline
+  passed.
+- **Live Pages build** (<https://opencodepers.github.io/terrane/build.json>,
+  commit `c5203a6`, built 2026-12-29T04:37:47Z): version **1.3.0-web.14**,
+  core 1.4.0, wasm **1,794,741 bytes**, sha256
+  `e365dfcc4d062926b4a091da278e6e74e7b7016e397bd1d9d798ca61ddbf13fa`.
 - **Not tested:** a hardware GPU, Safari, iOS or a physical phone. This VM has
   no hardware GPU, no Mac, no real phone and no Safari.
