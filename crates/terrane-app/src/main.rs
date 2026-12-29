@@ -406,8 +406,31 @@ const OBJECT_CSG_ACTIONS: [ObjectsAction; 3] = [
     ObjectsAction::CsgIntersect,
 ];
 
+/// Panels switch to compact control metrics below 720 px window height so the
+/// Objects panel fits the 640 px minimum height without overlap. Drawing and
+/// hit testing both use this function.
+fn panel_metrics(editor: &Editor, l: &Layout) -> Metrics {
+    let m = Metrics::new(editor.density);
+    if l.h < 720.0 && m.density == Density::Comfortable {
+        Metrics::new(Density::Compact)
+    } else {
+        m
+    }
+}
+
+/// Small detail line height (font-small x line-ui) used for field labels and
+/// list card detail lines.
+fn line_row(m: &Metrics) -> f32 {
+    m.font_small * m.line_ui
+}
+
+/// Content inset of a docked sidebar panel (below the shared PanelHeader).
+fn sidebar_rect(l: &Layout, m: &Metrics) -> Rect {
+    let (x, y, w, h) = primitives::sidebar_content(l.left.x, l.left.y, l.left.w, l.left.h, m);
+    Rect { x, y, w, h }
+}
+
 const OBJECT_LIST_ROWS: usize = 4;
-const OBJECT_ROW_H: f32 = 23.0;
 
 /// Object list rows shown at the current window height: four on normal
 /// windows, two on the 640 px minimum so CSG and Close never overlap.
@@ -418,54 +441,72 @@ fn object_list_rows(l: &Layout) -> usize {
         OBJECT_LIST_ROWS
     }
 }
-const OBJECT_FIELD_H: f32 = 24.0;
-const OBJECT_FIELD_ROW_H: f32 = 43.0;
 
-fn objects_list_top(l: &Layout) -> f32 {
-    l.left.y + 54.0
+fn object_row_pitch(m: &Metrics) -> f32 {
+    m.control_height + m.gap_xs
 }
 
-fn objects_add_y(l: &Layout) -> f32 {
-    objects_list_top(l) + object_list_rows(l) as f32 * OBJECT_ROW_H + 8.0
+fn objects_list_top(l: &Layout, m: &Metrics) -> f32 {
+    sidebar_rect(l, m).y
 }
 
-fn objects_fields_title_y(l: &Layout) -> f32 {
-    objects_add_y(l) + 7.0 * 22.0 + 8.0
+fn object_add_rows() -> usize {
+    OBJECT_ADD_ACTIONS.len().div_ceil(2)
 }
 
-fn object_name_rect(l: &Layout) -> Rect {
+fn objects_add_y(l: &Layout, m: &Metrics) -> f32 {
+    objects_list_top(l, m) + object_list_rows(l) as f32 * object_row_pitch(m) + m.gap_l
+}
+
+fn objects_fields_title_y(l: &Layout, m: &Metrics) -> f32 {
+    objects_add_y(l, m) + object_add_rows() as f32 * (m.control_height_small + m.gap_s) + m.gap_l
+}
+
+fn object_name_rect(l: &Layout, m: &Metrics) -> Rect {
+    let c = sidebar_rect(l, m);
     Rect {
-        x: l.left.x + 12.0 + 44.0,
-        y: objects_fields_title_y(l),
-        w: (l.left.w - 24.0 - 44.0).max(1.0),
-        h: OBJECT_FIELD_H,
+        x: c.x,
+        y: objects_fields_title_y(l, m) + line_row(m) + m.gap_xs,
+        w: c.w,
+        h: m.control_height,
     }
 }
 
-fn objects_transform_title_y(l: &Layout) -> f32 {
-    objects_fields_title_y(l) + OBJECT_FIELD_H + 10.0
+fn objects_transform_title_y(l: &Layout, m: &Metrics) -> f32 {
+    object_name_rect(l, m).bottom() + m.gap_l
 }
 
-fn objects_fields_y(l: &Layout) -> f32 {
-    objects_transform_title_y(l) + 18.0
+/// Top of the first transform field cell (label row above the field box).
+fn objects_fields_y(l: &Layout, m: &Metrics) -> f32 {
+    objects_transform_title_y(l, m) + line_row(m) + m.gap_m
 }
 
-fn objects_csg_title_y(l: &Layout) -> f32 {
-    objects_fields_y(l) + 3.0 * OBJECT_FIELD_ROW_H + 6.0
+fn field_cell_h(m: &Metrics) -> f32 {
+    line_row(m) + m.gap_xs + m.control_height
 }
 
-fn objects_csg_target_rect(l: &Layout) -> Rect {
+fn field_row_pitch(m: &Metrics) -> f32 {
+    field_cell_h(m) + m.gap_m
+}
+
+fn objects_csg_title_y(l: &Layout, m: &Metrics) -> f32 {
+    objects_fields_y(l, m) + 3.0 * field_row_pitch(m) + m.gap_s
+}
+
+fn objects_csg_target_rect(l: &Layout, m: &Metrics) -> Rect {
+    let c = sidebar_rect(l, m);
     Rect {
-        x: l.left.x + 12.0,
-        y: objects_csg_title_y(l) + 17.0,
-        w: l.left.w - 24.0,
-        h: 24.0,
+        x: c.x,
+        y: objects_csg_title_y(l, m) + line_row(m) + m.gap_xs,
+        w: c.w,
+        h: m.control_height_small,
     }
 }
 
-fn objects_csg_rects(l: &Layout) -> Vec<(ObjectsAction, Rect)> {
-    let cw = ((l.left.w - 24.0 - 2.0 * 6.0) / 3.0).max(1.0);
-    let y = objects_csg_title_y(l) + 45.0;
+fn objects_csg_rects(l: &Layout, m: &Metrics) -> Vec<(ObjectsAction, Rect)> {
+    let c = sidebar_rect(l, m);
+    let cw = ((c.w - 2.0 * m.gap_m) / 3.0).max(1.0);
+    let y = objects_csg_target_rect(l, m).bottom() + m.gap_m;
     OBJECT_CSG_ACTIONS
         .iter()
         .enumerate()
@@ -473,28 +514,39 @@ fn objects_csg_rects(l: &Layout) -> Vec<(ObjectsAction, Rect)> {
             (
                 *action,
                 Rect {
-                    x: l.left.x + 12.0 + i as f32 * (cw + 6.0),
+                    x: c.x + i as f32 * (cw + m.gap_m),
                     y,
                     w: cw,
-                    h: 24.0,
+                    h: m.control_height_small,
                 },
             )
         })
         .collect()
 }
 
-fn objects_close_rect(l: &Layout) -> Rect {
+/// Status row height at the bottom of a sidebar panel.
+fn panel_status_h(m: &Metrics) -> f32 {
+    line_row(m)
+}
+
+fn objects_status_y(l: &Layout, m: &Metrics) -> f32 {
+    l.left.bottom() - m.pad_panel - panel_status_h(m)
+}
+
+fn objects_close_rect(l: &Layout, m: &Metrics) -> Rect {
+    let c = sidebar_rect(l, m);
     Rect {
-        x: l.left.x + 12.0,
-        y: l.left.bottom() - 54.0,
-        w: l.left.w - 24.0,
-        h: 22.0,
+        x: c.x,
+        y: objects_status_y(l, m) - m.gap_m - m.control_height,
+        w: c.w,
+        h: m.control_height,
     }
 }
 
-fn objects_add_action_rects(l: &Layout) -> Vec<(ObjectsAction, Rect)> {
-    let cw = ((l.left.w - 24.0 - 6.0) / 2.0).max(1.0);
-    let y0 = objects_add_y(l);
+fn objects_add_action_rects(l: &Layout, m: &Metrics) -> Vec<(ObjectsAction, Rect)> {
+    let c = sidebar_rect(l, m);
+    let cw = ((c.w - m.gap_s) / 2.0).max(1.0);
+    let y0 = objects_add_y(l, m);
     OBJECT_ADD_ACTIONS
         .iter()
         .enumerate()
@@ -504,18 +556,19 @@ fn objects_add_action_rects(l: &Layout) -> Vec<(ObjectsAction, Rect)> {
             (
                 *action,
                 Rect {
-                    x: l.left.x + 12.0 + col as f32 * (cw + 6.0),
-                    y: y0 + row as f32 * 22.0,
+                    x: c.x + col as f32 * (cw + m.gap_s),
+                    y: y0 + row as f32 * (m.control_height_small + m.gap_s),
                     w: cw,
-                    h: 21.0,
+                    h: m.control_height_small,
                 },
             )
         })
         .collect()
 }
 
-fn objects_list_rects(editor: &Editor, l: &Layout) -> Vec<(String, Rect)> {
-    let start = objects_list_top(l);
+fn objects_list_rects(editor: &Editor, l: &Layout, m: &Metrics) -> Vec<(String, Rect)> {
+    let c = sidebar_rect(l, m);
+    let start = objects_list_top(l, m);
     let total = editor.objects.len();
     let rows = object_list_rows(l);
     let first = if total <= rows {
@@ -538,21 +591,22 @@ fn objects_list_rects(editor: &Editor, l: &Layout) -> Vec<(String, Rect)> {
             (
                 o.name.clone(),
                 Rect {
-                    x: l.left.x + 12.0,
-                    y: start + i as f32 * OBJECT_ROW_H,
-                    w: l.left.w - 24.0,
-                    h: 21.0,
+                    x: c.x,
+                    y: start + i as f32 * object_row_pitch(m),
+                    w: c.w,
+                    h: m.control_height,
                 },
             )
         })
         .collect()
 }
 
-/// Editable numeric transform boxes: 3 columns (X, Y, Z style rows) for
-/// position, rotation and per-axis scale.
-fn object_field_rects(l: &Layout) -> Vec<(editor::ObjectField, Rect)> {
-    let cw = ((l.left.w - 24.0 - 2.0 * 6.0) / 3.0).max(1.0);
-    let y0 = objects_fields_y(l);
+/// Editable numeric transform boxes: 3 columns for position, rotation and
+/// per-axis scale. Returns the field boxes (the label sits above each box).
+fn object_field_rects(l: &Layout, m: &Metrics) -> Vec<(editor::ObjectField, Rect)> {
+    let c = sidebar_rect(l, m);
+    let cw = ((c.w - 2.0 * m.gap_m) / 3.0).max(1.0);
+    let y0 = objects_fields_y(l, m);
     editor::ObjectField::ALL
         .iter()
         .enumerate()
@@ -562,10 +616,10 @@ fn object_field_rects(l: &Layout) -> Vec<(editor::ObjectField, Rect)> {
             (
                 *field,
                 Rect {
-                    x: l.left.x + 12.0 + col as f32 * (cw + 6.0),
-                    y: y0 + row as f32 * OBJECT_FIELD_ROW_H + 13.0,
+                    x: c.x + col as f32 * (cw + m.gap_m),
+                    y: y0 + row as f32 * field_row_pitch(m) + line_row(m) + m.gap_xs,
                     w: cw,
-                    h: OBJECT_FIELD_H,
+                    h: m.control_height,
                 },
             )
         })
@@ -767,34 +821,57 @@ const MASK_ACTIONS: [MaskAction; 11] = [
     MaskAction::AddMaskOp,
 ];
 
-fn mask_panel_rect(l: &Layout) -> Rect {
-    Rect {
-        x: l.viewport.x + 12.0,
-        y: l.viewport.y + 12.0,
-        w: (l.viewport.w - 24.0).clamp(60.0, 420.0),
-        h: 26.0 + 6.0 * 28.0 + 10.0,
-    }
+/// Floating panel height for a grid of `count` small buttons in `cols`
+/// columns: shared header row, reserved rows and panel padding.
+fn floating_panel_h(count: usize, cols: usize, m: &Metrics) -> f32 {
+    let rows = count.div_ceil(cols) as f32;
+    m.pad_panel + m.control_height + 2.0 * m.gap_m + rows * (m.control_height_small + m.gap_s)
+        - m.gap_s
+        + m.pad_panel
 }
 
-fn mask_action_rects(l: &Layout) -> Vec<(MaskAction, Rect)> {
-    let p = mask_panel_rect(l);
-    let cw = ((p.w - 24.0 - 6.0) / 2.0).max(1.0);
-    MASK_ACTIONS
-        .iter()
-        .enumerate()
-        .map(|(i, action)| {
-            let row = i / 2;
-            let col = i % 2;
+/// Grid of action buttons inside a floating panel content rect.
+fn floating_action_rects(
+    panel: Rect,
+    count: usize,
+    cols: usize,
+    m: &Metrics,
+) -> Vec<(usize, Rect)> {
+    let pad = m.pad_panel;
+    let cw = ((panel.w - 2.0 * pad - (cols as f32 - 1.0) * m.gap_s) / cols as f32).max(1.0);
+    let y0 = panel.y + pad + m.control_height + 2.0 * m.gap_m;
+    (0..count)
+        .map(|i| {
+            let row = i / cols;
+            let col = i % cols;
             (
-                *action,
+                i,
                 Rect {
-                    x: p.x + 12.0 + col as f32 * (cw + 6.0),
-                    y: p.y + 26.0 + row as f32 * 28.0,
+                    x: panel.x + pad + col as f32 * (cw + m.gap_s),
+                    y: y0 + row as f32 * (m.control_height_small + m.gap_s),
                     w: cw,
-                    h: 24.0,
+                    h: m.control_height_small,
                 },
             )
         })
+        .collect()
+}
+
+fn mask_panel_rect(l: &Layout, m: &Metrics) -> Rect {
+    let pad = m.pad_panel;
+    Rect {
+        x: l.viewport.x + pad,
+        y: l.viewport.y + pad,
+        w: (l.viewport.w - 2.0 * pad).clamp(120.0, 420.0),
+        h: floating_panel_h(MASK_ACTIONS.len(), 2, m),
+    }
+}
+
+fn mask_action_rects(l: &Layout, m: &Metrics) -> Vec<(MaskAction, Rect)> {
+    let p = mask_panel_rect(l, m);
+    floating_action_rects(p, MASK_ACTIONS.len(), 2, m)
+        .into_iter()
+        .map(|(i, r)| (MASK_ACTIONS[i], r))
         .collect()
 }
 
@@ -855,35 +932,21 @@ const COLOUR_ACTIONS: [ColourAction; 11] = [
     ColourAction::RoughUp,
 ];
 
-fn colour_panel_rect(l: &Layout) -> Rect {
-    let mp = mask_panel_rect(l);
+fn colour_panel_rect(l: &Layout, m: &Metrics) -> Rect {
+    let mp = mask_panel_rect(l, m);
     Rect {
         x: mp.x,
-        y: mp.bottom() + 8.0,
+        y: mp.bottom() + m.gap_l,
         w: mp.w,
-        h: 26.0 + 6.0 * 28.0 + 10.0,
+        h: floating_panel_h(COLOUR_ACTIONS.len(), 2, m),
     }
 }
 
-fn colour_action_rects(l: &Layout) -> Vec<(ColourAction, Rect)> {
-    let p = colour_panel_rect(l);
-    let cw = ((p.w - 24.0 - 6.0) / 2.0).max(1.0);
-    COLOUR_ACTIONS
-        .iter()
-        .enumerate()
-        .map(|(i, action)| {
-            let row = i / 2;
-            let col = i % 2;
-            (
-                *action,
-                Rect {
-                    x: p.x + 12.0 + col as f32 * (cw + 6.0),
-                    y: p.y + 26.0 + row as f32 * 28.0,
-                    w: cw,
-                    h: 24.0,
-                },
-            )
-        })
+fn colour_action_rects(l: &Layout, m: &Metrics) -> Vec<(ColourAction, Rect)> {
+    let p = colour_panel_rect(l, m);
+    floating_action_rects(p, COLOUR_ACTIONS.len(), 2, m)
+        .into_iter()
+        .map(|(i, r)| (COLOUR_ACTIONS[i], r))
         .collect()
 }
 
@@ -1114,13 +1177,19 @@ const MATERIAL_ACTIONS: [MaterialAction; 12] = [
 ];
 
 const MATERIAL_LIST_ROWS: usize = 6;
-const MATERIAL_ROW_H: f32 = 46.0;
 
-fn material_list_top(l: &Layout) -> f32 {
-    l.left.y + 54.0
+/// One material list card: title plus two detail lines at the small type
+/// size, with card padding above and below.
+fn material_row_h(m: &Metrics) -> f32 {
+    3.0 * line_row(m) + 2.0 * m.gap_m
 }
 
-fn material_list_rects(editor: &Editor, l: &Layout) -> Vec<(String, usize, Rect)> {
+fn material_list_top(l: &Layout, m: &Metrics) -> f32 {
+    sidebar_rect(l, m).y
+}
+
+fn material_list_rects(editor: &Editor, l: &Layout, m: &Metrics) -> Vec<(String, usize, Rect)> {
+    let c = sidebar_rect(l, m);
     let total = editor.materials.len();
     let first = if total <= MATERIAL_LIST_ROWS {
         0
@@ -1140,24 +1209,27 @@ fn material_list_rects(editor: &Editor, l: &Layout) -> Vec<(String, usize, Rect)
         .enumerate()
         .skip(first)
         .take(MATERIAL_LIST_ROWS)
-        .map(|(i, m)| {
+        .map(|(i, mtrl)| {
             (
-                m.name.clone(),
+                mtrl.name.clone(),
                 i,
                 Rect {
-                    x: l.left.x + 12.0,
-                    y: material_list_top(l) + (i - first) as f32 * MATERIAL_ROW_H,
-                    w: l.left.w - 24.0,
-                    h: MATERIAL_ROW_H - 4.0,
+                    x: c.x,
+                    y: material_list_top(l, m) + (i - first) as f32 * (material_row_h(m) + m.gap_s),
+                    w: c.w,
+                    h: material_row_h(m),
                 },
             )
         })
         .collect()
 }
 
-fn material_action_rects(l: &Layout) -> Vec<(MaterialAction, Rect)> {
-    let cw = ((l.left.w - 24.0 - 6.0) / 2.0).max(1.0);
-    let y0 = material_list_top(l) + MATERIAL_LIST_ROWS as f32 * MATERIAL_ROW_H + 8.0;
+fn material_action_rects(l: &Layout, m: &Metrics) -> Vec<(MaterialAction, Rect)> {
+    let c = sidebar_rect(l, m);
+    let cw = ((c.w - m.gap_s) / 2.0).max(1.0);
+    let y0 = material_list_top(l, m)
+        + MATERIAL_LIST_ROWS as f32 * (material_row_h(m) + m.gap_s)
+        + m.gap_l;
     MATERIAL_ACTIONS
         .iter()
         .enumerate()
@@ -1167,10 +1239,10 @@ fn material_action_rects(l: &Layout) -> Vec<(MaterialAction, Rect)> {
             (
                 *action,
                 Rect {
-                    x: l.left.x + 12.0 + col as f32 * (cw + 6.0),
-                    y: y0 + row as f32 * 26.0,
+                    x: c.x + col as f32 * (cw + m.gap_s),
+                    y: y0 + row as f32 * (m.control_height + m.gap_s),
                     w: cw,
-                    h: 23.0,
+                    h: m.control_height,
                 },
             )
         })
@@ -1227,74 +1299,97 @@ enum MapAction {
     Select(editor::MapView),
     ExportPng,
     ExportPng16,
+    ExportExr,
+    ImportHeight,
     Close,
 }
 
-fn map_panel_rect(l: &Layout) -> Rect {
+const MAP_VIEW_COLS: usize = 4;
+const MAP_EXPORT_ACTIONS: [MapAction; 4] = [
+    MapAction::ExportPng,
+    MapAction::ExportPng16,
+    MapAction::ExportExr,
+    MapAction::ImportHeight,
+];
+
+fn map_panel_rect(l: &Layout, m: &Metrics) -> Rect {
+    let pad = m.pad_panel;
+    let w = (l.viewport.w - 2.0 * pad).clamp(120.0, 344.0);
+    let preview = (w - 2.0 * pad).min(320.0);
+    let sel_rows = editor::MapView::ALL.len().div_ceil(MAP_VIEW_COLS) as f32;
+    let h = pad
+        + m.control_height
+        + 2.0 * m.gap_m
+        + preview
+        + sel_rows * (m.control_height_small + m.gap_s)
+        + m.gap_m
+        + m.control_height
+        + m.gap_s
+        + m.control_height_small
+        + m.pad_panel;
     Rect {
-        x: l.viewport.x + 12.0,
-        y: l.viewport.y + 12.0,
-        w: (l.viewport.w - 24.0).clamp(120.0, 344.0),
-        h: 472.0,
+        x: l.viewport.x + pad,
+        y: l.viewport.y + pad,
+        w,
+        h,
     }
 }
 
-fn map_preview_rect(l: &Layout) -> Rect {
-    let p = map_panel_rect(l);
-    let size = (p.w - 24.0).min(320.0);
+fn map_preview_rect(l: &Layout, m: &Metrics) -> Rect {
+    let p = map_panel_rect(l, m);
+    let size = (p.w - 2.0 * m.pad_panel).min(320.0);
     Rect {
         x: p.x + (p.w - size) * 0.5,
-        y: p.y + 26.0,
+        y: p.y + m.pad_panel + m.control_height + 2.0 * m.gap_m,
         w: size,
         h: size,
     }
 }
 
-fn map_action_rects(l: &Layout) -> Vec<(MapAction, Rect)> {
-    let p = map_panel_rect(l);
+fn map_action_rects(l: &Layout, m: &Metrics) -> Vec<(MapAction, Rect)> {
+    let p = map_panel_rect(l, m);
+    let pad = m.pad_panel;
+    let cw = p.w - 2.0 * pad;
+    let prev = map_preview_rect(l, m);
     let mut out = Vec::new();
-    let cw = ((p.w - 24.0 - 3.0 * 4.0) / 4.0).max(1.0);
-    let y_sel = p.y + 26.0 + 320.0 + 8.0;
+    let col_w = ((cw - (MAP_VIEW_COLS as f32 - 1.0) * m.gap_s) / MAP_VIEW_COLS as f32).max(1.0);
+    let y_sel = prev.bottom() + m.gap_m;
     for (i, view) in editor::MapView::ALL.iter().enumerate() {
-        let row = i / 4;
-        let col = i % 4;
+        let row = i / MAP_VIEW_COLS;
+        let col = i % MAP_VIEW_COLS;
         out.push((
             MapAction::Select(*view),
             Rect {
-                x: p.x + 12.0 + col as f32 * (cw + 4.0),
-                y: y_sel + row as f32 * 26.0,
-                w: cw,
-                h: 23.0,
+                x: p.x + pad + col as f32 * (col_w + m.gap_s),
+                y: y_sel + row as f32 * (m.control_height_small + m.gap_s),
+                w: col_w,
+                h: m.control_height_small,
             },
         ));
     }
-    let y_exp = y_sel + 2.0 * 26.0 + 4.0;
-    let hw = ((p.w - 24.0 - 4.0) / 2.0).max(1.0);
-    out.push((
-        MapAction::ExportPng,
-        Rect {
-            x: p.x + 12.0,
-            y: y_exp,
-            w: hw,
-            h: 23.0,
-        },
-    ));
-    out.push((
-        MapAction::ExportPng16,
-        Rect {
-            x: p.x + 12.0 + hw + 4.0,
-            y: y_exp,
-            w: hw,
-            h: 23.0,
-        },
-    ));
+    let sel_rows = editor::MapView::ALL.len().div_ceil(MAP_VIEW_COLS) as f32;
+    let y_exp = y_sel + sel_rows * (m.control_height_small + m.gap_s) + m.gap_m;
+    let ew = ((cw - (MAP_EXPORT_ACTIONS.len() as f32 - 1.0) * m.gap_s)
+        / MAP_EXPORT_ACTIONS.len() as f32)
+        .max(1.0);
+    for (i, action) in MAP_EXPORT_ACTIONS.iter().enumerate() {
+        out.push((
+            *action,
+            Rect {
+                x: p.x + pad + i as f32 * (ew + m.gap_s),
+                y: y_exp,
+                w: ew,
+                h: m.control_height,
+            },
+        ));
+    }
     out.push((
         MapAction::Close,
         Rect {
-            x: p.x + 12.0,
-            y: y_exp + 27.0,
-            w: p.w - 24.0,
-            h: 23.0,
+            x: p.x + pad,
+            y: y_exp + m.control_height + m.gap_s,
+            w: cw,
+            h: m.control_height_small,
         },
     ));
     out
@@ -1303,8 +1398,10 @@ fn map_action_rects(l: &Layout) -> Vec<(MapAction, Rect)> {
 fn map_action_label(action: MapAction, editor: &Editor) -> String {
     match action {
         MapAction::Select(v) => v.label().to_string(),
-        MapAction::ExportPng => "Export PNG".into(),
-        MapAction::ExportPng16 => "Export PNG16".into(),
+        MapAction::ExportPng => "PNG".into(),
+        MapAction::ExportPng16 => "PNG16".into(),
+        MapAction::ExportExr => "EXR".into(),
+        MapAction::ImportHeight => "Import".into(),
         MapAction::Close => format!("Close {}", editor.map_view.label()),
     }
 }
@@ -2564,6 +2661,8 @@ enum ModalKind {
     ImportRiver,
     ExportMap,
     ExportMap16,
+    ExportMapExr,
+    ImportHeight,
     Render,
     Export,
 }
@@ -2572,6 +2671,73 @@ enum ModalKind {
 struct Modal {
     kind: ModalKind,
     text: String,
+}
+
+/// Suggested path text for a text-path modal. Used by both the interactive
+/// fallback dialog and the `--modal` snapshot argument.
+fn modal_for_kind(dk: DialogKind, current: Option<&Path>) -> Modal {
+    let parent = current
+        .and_then(|p| p.parent())
+        .filter(|p| !p.as_os_str().is_empty());
+    let in_dir = |name: &str| -> String {
+        parent
+            .map(|d| d.join(name).display().to_string())
+            .unwrap_or_else(|| name.to_string())
+    };
+    let kind = dialog_kind_to_modal(dk);
+    let text = match dk {
+        DialogKind::OpenProject | DialogKind::SaveProject => current
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "project.terrane".to_string()),
+        DialogKind::ImportObj => in_dir("model.obj"),
+        DialogKind::ImportStl => in_dir("model.stl"),
+        DialogKind::ImportGltf => in_dir("model.gltf"),
+        DialogKind::ExportGltf => current
+            .map(|p| p.with_extension("gltf").display().to_string())
+            .unwrap_or_else(|| "scene.gltf".to_string()),
+        DialogKind::ExportGlb => current
+            .map(|p| p.with_extension("glb").display().to_string())
+            .unwrap_or_else(|| "scene.glb".to_string()),
+        DialogKind::ImportRiver => in_dir("river.json"),
+        DialogKind::ImportHeight => in_dir("heightmap.png"),
+        DialogKind::ExportMap => current
+            .map(|p| p.with_extension("map.png").display().to_string())
+            .unwrap_or_else(|| "map.png".to_string()),
+        DialogKind::ExportMap16 => current
+            .map(|p| p.with_extension("map16.png").display().to_string())
+            .unwrap_or_else(|| "map16.png".to_string()),
+        DialogKind::ExportMapExr => current
+            .map(|p| p.with_extension("map.exr").display().to_string())
+            .unwrap_or_else(|| "map.exr".to_string()),
+        DialogKind::RenderPng => current
+            .map(|p| p.with_extension("png").display().to_string())
+            .unwrap_or_else(|| "render.png".to_string()),
+        DialogKind::ExportObj => current
+            .map(|p| p.with_extension("obj").display().to_string())
+            .unwrap_or_else(|| "terrain.obj".to_string()),
+    };
+    Modal { kind, text }
+}
+
+/// Parse a `--modal NAME` snapshot/window argument into a dialog kind.
+fn modal_dialog_kind(name: &str) -> Option<DialogKind> {
+    match name.to_ascii_lowercase().as_str() {
+        "open" => Some(DialogKind::OpenProject),
+        "save" => Some(DialogKind::SaveProject),
+        "import-obj" => Some(DialogKind::ImportObj),
+        "import-stl" => Some(DialogKind::ImportStl),
+        "import-gltf" => Some(DialogKind::ImportGltf),
+        "export-gltf" => Some(DialogKind::ExportGltf),
+        "export-glb" => Some(DialogKind::ExportGlb),
+        "import-river" => Some(DialogKind::ImportRiver),
+        "export-map" => Some(DialogKind::ExportMap),
+        "export-map16" => Some(DialogKind::ExportMap16),
+        "export-map-exr" => Some(DialogKind::ExportMapExr),
+        "import-height" => Some(DialogKind::ImportHeight),
+        "render" => Some(DialogKind::RenderPng),
+        "export-obj" => Some(DialogKind::ExportObj),
+        _ => None,
+    }
 }
 
 fn dialog_kind_to_modal(dk: DialogKind) -> ModalKind {
@@ -2586,8 +2752,30 @@ fn dialog_kind_to_modal(dk: DialogKind) -> ModalKind {
         DialogKind::ImportRiver => ModalKind::ImportRiver,
         DialogKind::ExportMap => ModalKind::ExportMap,
         DialogKind::ExportMap16 => ModalKind::ExportMap16,
+        DialogKind::ExportMapExr => ModalKind::ExportMapExr,
+        DialogKind::ImportHeight => ModalKind::ImportHeight,
         DialogKind::RenderPng => ModalKind::Render,
         DialogKind::ExportObj => ModalKind::Export,
+    }
+}
+
+/// Dialog title for a text-path modal (shared by the drawing and tests).
+fn modal_title(kind: ModalKind) -> &'static str {
+    match kind {
+        ModalKind::Open => "Open project",
+        ModalKind::Save => "Save project",
+        ModalKind::ImportObj => "Import OBJ (path)",
+        ModalKind::ImportStl => "Import STL (path)",
+        ModalKind::ImportGltf => "Import glTF/GLB (path)",
+        ModalKind::ExportGltf => "Export glTF (path)",
+        ModalKind::ExportGlb => "Export GLB (path)",
+        ModalKind::ImportRiver => "Import river path (file)",
+        ModalKind::ExportMap => "Export map PNG (path)",
+        ModalKind::ExportMap16 => "Export map PNG16 (path)",
+        ModalKind::ExportMapExr => "Export map EXR (path)",
+        ModalKind::ImportHeight => "Import heightfield (path)",
+        ModalKind::Render => "Render PNG (path)",
+        ModalKind::Export => "Export OBJ (path)",
     }
 }
 
@@ -2634,25 +2822,26 @@ enum Hit {
 }
 
 fn hit_test(editor: &Editor, l: &Layout, pan: (f32, f32), x: f32, y: f32) -> Hit {
+    let pm = panel_metrics(editor, l);
     for (action, r) in top_rects(l.w) {
         if r.contains(x, y) {
             return Hit::Top(action);
         }
     }
     if editor.show_map_panel {
-        for (action, r) in map_action_rects(l) {
+        for (action, r) in map_action_rects(l, &pm) {
             if r.contains(x, y) {
                 return Hit::MapAction(action);
             }
         }
     }
     if !editor.objects_panel_visible() && !editor.show_materials_panel && !editor.show_map_panel {
-        for (action, r) in mask_action_rects(l) {
+        for (action, r) in mask_action_rects(l, &pm) {
             if r.contains(x, y) {
                 return Hit::Mask(action);
             }
         }
-        for (action, r) in colour_action_rects(l) {
+        for (action, r) in colour_action_rects(l, &pm) {
             if r.contains(x, y) {
                 return Hit::Colour(action);
             }
@@ -2668,44 +2857,44 @@ fn hit_test(editor: &Editor, l: &Layout, pan: (f32, f32), x: f32, y: f32) -> Hit
             return Hit::None;
         }
         if editor.objects_panel_visible() {
-            for (name, r) in objects_list_rects(editor, l) {
+            for (name, r) in objects_list_rects(editor, l, &pm) {
                 if r.contains(x, y) {
                     return Hit::ObjectList(name);
                 }
             }
-            for (action, r) in objects_add_action_rects(l) {
+            for (action, r) in objects_add_action_rects(l, &pm) {
                 if r.contains(x, y) {
                     return Hit::ObjectsAction(action);
                 }
             }
-            if object_name_rect(l).contains(x, y) {
+            if object_name_rect(l, &pm).contains(x, y) {
                 return Hit::ObjectName;
             }
-            for (field, r) in object_field_rects(l) {
+            for (field, r) in object_field_rects(l, &pm) {
                 if r.contains(x, y) {
                     return Hit::ObjectField(field);
                 }
             }
-            if objects_csg_target_rect(l).contains(x, y) {
+            if objects_csg_target_rect(l, &pm).contains(x, y) {
                 return Hit::ObjectsAction(ObjectsAction::CsgCycleTarget);
             }
-            for (action, r) in objects_csg_rects(l) {
+            for (action, r) in objects_csg_rects(l, &pm) {
                 if r.contains(x, y) {
                     return Hit::ObjectsAction(action);
                 }
             }
-            if objects_close_rect(l).contains(x, y) {
+            if objects_close_rect(l, &pm).contains(x, y) {
                 return Hit::ObjectsAction(ObjectsAction::Close);
             }
             return Hit::None;
         }
         if editor.show_materials_panel {
-            for (name, _, r) in material_list_rects(editor, l) {
+            for (name, _, r) in material_list_rects(editor, l, &pm) {
                 if r.contains(x, y) {
                     return Hit::MaterialList(name);
                 }
             }
-            for (action, r) in material_action_rects(l) {
+            for (action, r) in material_action_rects(l, &pm) {
                 if r.contains(x, y) {
                     return Hit::MaterialAction(action);
                 }
@@ -2961,9 +3150,10 @@ fn palette_icon(name: &str) -> &'static str {
 #[allow(clippy::too_many_arguments)]
 /// Draw a button through the Spectrum 2 Button primitive (pill radius, S2
 /// states, measured label row and ellipsis with tooltip).
-fn draw_button(
+fn draw_button_m(
     ui: &mut UiRenderer,
     t: &Theme,
+    m: &Metrics,
     r: Rect,
     s: f32,
     label: Option<&str>,
@@ -2975,7 +3165,6 @@ fn draw_button(
     if r.w <= 0.0 || r.h <= 0.0 {
         return;
     }
-    let m = Metrics::comfortable();
     let (pk, selected) = match kind {
         BtnKind::Primary => (primitives::ButtonKind::Primary, false),
         BtnKind::Danger => (primitives::ButtonKind::Negative, false),
@@ -2989,7 +3178,26 @@ fn draw_button(
         enabled,
         selected,
     };
-    primitives::button(ui, t, &m, s, r.x, r.y, r.w, r.h, label, icon, pk, ctl);
+    primitives::button(ui, t, m, s, r.x, r.y, r.w, r.h, label, icon, pk, ctl);
+}
+
+/// Draw a button through the Spectrum 2 Button primitive with the default
+/// density (top bar and prompt panel). Panels call `draw_button_m` with their
+/// own panel metrics.
+#[allow(clippy::too_many_arguments)]
+fn draw_button(
+    ui: &mut UiRenderer,
+    t: &Theme,
+    r: Rect,
+    s: f32,
+    label: Option<&str>,
+    icon: Option<&str>,
+    kind: BtnKind,
+    hovered: bool,
+    enabled: bool,
+) {
+    let m = Metrics::comfortable();
+    draw_button_m(ui, t, &m, r, s, label, icon, kind, hovered, enabled);
 }
 
 fn draw_stepper(ui: &mut UiRenderer, t: &Theme, r: Rect, s: f32, icon: &str, hovered: bool) {
@@ -3017,141 +3225,79 @@ fn draw_materials_panel(
     pointer: Option<(f32, f32)>,
 ) {
     let t = Theme::for_mode(editor.theme);
-    let fg = col4(t.fg_default);
-    let muted = col4(t.fg_muted);
-    let accent = col4(t.fg_accent);
-    let border = col4(t.border_default);
-    let bg_default = col4(t.bg_default);
-    let bg_accent_muted = col4(t.bg_accent_muted);
-    let bg_neutral_muted = col4(t.bg_neutral_muted);
+    let m = panel_metrics(editor, l);
     let hover = |r: Rect| pointer.map(|(x, y)| r.contains(x, y)).unwrap_or(false);
 
-    let left = l.left.scaled(s);
-    ui.rect(left.x, left.y, left.w, left.h, bg_default);
-    ui.rect(left.right() - s, left.y, s, left.h, border);
-    ui.icon(
+    let (cx, cy, cw, _ch) = primitives::sidebar_frame(
+        ui,
+        t,
+        &m,
+        s,
+        l.left.x,
+        l.left.y,
+        l.left.w,
+        l.left.h,
         "list-unordered",
-        12.0 * s,
-        (l.left.y + 10.0) * s,
-        16.0 * s,
-        muted,
-    );
-    ui.text_px(
-        32.0 * s,
-        (l.left.y + 9.0) * s,
         "Material layers",
-        FONT_TITLE_SMALL * s,
-        WEIGHT_SEMIBOLD,
-        fg,
-    );
-    ui.text_right_in(
-        (l.left.x + l.left.w - 12.0) * s,
-        (l.left.y + 9.0) * s,
-        60.0 * s,
         &format!("{} layers", editor.materials.len()),
-        FONT_SMALL * s,
-        WEIGHT_REGULAR,
-        muted,
     );
     if editor.materials.is_empty() {
-        ui.text_left_clipped_in(
-            12.0 * s,
-            material_list_top(l) * s,
-            (l.left.w - 24.0) * s,
-            21.0 * s,
+        let _ = primitives::empty_state(
+            ui,
+            t,
+            &m,
+            s,
+            cx,
+            cy,
+            cw,
+            material_row_h(&m),
             "No material layers. Add a layer to begin.",
-            FONT_SMALL * s,
-            WEIGHT_REGULAR,
-            muted,
         );
     }
-    for (name, idx, r) in material_list_rects(editor, l) {
-        let rr = r.scaled(s);
+    for (name, idx, r) in material_list_rects(editor, l, &m) {
         let selected = name == editor.active_material;
-        let hov = hover(r);
-        if selected {
-            ui.rounded_rect(rr.x, rr.y, rr.w, rr.h, RADIUS_MEDIUM * s, bg_accent_muted);
-            ui.rounded_rect_outline(
-                rr.x,
-                rr.y,
-                rr.w,
-                rr.h,
-                RADIUS_MEDIUM * s,
-                BORDER_THIN * s,
-                col4(t.border_accent_muted),
-            );
-        } else if hov {
-            ui.rounded_rect(rr.x, rr.y, rr.w, rr.h, RADIUS_MEDIUM * s, bg_neutral_muted);
-        }
-        let tx = (r.x + 5.0) * s;
-        let ty = (r.y + 1.0) * s;
-        let tr = 40.0 * s;
-        ui.rect(tx - s, ty - s, tr + 2.0 * s, tr + 2.0 * s, bg_neutral_muted);
-        let (u0, v0, u1, v1) = material_thumb_uv(idx);
-        ui.thumb_quad(tx, ty, tr, tr, u0, v0, u1, v1);
-        ui.rect_outline(tx, ty, tr, tr, s, border);
-        ui.text_left_clipped_in(
-            (r.x + 52.0) * s,
-            (r.y + 4.0) * s,
-            (r.w - 58.0) * s,
-            18.0 * s,
+        let ctl = primitives::Ctl::on();
+        let ctl = if selected { ctl.selected() } else { ctl };
+        let ctl = if hover(r) { ctl.hover() } else { ctl };
+        let (d1, d2) = match editor.materials.get(idx) {
+            Some(layer) => {
+                let ctex = layer.colour_texture.as_deref().unwrap_or("flat");
+                let rtex = layer.roughness_texture.as_deref().unwrap_or("flat");
+                (
+                    format!(
+                        "rough {:.2} | colour {ctex} | roughness {rtex}{}",
+                        layer.roughness,
+                        if layer.muted { " | muted" } else { "" }
+                    ),
+                    format!(
+                        "slope {:.0}..{:.0} deg | height {}..{}",
+                        layer.slope_min_deg,
+                        layer.slope_max_deg,
+                        layer.height_min,
+                        layer.height_max
+                    ),
+                )
+            }
+            None => (String::new(), String::new()),
+        };
+        let _ = primitives::thumb_card(
+            ui,
+            t,
+            &m,
+            s,
+            r.x,
+            r.y,
+            r.w,
+            r.h,
+            Some(material_thumb_uv(idx)),
+            "image",
             &name,
-            FONT_BODY * s,
-            if selected {
-                WEIGHT_SEMIBOLD
-            } else {
-                WEIGHT_REGULAR
-            },
-            if selected { accent } else { fg },
+            &d1,
+            &d2,
+            ctl,
         );
-        let layer = editor.materials.get(idx);
-        if let Some(layer) = layer {
-            let sw = 10.0 * s;
-            ui.rounded_rect(
-                (r.x + 52.0) * s,
-                (r.y + 24.0) * s,
-                sw,
-                sw,
-                RADIUS_SMALL * s,
-                col(layer.colour),
-            );
-            let ctex = layer.colour_texture.as_deref().unwrap_or("flat");
-            let rtex = layer.roughness_texture.as_deref().unwrap_or("flat");
-            let stat = format!(
-                "c {ctex}  r {rtex}  rough {:.2}{}",
-                layer.roughness,
-                if layer.muted { "  MUTED" } else { "" }
-            );
-            ui.text_left_clipped_in(
-                (r.x + 66.0) * s,
-                (r.y + 21.0) * s,
-                (r.w - 70.0) * s,
-                18.0 * s,
-                &stat,
-                FONT_SMALL * s,
-                WEIGHT_REGULAR,
-                muted,
-            );
-            let rule = format!(
-                "slope {}..{}  height {}..{}",
-                layer.slope_min_deg as i32,
-                layer.slope_max_deg as i32,
-                layer.height_min,
-                layer.height_max
-            );
-            ui.text_left_clipped_in(
-                (r.x + 52.0) * s,
-                (r.y + 36.0) * s,
-                (r.w - 58.0) * s,
-                16.0 * s,
-                &rule,
-                FONT_SMALL * s,
-                WEIGHT_REGULAR,
-                muted,
-            );
-        }
     }
-    for (action, r) in material_action_rects(l) {
+    for (action, r) in material_action_rects(l, &m) {
         let icon = match action {
             MaterialAction::Add => Some("plus"),
             MaterialAction::Auto => Some("sparkle-fill"),
@@ -3186,7 +3332,7 @@ fn draw_materials_panel(
             MaterialAction::Export => !editor.materials.is_empty(),
             _ => true,
         };
-        draw_button(ui, t, r, s, Some(&label), icon, kind, hover(r), enabled);
+        draw_button_m(ui, t, &m, r, s, Some(&label), icon, kind, hover(r), enabled);
     }
 }
 
@@ -3198,82 +3344,68 @@ fn draw_map_panel(
     pointer: Option<(f32, f32)>,
 ) {
     let t = Theme::for_mode(editor.theme);
-    let fg = col4(t.fg_default);
-    let muted = col4(t.fg_muted);
-    let border = col4(t.border_default);
-    let accent = col4(t.fg_accent);
+    let m = panel_metrics(editor, l);
     let hover = |r: Rect| pointer.map(|(x, y)| r.contains(x, y)).unwrap_or(false);
-    let p = map_panel_rect(l);
-    let pr = p.scaled(s);
-    ui.rounded_rect(
-        pr.x,
-        pr.y + 3.0 * s,
-        pr.w,
-        pr.h,
-        RADIUS_MEDIUM * s,
-        col4(t.shadow),
+    let p = map_panel_rect(l, &m);
+    let _ = primitives::floating_frame(
+        ui,
+        t,
+        &m,
+        s,
+        p.x,
+        p.y,
+        p.w,
+        p.h,
+        "image",
+        "Map viewer",
+        editor.map_view.label(),
     );
+    let prev = map_preview_rect(l, &m);
+    let pv = prev.scaled(s);
+    let border = col4(t.border_default);
+    let hair = m.border_hairline * s;
+    let preview_r = RADIUS_LARGE * s;
     ui.rounded_rect(
-        pr.x,
-        pr.y,
-        pr.w,
-        pr.h,
-        RADIUS_MEDIUM * s,
-        col4(t.panel_overlay),
-    );
-    ui.rounded_rect_outline(
-        pr.x,
-        pr.y,
-        pr.w,
-        pr.h,
-        RADIUS_MEDIUM * s,
-        BORDER_THIN * s,
+        pv.x - hair,
+        pv.y - hair,
+        pv.w + 2.0 * hair,
+        pv.h + 2.0 * hair,
+        preview_r + hair,
         border,
     );
-    ui.icon("image", (p.x + 10.0) * s, (p.y + 7.0) * s, 14.0 * s, muted);
-    ui.text_left_in(
-        (p.x + 30.0) * s,
-        (p.y + 5.0) * s,
-        18.0 * s,
-        &format!("Map viewer  {}", editor.map_view.label()),
-        FONT_SMALL * s,
-        WEIGHT_SEMIBOLD,
-        muted,
-    );
-    let prev = map_preview_rect(l);
-    let pv = prev.scaled(s);
-    ui.rect(pv.x - s, pv.y - s, pv.w + 2.0 * s, pv.h + 2.0 * s, border);
     let uv = ATLAS_MAP_SIZE / 512.0;
     ui.thumb_quad(pv.x, pv.y, pv.w, pv.h, 0.0, 0.0, uv, uv);
-    ui.rect_outline(pv.x, pv.y, pv.w, pv.h, s, border);
+    ui.rounded_rect_outline(pv.x, pv.y, pv.w, pv.h, preview_r, hair, border);
     let missing = editor.map_view.needs_erosion() && editor.heightfield.maps.erosion.is_empty();
     if missing {
         let msg = "No erosion maps yet: run Erosion to fill this map.";
-        let tw = ui.text_width_px(msg, FONT_SMALL * s, WEIGHT_SEMIBOLD);
-        let bx = pv.x + (pv.w - tw) * 0.5 - 6.0 * s;
-        let by = pv.y + pv.h * 0.5 - 10.0 * s;
-        ui.rounded_rect(
-            bx,
+        let size = m.font_small * s;
+        let tw = ui.text_width_px(msg, size, WEIGHT_SEMIBOLD);
+        let pad = m.gap_l * s;
+        let bw = (tw + 2.0 * pad).min(pv.w - 2.0 * pad);
+        let bh = m.control_height_small * s;
+        let bx = pv.x + (pv.w - bw) * 0.5;
+        let by = pv.y + (pv.h - bh) * 0.5;
+        ui.rounded_rect(bx, by, bw, bh, m.radius_pill * s, col4(t.panel_overlay));
+        ui.text_in(
+            bx + pad,
             by,
-            tw + 12.0 * s,
-            20.0 * s,
-            RADIUS_SMALL * s,
-            col4(t.bg_default),
-        );
-        ui.text_px(
-            bx + 6.0 * s,
-            by + 2.0 * s,
+            bw - 2.0 * pad,
+            bh,
             msg,
-            FONT_SMALL * s,
+            size,
             WEIGHT_SEMIBOLD,
-            muted,
+            col4(t.fg_default),
         );
     }
-    for (action, r) in map_action_rects(l) {
+    for (action, r) in map_action_rects(l, &m) {
         let selected = matches!(action, MapAction::Select(v) if v == editor.map_view);
         let label = map_action_label(action, editor);
         let icon = match action {
-            MapAction::ExportPng | MapAction::ExportPng16 => Some("download"),
+            MapAction::ExportPng | MapAction::ExportPng16 | MapAction::ExportExr => {
+                Some("download")
+            }
+            MapAction::ImportHeight => Some("upload"),
             MapAction::Close => Some("x"),
             _ => None,
         };
@@ -3282,15 +3414,14 @@ fn draw_map_panel(
         } else {
             BtnKind::Default
         };
-        draw_button(ui, t, r, s, Some(&label), icon, kind, hover(r), true);
+        draw_button_m(ui, t, &m, r, s, Some(&label), icon, kind, hover(r), true);
     }
-    let _ = fg;
-    let _ = accent;
 }
 
 #[allow(clippy::too_many_arguments)]
 /// Full-height Objects panel: object list, creation actions, editable
-/// per-object transform numbers, mesh/terrain CSG and close.
+/// per-object transform fields, mesh/terrain CSG and close. Drawn from the
+/// shared S2 primitives with metrics from the theme tokens.
 fn draw_objects_panel(
     ui: &mut UiRenderer,
     editor: &Editor,
@@ -3299,103 +3430,54 @@ fn draw_objects_panel(
     pointer: Option<(f32, f32)>,
 ) {
     let t = Theme::for_mode(editor.theme);
-    let fg = col4(t.fg_default);
-    let muted = col4(t.fg_muted);
-    let accent = col4(t.fg_accent);
-    let border = col4(t.border_default);
-    let bg_default = col4(t.bg_default);
-    let bg_inset = col4(t.bg_inset);
-    let bg_accent_muted = col4(t.bg_accent_muted);
-    let bg_neutral_muted = col4(t.bg_neutral_muted);
-    let success = col4(t.fg_success);
-    let attention = col4(t.fg_attention);
+    let m = panel_metrics(editor, l);
     let hover = |r: Rect| pointer.map(|(x, y)| r.contains(x, y)).unwrap_or(false);
 
-    let left = l.left.scaled(s);
-    ui.rect(left.x, left.y, left.w, left.h, bg_default);
-    ui.rect(left.right() - s, left.y, s, left.h, border);
-
-    // Header.
-    ui.icon("package", 12.0 * s, (l.left.y + 10.0) * s, 16.0 * s, muted);
-    ui.text_px(
-        32.0 * s,
-        (l.left.y + 9.0) * s,
+    let (cx, cy, cw, _ch) = primitives::sidebar_frame(
+        ui,
+        t,
+        &m,
+        s,
+        l.left.x,
+        l.left.y,
+        l.left.w,
+        l.left.h,
+        "package",
         "Objects",
-        FONT_TITLE_SMALL * s,
-        WEIGHT_SEMIBOLD,
-        fg,
-    );
-    ui.text_right_in(
-        (l.left.x + l.left.w - 12.0) * s,
-        (l.left.y + 9.0) * s,
-        20.0 * s,
         &format!("{} total", editor.objects.len()),
-        FONT_SMALL * s,
-        WEIGHT_REGULAR,
-        muted,
     );
 
-    // Object list.
+    // Object list: single-line ListItem rows or an EmptyState well.
     if editor.objects.is_empty() {
-        ui.text_left_clipped_in(
-            12.0 * s,
-            objects_list_top(l) * s,
-            (l.left.w - 24.0) * s,
-            21.0 * s,
+        let _ = primitives::empty_state(
+            ui,
+            t,
+            &m,
+            s,
+            cx,
+            cy,
+            cw,
+            m.control_height,
             "No objects yet. Add a box or import a mesh.",
-            FONT_SMALL * s,
-            WEIGHT_REGULAR,
-            muted,
         );
     }
-    for (name, r) in objects_list_rects(editor, l) {
-        let rr = r.scaled(s);
+    for (name, r) in objects_list_rects(editor, l, &m) {
         let selected = editor.selected_object.as_deref() == Some(name.as_str());
-        let hov = hover(r);
-        let bg = if selected {
-            bg_accent_muted
-        } else if hov {
-            bg_neutral_muted
-        } else {
-            [0.0; 4]
-        };
-        if bg[3] > 0.0 {
-            ui.rounded_rect(rr.x, rr.y, rr.w, rr.h, RADIUS_SMALL * s, bg);
-            if selected {
-                ui.rounded_rect_outline(
-                    rr.x,
-                    rr.y,
-                    rr.w,
-                    rr.h,
-                    RADIUS_SMALL * s,
-                    BORDER_THIN * s,
-                    col4(t.border_accent_muted),
-                );
-            }
-        }
-        if let Some(o) = editor.objects.iter().find(|o| o.name == name) {
-            let label = format!(
-                "{}  {}  ({:.2}, {:.2})",
+        let label = match editor.objects.iter().find(|o| o.name == name) {
+            Some(o) => format!(
+                "{}  |  {}  |  {:.2}, {:.2}",
                 o.name,
                 o.kind.as_str(),
                 o.position[0],
                 o.position[1]
-            );
-            ui.text_left_clipped_in(
-                rr.x + 8.0 * s,
-                rr.y,
-                rr.w - 16.0 * s,
-                rr.h,
-                &label,
-                FONT_SMALL * s,
-                WEIGHT_REGULAR,
-                if selected { accent } else { fg },
-            );
-        }
+            ),
+            None => name,
+        };
+        let _ = primitives::list_item(ui, t, &m, s, r.x, r.y, r.w, r.h, &label, selected, hover(r));
     }
 
     // Creation and management actions.
-    for (action, r) in objects_add_action_rects(l) {
+    for (action, r) in objects_add_action_rects(l, &m) {
         let icon = match action {
             ObjectsAction::AddBox => Some("package"),
             ObjectsAction::AddCylinder => Some("database"),
@@ -3426,164 +3508,112 @@ fn draw_objects_panel(
             _ => true,
         };
         let label = objects_action_label(action, editor);
-        draw_button(ui, t, r, s, Some(&label), icon, kind, hover(r), enabled);
+        draw_button_m(ui, t, &m, r, s, Some(&label), icon, kind, hover(r), enabled);
     }
 
-    // Name field and selection summary.
+    // Name field and transform fields.
     let selected_obj = editor
         .selected_object
         .as_ref()
         .and_then(|n| editor.objects.iter().find(|o| &o.name == n));
-    ui.text_px(
-        12.0 * s,
-        (objects_fields_title_y(l) + 6.0) * s,
-        "Name",
-        FONT_SMALL * s,
-        WEIGHT_SEMIBOLD,
-        muted,
-    );
-    let name_r = object_name_rect(l);
-    let name_rr = name_r.scaled(s);
+    let name_row = objects_fields_title_y(l, &m);
+    let _ = primitives::field_label(ui, t, &m, s, cx, name_row, cw, "Name");
+    let name_r = object_name_rect(l, &m);
     let name_editing = editor.object_name_edit.is_some();
-    ui.rounded_rect(
-        name_rr.x,
-        name_rr.y,
-        name_rr.w,
-        name_rr.h,
-        RADIUS_MEDIUM * s,
-        bg_inset,
-    );
-    ui.rounded_rect_outline(
-        name_rr.x,
-        name_rr.y,
-        name_rr.w,
-        name_rr.h,
-        RADIUS_MEDIUM * s,
-        BORDER_THIN * s,
-        if name_editing {
-            accent
-        } else if hover(name_r) && selected_obj.is_some() {
-            col4(t.border_accent_muted)
-        } else {
-            border
-        },
-    );
     let name_text = match (&editor.object_name_edit, selected_obj) {
         (Some(txt), _) => format!("{txt}_"),
         (None, Some(o)) => o.name.clone(),
         (None, None) => "Select an object".to_string(),
     };
-    ui.text_left_clipped_in(
-        name_rr.x + 7.0 * s,
-        name_rr.y,
-        name_rr.w - 14.0 * s,
-        name_rr.h,
-        &name_text,
-        FONT_SMALL * s,
-        WEIGHT_SEMIBOLD,
-        if name_editing {
-            accent
-        } else if selected_obj.is_some() {
-            fg
-        } else {
-            muted
-        },
+    let name_ctl = if name_editing {
+        primitives::Ctl::on().focus()
+    } else if hover(name_r) && selected_obj.is_some() {
+        primitives::Ctl::on().hover()
+    } else if selected_obj.is_some() {
+        primitives::Ctl::on()
+    } else {
+        primitives::Ctl::off()
+    };
+    let _ = primitives::text_field(
+        ui, t, &m, s, name_r.x, name_r.y, name_r.w, name_r.h, &name_text, name_ctl, false,
     );
 
     // Transform numbers.
-    ui.text_px(
-        12.0 * s,
-        (objects_transform_title_y(l) + 2.0) * s,
+    let _ = primitives::section(
+        ui,
+        t,
+        &m,
+        s,
+        cx,
+        objects_transform_title_y(l, &m),
+        cw,
         "Transform",
-        FONT_SMALL * s,
-        WEIGHT_SEMIBOLD,
-        muted,
+        "",
     );
     if let Some(o) = selected_obj {
-        for (field, r) in object_field_rects(l) {
-            let rr = r.scaled(s);
+        for (field, r) in object_field_rects(l, &m) {
             let editing = editor
                 .object_field_edit
                 .as_ref()
                 .map(|(f, _, _)| *f == field)
                 .unwrap_or(false);
-            ui.text_px(
-                r.x * s,
-                (r.y - 13.0) * s,
+            let _ = primitives::field_label(
+                ui,
+                t,
+                &m,
+                s,
+                r.x,
+                r.y - line_row(&m) - m.gap_xs,
+                r.w,
                 field.label(),
-                FONT_SMALL * s,
-                WEIGHT_REGULAR,
-                muted,
-            );
-            ui.rounded_rect(rr.x, rr.y, rr.w, rr.h, RADIUS_MEDIUM * s, bg_inset);
-            let outline = if editing {
-                accent
-            } else if hover(r) {
-                col4(t.border_accent_muted)
-            } else {
-                border
-            };
-            ui.rounded_rect_outline(
-                rr.x,
-                rr.y,
-                rr.w,
-                rr.h,
-                RADIUS_MEDIUM * s,
-                BORDER_THIN * s,
-                outline,
             );
             let text = match &editor.object_field_edit {
                 Some((f, txt, _)) if *f == field => format!("{txt}_"),
                 _ => field.format(field.value(o)),
             };
-            ui.text_left_clipped_in(
-                rr.x + 7.0 * s,
-                rr.y,
-                rr.w - 14.0 * s,
-                rr.h,
-                &text,
-                FONT_SMALL * s,
-                WEIGHT_SEMIBOLD,
-                if editing { accent } else { fg },
-            );
+            let ctl = if editing {
+                primitives::Ctl::on().focus()
+            } else if hover(r) {
+                primitives::Ctl::on().hover()
+            } else {
+                primitives::Ctl::on()
+            };
+            let _ = primitives::text_field(ui, t, &m, s, r.x, r.y, r.w, r.h, &text, ctl, false);
         }
     } else {
-        ui.text_left_clipped_in(
-            12.0 * s,
-            (objects_fields_y(l) + 6.0) * s,
-            (l.left.w - 24.0) * s,
-            22.0 * s,
+        let r = primitives::field_label(
+            ui,
+            t,
+            &m,
+            s,
+            cx,
+            objects_fields_y(l, &m),
+            cw,
             "Select an object to edit its transform.",
-            FONT_SMALL * s,
-            WEIGHT_REGULAR,
-            muted,
         );
+        let _ = r;
     }
 
     // CSG section.
-    ui.text_px(
-        12.0 * s,
-        (objects_csg_title_y(l) + 2.0) * s,
-        "CSG",
-        FONT_SMALL * s,
-        WEIGHT_SEMIBOLD,
-        muted,
-    );
-    ui.text_right_in(
-        (l.left.x + l.left.w - 12.0) * s,
-        (objects_csg_title_y(l) + 2.0) * s,
-        18.0 * s,
-        "A = selected, B = target",
-        FONT_SMALL * s,
-        WEIGHT_REGULAR,
-        muted,
-    );
-    let target_rect = objects_csg_target_rect(l);
-    let target_label = objects_action_label(ObjectsAction::CsgCycleTarget, editor);
-    let has_target = effective_csg_target(editor).is_some();
-    draw_button(
+    let csg_y = primitives::section(
         ui,
         t,
+        &m,
+        s,
+        cx,
+        objects_csg_title_y(l, &m),
+        cw,
+        "CSG",
+        "A = selected, B = target",
+    );
+    let _ = csg_y;
+    let target_rect = objects_csg_target_rect(l, &m);
+    let target_label = objects_action_label(ObjectsAction::CsgCycleTarget, editor);
+    let has_target = effective_csg_target(editor).is_some();
+    draw_button_m(
+        ui,
+        t,
+        &m,
         target_rect,
         s,
         Some(&target_label),
@@ -3596,25 +3626,26 @@ fn draw_objects_panel(
         hover(target_rect),
         editor.selected_object.is_some(),
     );
-    for (action, r) in objects_csg_rects(l) {
-        let enabled = editor.selected_object.is_some();
-        draw_button(
+    for (action, r) in objects_csg_rects(l, &m) {
+        draw_button_m(
             ui,
             t,
+            &m,
             r,
             s,
             Some(&objects_action_label(action, editor)),
             None,
             BtnKind::Default,
             hover(r),
-            enabled,
+            editor.selected_object.is_some(),
         );
     }
 
-    let close = objects_close_rect(l);
-    draw_button(
+    let close = objects_close_rect(l, &m);
+    draw_button_m(
         ui,
         t,
+        &m,
         close,
         s,
         Some("Close objects"),
@@ -3625,21 +3656,16 @@ fn draw_objects_panel(
     );
 
     // Status line.
-    ui.disc(
-        14.0 * s,
-        (l.left.bottom() - 16.0) * s,
-        3.0 * s,
-        if editor.dirty { attention } else { success },
-    );
-    ui.text_left_clipped_in(
-        22.0 * s,
-        (l.left.bottom() - 26.0) * s,
-        (l.left.w - 34.0) * s,
-        20.0 * s,
+    primitives::status_item(
+        ui,
+        t,
+        &m,
+        s,
+        cx,
+        objects_status_y(l, &m),
+        cw,
+        panel_status_h(&m),
         &editor.status,
-        FONT_SMALL * s,
-        WEIGHT_REGULAR,
-        muted,
     );
 }
 
@@ -3748,59 +3774,32 @@ fn draw_ui(
         draw_map_panel(ui, editor, l, s, pointer);
     }
     if !editor.objects_panel_visible() && !editor.show_materials_panel && !editor.show_map_panel {
-        // S2 overlay panel: Masks / Splats.
-        let mp = mask_panel_rect(l);
-        let mpr = mp.scaled(s);
-        ui.rounded_rect(
-            mpr.x,
-            mpr.y + 3.0 * s,
-            mpr.w,
-            mpr.h,
-            RADIUS_MEDIUM * s,
-            col4(t.shadow),
-        );
-        ui.rounded_rect(
-            mpr.x,
-            mpr.y,
-            mpr.w,
-            mpr.h,
-            RADIUS_MEDIUM * s,
-            col4(t.panel_overlay),
-        );
-        ui.rounded_rect_outline(
-            mpr.x,
-            mpr.y,
-            mpr.w,
-            mpr.h,
-            RADIUS_MEDIUM * s,
-            BORDER_THIN * s,
-            border,
-        );
-        ui.icon(
+        let pm = panel_metrics(editor, l);
+        // S2 floating panel: Masks / Splats.
+        let mp = mask_panel_rect(l, &pm);
+        let _ = primitives::floating_frame(
+            ui,
+            t,
+            &pm,
+            s,
+            mp.x,
+            mp.y,
+            mp.w,
+            mp.h,
             "paintbrush",
-            (mp.x + 10.0) * s,
-            (mp.y + 7.0) * s,
-            14.0 * s,
-            muted,
-        );
-        ui.text_left_in(
-            (mp.x + 30.0) * s,
-            (mp.y + 5.0) * s,
-            18.0 * s,
             "Masks and splats",
-            FONT_SMALL * s,
-            WEIGHT_SEMIBOLD,
-            muted,
+            "",
         );
-        for (action, r) in mask_action_rects(l) {
+        for (action, r) in mask_action_rects(l, &pm) {
             let active = matches!(
                 action,
                 MaskAction::CycleView | MaskAction::CycleMask | MaskAction::CycleMaterial
             );
             let label = mask_action_label(action, editor);
-            draw_button(
+            draw_button_m(
                 ui,
                 t,
+                &pm,
                 r,
                 s,
                 Some(&label),
@@ -3815,84 +3814,36 @@ fn draw_ui(
             );
         }
 
-        // S2 overlay panel: Colour / Texture.
-        let cp = colour_panel_rect(l);
-        let cpr = cp.scaled(s);
-        ui.rounded_rect(
-            cpr.x,
-            cpr.y + 3.0 * s,
-            cpr.w,
-            cpr.h,
-            RADIUS_MEDIUM * s,
-            col4(t.shadow),
-        );
-        ui.rounded_rect(
-            cpr.x,
-            cpr.y,
-            cpr.w,
-            cpr.h,
-            RADIUS_MEDIUM * s,
-            col4(t.panel_overlay),
-        );
-        ui.rounded_rect_outline(
-            cpr.x,
-            cpr.y,
-            cpr.w,
-            cpr.h,
-            RADIUS_MEDIUM * s,
-            BORDER_THIN * s,
-            border,
-        );
-        ui.icon(
-            "image",
-            (cp.x + 10.0) * s,
-            (cp.y + 7.0) * s,
-            14.0 * s,
-            muted,
-        );
-        let colour_stat = format!(
-            "rough {:.2}  layers {}",
+        // S2 floating panel: Colour / Texture.
+        let cp = colour_panel_rect(l, &pm);
+        let colour_note = format!(
+            "rough {:.2} | {} layers",
             editor.albedo.roughness.base,
             editor.albedo.layers.len()
         );
-        let stat_size = FONT_SMALL * s;
-        let stat_w = ui.text_width_px(&colour_stat, stat_size, WEIGHT_REGULAR);
-        let title_max = (cp.w - 48.0 - stat_w).max(30.0);
-        let colour_title = if title_max >= 120.0 {
-            "Colour and texture"
-        } else {
-            "Colour"
-        };
-        ui.text_left_clipped_in(
-            (cp.x + 30.0) * s,
-            (cp.y + 5.0) * s,
-            title_max * s,
-            18.0 * s,
-            colour_title,
-            FONT_SMALL * s,
-            WEIGHT_SEMIBOLD,
-            muted,
+        let _ = primitives::floating_frame(
+            ui,
+            t,
+            &pm,
+            s,
+            cp.x,
+            cp.y,
+            cp.w,
+            cp.h,
+            "image",
+            "Colour and texture",
+            &colour_note,
         );
-        if stat_w < cp.w - 120.0 {
-            ui.text_right_in(
-                (cp.right() - 10.0) * s,
-                (cp.y + 5.0) * s,
-                18.0 * s,
-                &colour_stat,
-                stat_size,
-                WEIGHT_REGULAR,
-                muted,
-            );
-        }
-        for (action, r) in colour_action_rects(l) {
+        for (action, r) in colour_action_rects(l, &pm) {
             let active = matches!(
                 action,
                 ColourAction::CycleLayer | ColourAction::CycleBlend | ColourAction::CycleTexture
             );
             let label = colour_action_label(action, editor);
-            draw_button(
+            draw_button_m(
                 ui,
                 t,
+                &pm,
                 r,
                 s,
                 Some(&label),
@@ -4513,104 +4464,10 @@ fn draw_ui(
         lx += 12.0 * s + tw + 14.0 * s;
     }
 
-    // Modal dialog (S2 dialog: large radius 10px, backdrop, inset text field).
-    if let Some(m) = modal {
-        ui.rect(0.0, 0.0, l.w * s, l.h * s, col4(t.overlay_backdrop));
-        let bw = 560.0_f32.min(l.w - 80.0);
-        let bh = 148.0;
-        let bx = (l.w - bw) * 0.5;
-        let by = (l.h - bh) * 0.5;
-        let br = Rect {
-            x: bx,
-            y: by,
-            w: bw,
-            h: bh,
-        }
-        .scaled(s);
-        ui.rounded_rect(
-            br.x,
-            br.y + 4.0 * s,
-            br.w,
-            br.h,
-            RADIUS_LARGE * s,
-            col4(t.shadow),
-        );
-        ui.rounded_rect(br.x, br.y, br.w, br.h, RADIUS_LARGE * s, bg_default);
-        ui.rounded_rect_outline(
-            br.x,
-            br.y,
-            br.w,
-            br.h,
-            RADIUS_LARGE * s,
-            BORDER_THIN * s,
-            border,
-        );
-        let title = match m.kind {
-            ModalKind::Open => "Open project",
-            ModalKind::Save => "Save project",
-            ModalKind::ImportObj => "Import OBJ (path)",
-            ModalKind::ImportStl => "Import STL (path)",
-            ModalKind::ImportGltf => "Import glTF/GLB (path)",
-            ModalKind::ExportGltf => "Export glTF (path)",
-            ModalKind::ExportGlb => "Export GLB (path)",
-            ModalKind::ImportRiver => "Import river path (file)",
-            ModalKind::ExportMap => "Export map PNG (path)",
-            ModalKind::ExportMap16 => "Export map PNG16 (path)",
-            ModalKind::Render => "Render PNG (path)",
-            ModalKind::Export => "Export OBJ (path)",
-        };
-        ui.text_left_in(
-            (bx + 24.0) * s,
-            (by + 16.0) * s,
-            24.0 * s,
-            title,
-            FONT_TITLE_SMALL * s,
-            WEIGHT_SEMIBOLD,
-            fg,
-        );
-        let field = Rect {
-            x: bx + 24.0,
-            y: by + 52.0,
-            w: bw - 48.0,
-            h: 34.0,
-        }
-        .scaled(s);
-        ui.rounded_rect(
-            field.x,
-            field.y,
-            field.w,
-            field.h,
-            RADIUS_MEDIUM * s,
-            bg_inset,
-        );
-        ui.rounded_rect_outline(
-            field.x,
-            field.y,
-            field.w,
-            field.h,
-            RADIUS_MEDIUM * s,
-            BORDER_THIN * s,
-            accent,
-        );
-        ui.text_left_clipped_in(
-            field.x + 10.0 * s,
-            field.y,
-            field.w - 20.0 * s,
-            field.h,
-            &format!("{}_", m.text),
-            FONT_BODY * s,
-            WEIGHT_REGULAR,
-            fg,
-        );
-        ui.text_left_in(
-            (bx + 24.0) * s,
-            (by + 102.0) * s,
-            20.0 * s,
-            "Enter: confirm   Esc: cancel",
-            FONT_SMALL * s,
-            WEIGHT_REGULAR,
-            muted,
-        );
+    // Modal dialog: shared path_dialog primitive (DialogFrame + TextField).
+    if let Some(mdl) = modal {
+        let dm = Metrics::comfortable();
+        let _ = primitives::path_dialog(ui, t, &dm, s, l.w, l.h, modal_title(mdl.kind), &mdl.text);
     }
 }
 
@@ -5074,6 +4931,7 @@ struct Args {
     materials_panel: bool,
     map_panel: bool,
     map_view: Option<String>,
+    modal: Option<String>,
     select_material: Option<String>,
     prompt_panel: bool,
     prompt: Option<String>,
@@ -5115,6 +4973,7 @@ fn parse_args_from(argv: &[String]) -> Result<Args, String> {
         materials_panel: false,
         map_panel: false,
         map_view: None,
+        modal: None,
         select_material: None,
         prompt_panel: false,
         prompt: None,
@@ -5194,6 +5053,7 @@ fn parse_args_from(argv: &[String]) -> Result<Args, String> {
             "--materials-panel" => args.materials_panel = true,
             "--map-panel" => args.map_panel = true,
             "--map-view" => args.map_view = Some(it.next().ok_or("--map-view needs a name")?),
+            "--modal" => args.modal = Some(it.next().ok_or("--modal needs a dialog name")?),
             "--select-material" => {
                 args.select_material = Some(it.next().ok_or("--select-material needs a name")?)
             }
@@ -5444,6 +5304,13 @@ fn run_snapshot(args: &Args, out: &Path) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     let mut ui = UiRenderer::new(&device, &queue, format);
     let l = layout(args.width as f32, args.height as f32);
+    let modal = match &args.modal {
+        Some(name) => match modal_dialog_kind(name) {
+            Some(dk) => Some(modal_for_kind(dk, editor.file_path.as_deref())),
+            None => return Err(format!("unknown --modal dialog '{name}'")),
+        },
+        None => None,
+    };
     let (target_tex, target_view) = create_offscreen_target(&device, args.width, args.height);
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
         label: Some("snapshot encoder"),
@@ -5462,7 +5329,7 @@ fn run_snapshot(args: &Args, out: &Path) -> Result<(), String> {
         (0.0, 0.0),
         None,
         &DragState::None,
-        None,
+        modal.as_ref(),
         &mut uploaded_rev,
         &mut thumb_key,
         &mut encoder,
@@ -5933,6 +5800,17 @@ impl WindowState {
                     Err(e) => self.editor.status = format!("Export failed: {e}"),
                 }
             }
+            ModalKind::ExportMapExr => match self.editor.export_map_exr(path) {
+                Ok(summary) => self.editor.status = summary,
+                Err(e) => self.editor.status = format!("Export failed: {e}"),
+            },
+            ModalKind::ImportHeight => match self.editor.import_heightfield_file(path) {
+                Ok((w, h)) => {
+                    self.editor.status =
+                        format!("Imported heightfield {w}x{h} from {}", path.display())
+                }
+                Err(e) => self.editor.status = format!("Import failed: {e}"),
+            },
             ModalKind::Render => match self.editor.render_png(path, 1280, 800) {
                 Ok(()) => self.editor.status = format!("Rendered {}", path.display()),
                 Err(e) => self.editor.status = format!("Render failed: {e}"),
@@ -5947,44 +5825,7 @@ impl WindowState {
     /// Fallback text-path modal state for a file action (Shift-click or
     /// `TERRANE_FILE_DIALOG=text`).
     fn modal_for(&self, dk: DialogKind) -> Modal {
-        let current = self.editor.file_path.as_ref();
-        let parent = current
-            .and_then(|p| p.parent())
-            .filter(|p| !p.as_os_str().is_empty());
-        let in_dir = |name: &str| -> String {
-            parent
-                .map(|d| d.join(name).display().to_string())
-                .unwrap_or_else(|| name.to_string())
-        };
-        let kind = dialog_kind_to_modal(dk);
-        let text = match dk {
-            DialogKind::OpenProject | DialogKind::SaveProject => current
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|| "project.terrane".to_string()),
-            DialogKind::ImportObj => in_dir("model.obj"),
-            DialogKind::ImportStl => in_dir("model.stl"),
-            DialogKind::ImportGltf => in_dir("model.gltf"),
-            DialogKind::ExportGltf => current
-                .map(|p| p.with_extension("gltf").display().to_string())
-                .unwrap_or_else(|| "scene.gltf".to_string()),
-            DialogKind::ExportGlb => current
-                .map(|p| p.with_extension("glb").display().to_string())
-                .unwrap_or_else(|| "scene.glb".to_string()),
-            DialogKind::ImportRiver => in_dir("river.json"),
-            DialogKind::ExportMap => current
-                .map(|p| p.with_extension("map.png").display().to_string())
-                .unwrap_or_else(|| "map.png".to_string()),
-            DialogKind::ExportMap16 => current
-                .map(|p| p.with_extension("map16.png").display().to_string())
-                .unwrap_or_else(|| "map16.png".to_string()),
-            DialogKind::RenderPng => current
-                .map(|p| p.with_extension("png").display().to_string())
-                .unwrap_or_else(|| "render.png".to_string()),
-            DialogKind::ExportObj => current
-                .map(|p| p.with_extension("obj").display().to_string())
-                .unwrap_or_else(|| "terrain.obj".to_string()),
-        };
-        Modal { kind, text }
+        modal_for_kind(dk, self.editor.file_path.as_deref())
     }
 
     /// Open a native OS dialog for `dk`, or the text-path fallback when Shift
@@ -6428,6 +6269,14 @@ impl WindowState {
             }
             MapAction::ExportPng16 => {
                 self.begin_file_dialog(DialogKind::ExportMap16);
+                return;
+            }
+            MapAction::ExportExr => {
+                self.begin_file_dialog(DialogKind::ExportMapExr);
+                return;
+            }
+            MapAction::ImportHeight => {
+                self.begin_file_dialog(DialogKind::ImportHeight);
                 return;
             }
             MapAction::Close => {
@@ -7298,6 +7147,17 @@ impl ApplicationHandler for App {
         };
         let preview_scale = if self.args.smoke { 0.5 } else { 1.0 };
         let refine_stage = 2;
+        let initial_modal = match &self.args.modal {
+            Some(name) => match modal_dialog_kind(name) {
+                Some(dk) => Some(modal_for_kind(dk, editor.file_path.as_deref())),
+                None => {
+                    eprintln!("error: unknown --modal dialog '{name}'");
+                    event_loop.exit();
+                    return;
+                }
+            },
+            None => None,
+        };
         self.state = Some(WindowState {
             window: window.clone(),
             surface,
@@ -7310,7 +7170,7 @@ impl ApplicationHandler for App {
             graph_pan: (0.0, 0.0),
             pointer: None,
             drag: DragState::None,
-            modal: None,
+            modal: initial_modal,
             last_uploaded_rev: u64::MAX,
             thumb_key: (u64::MAX, false, false, editor::MapView::Flow),
             preview_scale,
@@ -7492,7 +7352,7 @@ Usage:\n  terrane-app [options]\n\n\
 Options:\n  --open PATH          Open a .terrane project at startup\n  --width N            Window or snapshot width (default {DEFAULT_W})\n  --height N           Window or snapshot height (default {DEFAULT_H})\n  --backend NAME       auto, vulkan or gl (default auto)\n  --theme NAME         light or dark Spectrum 2 UI theme (default dark)\n  --snapshot PATH      Render the editor UI offscreen to a PNG and exit
   --render-out PATH    Headless: render the project terrain to a PNG and exit (size from --width/--height)
   --export-obj PATH    Headless: export the project terrain (and objects) as OBJ and exit
-  --max-vertices N     Vertex budget for --export-obj (default 750000)\n  --select ID          Select a graph node in snapshot mode\n  --tool NAME          orbit, raise, lower, smooth, flatten, mask, splat, river, road, object or protect\n  --view NAME          terrain, mask, splat, texture, river, road or objects viewport view\n  --mask-name NAME     Active mask layer for mask view and painting\n  --material NAME      Active splat material for assignment and painting\n  --colour-layer NAME  Active albedo layer in the Colour panel (Texture view)\n  --select-object NAME Select a mesh object and show its viewport outline\n  --objects-panel      Show the Objects panel in the left panel (snapshot or window)\n  --materials-panel    Show the Material layers panel in the left panel\n  --select-material NAME Select a material layer for the Material layers panel\n  --map-panel          Show the Map viewer panel (flow, sediment, erosion, deposition, wetness, normal, height, shaded)\n  --map-view NAME      Map shown in the Map viewer (default flow)\n  --prompt-panel       Show the Prompt panel in the left panel (snapshot or window)\n  --prompt TEXT        Type TEXT in the Prompt panel and propose a plan (offline by default)\n  --prompt-seed N      Seed for the Prompt proposal (default 7)\n  --prompt-model-endpoint URL  Explicit loopback OpenAI-compatible endpoint for the Prompt panel\n  --prompt-model NAME  Model name sent to the Prompt endpoint (default local-model)\n  --bench-preview      Benchmark the offscreen preview path and exit\n  --frames N           Frame count for --smoke or --bench-preview\n  --smoke              Open the window, render a few frames, test brush/undo, exit\n  --version            Print the version\n  --help               Print this help\n\n\
+  --max-vertices N     Vertex budget for --export-obj (default 750000)\n  --select ID          Select a graph node in snapshot mode\n  --tool NAME          orbit, raise, lower, smooth, flatten, mask, splat, river, road, object or protect\n  --view NAME          terrain, mask, splat, texture, river, road or objects viewport view\n  --mask-name NAME     Active mask layer for mask view and painting\n  --material NAME      Active splat material for assignment and painting\n  --colour-layer NAME  Active albedo layer in the Colour panel (Texture view)\n  --select-object NAME Select a mesh object and show its viewport outline\n  --objects-panel      Show the Objects panel in the left panel (snapshot or window)\n  --materials-panel    Show the Material layers panel in the left panel\n  --select-material NAME Select a material layer for the Material layers panel\n  --map-panel          Show the Map viewer panel (flow, sediment, erosion, deposition, wetness, normal, height, shaded)\n  --map-view NAME      Map shown in the Map viewer (default flow)\n  --modal NAME         Open a path dialog in snapshot or window mode: open, save, import-obj, import-stl, import-gltf, export-gltf, export-glb, import-river, export-map, export-map16, export-map-exr, render or export-obj\n  --prompt-panel       Show the Prompt panel in the left panel (snapshot or window)\n  --prompt TEXT        Type TEXT in the Prompt panel and propose a plan (offline by default)\n  --prompt-seed N      Seed for the Prompt proposal (default 7)\n  --prompt-model-endpoint URL  Explicit loopback OpenAI-compatible endpoint for the Prompt panel\n  --prompt-model NAME  Model name sent to the Prompt endpoint (default local-model)\n  --bench-preview      Benchmark the offscreen preview path and exit\n  --frames N           Frame count for --smoke or --bench-preview\n  --smoke              Open the window, render a few frames, test brush/undo, exit\n  --version            Print the version\n  --help               Print this help\n\n\
 Controls:\n  Right-drag orbit, Shift+right-drag pan, wheel zoom, 1-7 tools, V cycles view\n  Left-drag paints height, mask or splat with the active brush, or orbits with Orbit\n  Graph: drag nodes, drag from a port to a port to connect, right-click a link to delete\n  Ctrl+Z undo, Ctrl+Shift+Z / Ctrl+Y redo, Ctrl+S save, Ctrl+O open, Ctrl+N new\n  G evaluate graph, M colour/shaded, R reset camera, Delete removes selected node\n  Ctrl+Shift+T toggles the Spectrum 2 light/dark theme"
     );
 }
@@ -7595,18 +7455,19 @@ mod tests {
                 assert!(r.x >= l.left.x && r.right() <= l.left.right());
                 assert!(r.y >= l.left.y && r.bottom() <= l.left.bottom());
             }
-            let mp = mask_panel_rect(&l);
+            let tm = Metrics::comfortable();
+            let mp = mask_panel_rect(&l, &tm);
             assert!(mp.x >= l.viewport.x && mp.right() <= l.viewport.right());
             assert!(mp.y >= l.viewport.y && mp.bottom() <= l.viewport.bottom());
-            for (_, r) in mask_action_rects(&l) {
+            for (_, r) in mask_action_rects(&l, &tm) {
                 assert!(r.x >= mp.x && r.right() <= mp.right());
                 assert!(r.y >= mp.y && r.bottom() <= mp.bottom());
             }
-            let cp = colour_panel_rect(&l);
+            let cp = colour_panel_rect(&l, &tm);
             assert!(cp.x >= l.viewport.x && cp.right() <= l.viewport.right());
             assert!(cp.y >= mp.bottom());
             assert!(cp.y >= l.viewport.y && cp.bottom() <= l.viewport.bottom());
-            for (_, r) in colour_action_rects(&l) {
+            for (_, r) in colour_action_rects(&l, &tm) {
                 assert!(r.x >= cp.x && r.right() <= cp.right());
                 assert!(r.y >= cp.y && r.bottom() <= cp.bottom());
             }
@@ -7617,34 +7478,175 @@ mod tests {
             let ed = Editor::new_default();
             let mut ed = ed;
             ed.tool = Tool::Road;
+            // The objects panel uses compact metrics below 720 px height.
+            let om = panel_metrics(&ed, &l);
             for row in carve_rows(&ed, &l) {
                 assert!(row.minus.y >= l.left.y && row.minus.bottom() <= l.left.bottom());
                 assert!(row.plus.y >= l.left.y && row.plus.bottom() <= l.left.bottom());
             }
-            for (_, r) in objects_add_action_rects(&l)
+            for (_, r) in objects_add_action_rects(&l, &om)
                 .into_iter()
-                .chain(objects_csg_rects(&l))
+                .chain(objects_csg_rects(&l, &om))
                 .chain(
-                    object_field_rects(&l)
+                    object_field_rects(&l, &om)
                         .into_iter()
                         .map(|(_, r)| (ObjectsAction::Close, r)),
                 )
                 .chain(std::iter::once((
                     ObjectsAction::Close,
-                    objects_close_rect(&l),
+                    objects_close_rect(&l, &om),
                 )))
                 .chain(std::iter::once((
                     ObjectsAction::CsgCycleTarget,
-                    objects_csg_target_rect(&l),
+                    objects_csg_target_rect(&l, &om),
                 )))
             {
                 assert!(r.x >= l.left.x && r.right() <= l.left.right());
                 assert!(r.y >= l.left.y && r.bottom() <= l.left.bottom());
             }
             ed.add_primitive("box").unwrap();
-            for (_, r) in objects_list_rects(&ed, &l) {
+            for (_, r) in objects_list_rects(&ed, &l, &om) {
                 assert!(r.x >= l.left.x && r.right() <= l.left.right());
                 assert!(r.y >= l.left.y && r.bottom() <= l.left.bottom());
+            }
+        }
+    }
+
+    #[test]
+    fn modal_flag_opens_export_dialogs_and_exr_kind_maps_to_a_path_dialog() {
+        let args = parse_args_from(&["--modal".into(), "export-map-exr".into()]).unwrap();
+        assert_eq!(args.modal.as_deref(), Some("export-map-exr"));
+        assert_eq!(
+            modal_dialog_kind("export-map-exr"),
+            Some(DialogKind::ExportMapExr)
+        );
+        assert_eq!(
+            modal_dialog_kind("export-map16"),
+            Some(DialogKind::ExportMap16)
+        );
+        assert_eq!(modal_dialog_kind("export-map"), Some(DialogKind::ExportMap));
+        assert_eq!(modal_dialog_kind("bogus"), None);
+        let m = modal_for_kind(DialogKind::ExportMapExr, None);
+        assert_eq!(m.kind, ModalKind::ExportMapExr);
+        assert_eq!(m.text, "map.exr");
+        assert_eq!(
+            modal_title(ModalKind::ExportMapExr),
+            "Export map EXR (path)"
+        );
+        let m = modal_for_kind(
+            DialogKind::ExportMapExr,
+            Some(Path::new("/work/valley.terrane")),
+        );
+        assert_eq!(m.text, "/work/valley.map.exr");
+        assert_eq!(
+            dialog::suggested_name(
+                DialogKind::ExportMapExr,
+                Some(Path::new("/work/valley.terrane"))
+            ),
+            "valley-map.exr"
+        );
+        assert_eq!(
+            dialog::suggested_name(DialogKind::ExportMapExr, None),
+            "map.exr"
+        );
+    }
+
+    #[test]
+    fn panels_fit_without_overlap_at_min_and_default_sizes() {
+        let ed = Editor::new_default();
+        for (w, h) in [(MIN_W, MIN_H), (DEFAULT_W as f32, DEFAULT_H as f32)] {
+            let l = layout(w, h);
+            for density in [Density::Comfortable, Density::Compact] {
+                let mut e = Editor::new_default();
+                e.density = density;
+                let tm = panel_metrics(&e, &l);
+                // Docked objects panel: every control inside the panel and the
+                // CSG row never collides with the close button or status row.
+                let mut rects: Vec<Rect> = Vec::new();
+                for (_, r) in objects_add_action_rects(&l, &tm) {
+                    rects.push(r);
+                }
+                for (_, r) in objects_csg_rects(&l, &tm) {
+                    rects.push(r);
+                }
+                rects.push(objects_close_rect(&l, &tm));
+                rects.push(objects_csg_target_rect(&l, &tm));
+                rects.push(object_name_rect(&l, &tm));
+                for (_, r) in object_field_rects(&l, &tm) {
+                    rects.push(r);
+                }
+                for (i, a) in rects.iter().enumerate() {
+                    assert!(
+                        a.x >= l.left.x && a.right() <= l.left.right(),
+                        "{w}x{h} {density:?}: rect {i} leaves the left panel"
+                    );
+                    assert!(
+                        a.y >= l.left.y && a.bottom() <= l.left.bottom(),
+                        "{w}x{h} {density:?}: rect {i} leaves the left panel vertically"
+                    );
+                    for b in rects.iter().skip(i + 1) {
+                        let overlap = a.x < b.right()
+                            && b.x < a.right()
+                            && a.y < b.bottom()
+                            && b.y < a.bottom();
+                        assert!(
+                            !overlap,
+                            "{w}x{h} {density:?}: objects panel controls overlap: {a:?} {b:?}"
+                        );
+                    }
+                }
+                // Material rows never overlap each other or the action grid.
+                let mut mats: Vec<Rect> = material_list_rects(&ed, &l, &tm)
+                    .into_iter()
+                    .map(|(_, _, r)| r)
+                    .collect();
+                for (_, r) in material_action_rects(&l, &tm) {
+                    mats.push(r);
+                }
+                for (i, a) in mats.iter().enumerate() {
+                    assert!(
+                        a.y >= l.left.y && a.bottom() <= l.left.bottom(),
+                        "{w}x{h} {density:?}: material rect {i} leaves the panel"
+                    );
+                    for b in mats.iter().skip(i + 1) {
+                        let overlap = a.x < b.right()
+                            && b.x < a.right()
+                            && a.y < b.bottom()
+                            && b.y < a.bottom();
+                        assert!(
+                            !overlap,
+                            "{w}x{h} {density:?}: material rows overlap: {a:?} {b:?}"
+                        );
+                    }
+                }
+                // Floating mask, colour and map panels stay inside the viewport
+                // and never overlap each other.
+                let mp = mask_panel_rect(&l, &tm);
+                let cp = colour_panel_rect(&l, &tm);
+                let map = map_panel_rect(&l, &tm);
+                for r in [mp, cp, map] {
+                    assert!(
+                        r.x >= l.viewport.x && r.right() <= l.viewport.right(),
+                        "{w}x{h} {density:?}: floating panel outside viewport"
+                    );
+                    assert!(
+                        r.y >= l.viewport.y && r.bottom() <= l.viewport.bottom(),
+                        "{w}x{h} {density:?}: floating panel outside viewport vertically"
+                    );
+                }
+                assert!(
+                    cp.y >= mp.bottom(),
+                    "{w}x{h} {density:?}: colour overlaps mask"
+                );
+                let floating: Vec<Rect> = mask_action_rects(&l, &tm)
+                    .into_iter()
+                    .map(|(_, r)| r)
+                    .chain(colour_action_rects(&l, &tm).into_iter().map(|(_, r)| r))
+                    .chain(map_action_rects(&l, &tm).into_iter().map(|(_, r)| r))
+                    .collect();
+                for r in floating {
+                    assert!(r.w > 0.0 && r.h > 0.0);
+                }
             }
         }
     }
@@ -7686,6 +7688,7 @@ mod tests {
             materials_panel: false,
             map_panel: false,
             map_view: None,
+            modal: None,
             select_material: None,
             prompt_panel: false,
             prompt: None,
@@ -7759,6 +7762,7 @@ mod tests {
             materials_panel: false,
             map_panel: false,
             map_view: None,
+            modal: None,
             select_material: None,
             prompt_panel: false,
             prompt: None,
@@ -7813,6 +7817,7 @@ mod tests {
             materials_panel: false,
             map_panel: false,
             map_view: None,
+            modal: None,
             select_material: None,
             prompt_panel: false,
             prompt: Some("snowy mountain ridge with a river valley".into()),
@@ -7941,17 +7946,18 @@ mod tests {
     #[test]
     fn full_node_palette_fits_at_min_width_and_above_selection_panel() {
         let l = layout(MIN_W, MIN_H);
+        let tm = Metrics::comfortable();
         // Objects panel controls must not overlap at the minimum height.
         let mut all: Vec<Rect> = Vec::new();
-        for (_, r) in objects_add_action_rects(&l) {
+        for (_, r) in objects_add_action_rects(&l, &tm) {
             all.push(r);
         }
-        for (_, r) in objects_csg_rects(&l) {
+        for (_, r) in objects_csg_rects(&l, &tm) {
             all.push(r);
         }
-        all.push(objects_close_rect(&l));
-        all.push(objects_csg_target_rect(&l));
-        all.push(object_name_rect(&l));
+        all.push(objects_close_rect(&l, &tm));
+        all.push(objects_csg_target_rect(&l, &tm));
+        all.push(object_name_rect(&l, &tm));
         for pair in all.iter().enumerate() {
             for other in all.iter().skip(pair.0 + 1) {
                 let overlap = pair.1.x < other.right()
@@ -8144,6 +8150,7 @@ mod tests {
             materials_panel: true,
             map_panel: true,
             map_view: Some("sediment".into()),
+            modal: None,
             select_material: Some(added.clone()),
             prompt_panel: false,
             prompt: None,
@@ -8176,21 +8183,22 @@ mod tests {
         for (w, h) in [(MIN_W, MIN_H), (DEFAULT_W as f32, DEFAULT_H as f32)] {
             let l = layout(w, h);
             let ed = &loaded;
-            for (_, _, r) in material_list_rects(ed, &l) {
+            let tm = panel_metrics(ed, &l);
+            for (_, _, r) in material_list_rects(ed, &l, &tm) {
                 assert!(r.x >= l.left.x && r.right() <= l.left.right());
                 assert!(r.y >= l.left.y && r.bottom() <= l.left.bottom());
             }
-            for (_, r) in material_action_rects(&l) {
+            for (_, r) in material_action_rects(&l, &tm) {
                 assert!(r.x >= l.left.x && r.right() <= l.left.right());
                 assert!(r.y >= l.left.y && r.bottom() <= l.left.bottom());
             }
-            let mp = map_panel_rect(&l);
+            let mp = map_panel_rect(&l, &tm);
             assert!(mp.x >= l.viewport.x && mp.right() <= l.viewport.right());
             assert!(mp.y >= l.viewport.y && mp.bottom() <= l.viewport.bottom());
-            let prev = map_preview_rect(&l);
+            let prev = map_preview_rect(&l, &tm);
             assert!(prev.x >= mp.x && prev.right() <= mp.right());
             assert!(prev.y >= mp.y && prev.bottom() <= mp.bottom());
-            for (_, r) in map_action_rects(&l) {
+            for (_, r) in map_action_rects(&l, &tm) {
                 assert!(r.x >= mp.x && r.right() <= mp.right());
                 assert!(r.y >= mp.y && r.bottom() <= mp.bottom());
             }
