@@ -1,22 +1,22 @@
 {
   "app": "terrane-web",
-  "checkedAt": "2026-12-29T01:10:38.937Z",
+  "checkedAt": "2026-12-29T03:39:52.400Z",
   "node": "v24.22.1",
   "platform": "linux x64",
   "browser": "chromium 161.0.8219.4",
-  "passed": 82,
+  "passed": 98,
   "failed": 0,
-  "total": 82,
+  "total": 98,
   "results": [
     {
       "name": "boot: terrane-core 1.4.0 in WebAssembly, WebGL 2, 256×256 opening terrain",
       "ok": true,
-      "detail": "core 1.4.0, wasm 1525604 bytes, WebGL 2, 256×256, cells 65536"
+      "detail": "core 1.4.0, wasm 1742835 bytes, WebGL 2, 256×256, cells 65536"
     },
     {
       "name": "status line names solver version, grid, renderer backend and limits",
       "ok": true,
-      "detail": "Terrane core 1.4.0 (wasm32) grid 256×256 (65,536 cells) renderer WebGL 2 local save (slot 'Slot 1'): pending… cells 65,536 min 0.000 max 1.000 mean 0.473 step – ms limits: grid 64–4096 (8192 refused by the 1,024 MiB resident plan; the last "
+      "detail": "Terrane core 1.4.0 (wasm32) grid 256×256 (65,536 cells) renderer WebGL 2 local save (slot 'Slot 1'): saving… cells 65,536 min 0.000 max 1.000 mean 0.473 step – ms limits: grid 64–4096 (8192 refused by the 1,024 MiB resident plan; the last e"
     },
     {
       "name": "terrain viewport draws real pixels",
@@ -26,22 +26,22 @@
     {
       "name": "preset generator: island at 128² with seed 21",
       "ok": true,
-      "detail": "grid 128×128, cells 16384, mean 0.2121, 23 ms"
+      "detail": "grid 128×128, cells 16384, mean 0.2121, 26 ms"
     },
     {
       "name": "custom generator: ridged fBm at 128²",
       "ok": true,
-      "detail": "mean 0.4483, min 0.048, max 0.914, 3 ms"
+      "detail": "mean 0.4483, min 0.048, max 0.914, 29 ms"
     },
     {
       "name": "alpine preset restored at 256²",
       "ok": true,
-      "detail": "49 ms, mean 0.4733"
+      "detail": "162 ms, mean 0.4733"
     },
     {
       "name": "hydraulic + thermal erosion runs terrane-core and stores maps",
       "ok": true,
-      "detail": "max erosion 0.1829, max flow 34.069, max sediment 0.1594, 135 ms"
+      "detail": "max erosion 0.1829, max flow 34.069, max sediment 0.1594, 181 ms"
     },
     {
       "name": "map view draws real flow and sediment maps from the core",
@@ -56,7 +56,7 @@
     {
       "name": "brush raise drag changes heights through apply_brush and adds undo steps",
       "ok": true,
-      "detail": "height sum 31015.34 → 32245.90, undo 2, 2 ms"
+      "detail": "height sum 31015.34 → 32245.90, undo 2, 8 ms"
     },
     {
       "name": "undo restores the pre-brush heights",
@@ -76,12 +76,12 @@
     {
       "name": "local save writes the terrain and undo/redo stacks to IndexedDB",
       "ok": true,
-      "detail": "2,884,282 bytes, 2 undo / 0 redo snapshots, encode 6.9 ms, IndexedDB put 22.8 ms, 3 saves so far"
+      "detail": "2,884,282 bytes, 2 undo / 0 redo snapshots, encode 9.7 ms, IndexedDB put 40.0 ms, 6 saves so far"
     },
     {
       "name": "page reload restores the terrain from IndexedDB",
       "ok": true,
-      "detail": "restored 256×256, 2,884,282 bytes in 201 ms, height sum 32245.899 (was 32245.899), message: Restored locally saved terrain: 256×256 (65,536 cells), 2 undo and 0 redo snapsh"
+      "detail": "restored 256×256, 2,884,282 bytes in 540 ms, height sum 32245.899 (was 32245.899), message: Restored locally saved terrain: 256×256 (65,536 cells), 2 undo and 0 redo snapsh"
     },
     {
       "name": "page reload restores the undo and redo history",
@@ -146,17 +146,17 @@
     {
       "name": "saved .terrane project opens again through the core project reader",
       "ok": true,
-      "detail": "message: Opened 1798506471126-Terrane.terrane: 256×256, 65,536 cells, project schema v2"
+      "detail": "message: Opened 1798515214698-Terrane.terrane: 256×256, 65,536 cells, project schema v2"
     },
     {
       "name": "exported 16-bit height PNG imports back through the Generate panel as a heightfield",
       "ok": true,
-      "detail": "message: Heightfield imported from 1798506470170-terrane-height-16bit.png: 256×256, 65,536 cells; 65,536 cells, undo 0, height sum 31015.3384 → 31015.3416"
+      "detail": "message: Heightfield imported from 1798515212794-terrane-height-16bit.png: 256×256, 65,536 cells; 65,536 cells, undo 0, height sum 31015.3384 → 31015.3416"
     },
     {
       "name": "status dialog states what works, what is missing and what is untested",
       "ok": true,
-      "detail": "5252 characters"
+      "detail": "5784 characters"
     },
     {
       "name": "theme toggles dark and light Primer colours",
@@ -176,7 +176,7 @@
     {
       "name": "terrane-core runs in a Web Worker and generates 512²",
       "ok": true,
-      "detail": "worker true, 512×512, 187 ms"
+      "detail": "worker true, 512×512, 323 ms"
     },
     {
       "name": "status line names the Web Worker limit",
@@ -186,7 +186,7 @@
     {
       "name": "busy label is shown and the theme button still works during erosion",
       "ok": true,
-      "detail": "busy \"Running hydraulic and thermal erosion… · hydraulic 1,536 / 20,000 droplets (7%) \", theme dark → light"
+      "detail": "busy \"Running hydraulic and thermal erosion… · hydraulic 0 / 20,000 droplets (0%) · 0.\", theme dark → light"
     },
     {
       "name": "core progress is real: monotonic droplet/wave counts from HydraulicErosion reach 20,000 droplets in 40 waves",
@@ -196,12 +196,12 @@
     {
       "name": "erosion at 512² (20,000 droplets, 12 thermal iterations) keeps the page responsive",
       "ok": true,
-      "detail": "933 ms wall, 61 animation frames during the run, longest main-thread gap 64 ms, max erosion 0.1357"
+      "detail": "2168 ms wall, 117 animation frames during the run, longest main-thread gap 219 ms, max erosion 0.1357"
     },
     {
       "name": "raised ceiling: 1024 × 1024 generation and 3D view work",
       "ok": true,
-      "detail": "1024×1024 (1,048,576 cells) generated in 903 ms, view mean 62.64"
+      "detail": "1024×1024 (1,048,576 cells) generated in 1332 ms, view mean 62.64"
     },
     {
       "name": "1024 × 1024 map raster arrives from the worker",
@@ -211,7 +211,7 @@
     {
       "name": "2048 × 2048 generation and 3D view work",
       "ok": true,
-      "detail": "2048×2048 (4,194,304 cells) generated in 4041 ms, view mean 62.43"
+      "detail": "2048×2048 (4,194,304 cells) generated in 6168 ms, view mean 62.43"
     },
     {
       "name": "2048 × 2048 map raster arrives from the worker",
@@ -221,62 +221,62 @@
     {
       "name": "2048 × 2048 brush dab edits heights and adds an undo step",
       "ok": true,
-      "detail": "height sum 1985098.20 → 1996294.13, undo 1, 2931 ms"
+      "detail": "height sum 1985098.20 → 1996294.13, undo 1, 17816 ms"
     },
     {
       "name": "2048 × 2048 erosion runs terrane-core and stores maps",
       "ok": true,
-      "detail": "2,000 droplets + 2 thermal iterations in 1596 ms, max erosion 0.0050, undo 2"
+      "detail": "2,000 droplets + 2 thermal iterations in 4128 ms, max erosion 0.0050, undo 2"
     },
     {
       "name": "2048 × 2048 session saves every snapshot as a separate record, with undo and redo intact",
       "ok": true,
-      "detail": "saved, 117,441,176 bytes = 83,886,328 current + 2 undo + 0 redo separate snapshots, 0 dropped, encode 1143 ms, IndexedDB put 5548 ms"
+      "detail": "saved, 117,441,176 bytes = 83,886,328 current + 2 undo + 0 redo separate snapshots, 0 dropped, encode 2530 ms, IndexedDB put 8652 ms"
     },
     {
       "name": "2048 × 2048 reload restores the terrain and every undo snapshot from the separate records",
       "ok": true,
-      "detail": "restored 2048×2048 with 2 undo / 0 redo in 818 ms, height sum 1996294.05 (was 1996294.05)"
+      "detail": "restored 2048×2048 with 2 undo / 0 redo in 2354 ms, height sum 1996294.05 (was 1996294.05)"
     },
     {
       "name": "2048 × 2048 memory test: four map-bearing undo snapshots are all stored, and peak wasm memory stays inside the 1,024 MiB budget",
       "ok": true,
-      "detail": "peak wasm memory 626.7 MiB (657,129,472 bytes, WebAssembly.Memory.buffer.byteLength high-water, after a reload restored the session and six brush dabs filled the undo stack with four map-bearing snapshots) with 4 map-bearing undo snapshots; stored 419,431,640 bytes = 83,886,328 current + 83,886,328, 83,886,328, 83,886,328, 83,886,328 undo snapshots, 0 dropped by the 512 MiB budget; encode 1416 ms, IndexedDB put 7981 ms; JS heap sample 138.3 MiB"
+      "detail": "peak wasm memory 610.9 MiB (640,548,864 bytes, WebAssembly.Memory.buffer.byteLength high-water, after a reload restored the session and six brush dabs filled the undo stack with four map-bearing snapshots) with 4 map-bearing undo snapshots; stored 419,431,640 bytes = 83,886,328 current + 83,886,328, 83,886,328, 83,886,328, 83,886,328 undo snapshots, 0 dropped by the 512 MiB budget; encode 3584 ms, IndexedDB put 13723 ms; JS heap sample 232.8 MiB"
     },
     {
       "name": "2048 × 2048 reload restores all four map-bearing undo snapshots from the stored records",
       "ok": true,
-      "detail": "restored 2048×2048 with 4 undo in 1585 ms, 419,431,640 bytes (same as saved), height sum 2063462.79"
+      "detail": "restored 2048×2048 with 4 undo in 3418 ms, 419,431,640 bytes (same as saved), height sum 2063462.79"
     },
     {
       "name": "2048 × 2048 session with four map-bearing undo snapshots exports as a part-based .tses file (version 2)",
       "ok": true,
-      "detail": "terrane-session-slot1-2048x2048.tses, 419,431,822 bytes = header 170 B + 83,886,328 current + 83,886,328, 83,886,328, 83,886,328, 83,886,328 undo parts (0 dropped); export 3324 ms (page: \"in 1244 ms\"), peak wasm 594.8 MiB"
+      "detail": "terrane-session-slot1-2048x2048.tses, 419,431,822 bytes = header 170 B + 83,886,328 current + 83,886,328, 83,886,328, 83,886,328, 83,886,328 undo parts (0 dropped); export 6915 ms (page: \"in 2138 ms\"), peak wasm 594.8 MiB"
     },
     {
       "name": "worker recycles after a large export: new worker, terrain and all four undo snapshots kept, linear memory drops back",
       "ok": true,
-      "detail": "export recycle: 2053.5 ms total (parts reused, encode 993.9 ms, stage+commit 2053.4 ms); worker 1 peak 594.8 MiB → new worker 2 peak 514.8 MiB; now 594.8 → 514.8 MiB; terrain sum 2063462.79 (was 2063462.79), 4 undo / 0 redo kept, slot record 419,431,640 bytes"
+      "detail": "export recycle: 4934.2 ms total (parts reused, encode 1741.9 ms, stage+commit 4929.3 ms); worker 1 peak 594.8 MiB → new worker 2 peak 514.8 MiB; now 594.8 → 514.8 MiB; terrain sum 2063462.79 (was 2063462.79), 4 undo / 0 redo kept, slot record 419,431,640 bytes"
     },
     {
       "name": "2048 × 2048 part-based .tses file imports part by part on the recycled worker, restores all four map-bearing undo snapshots and stays inside the 1,024 MiB budget (export-then-import case)",
       "ok": true,
-      "detail": "export-then-import (worker 2 after the export recycle): restored 2048×2048, 4 undo / 0 redo, height sum 2063462.79 (before import 2052268.49, saved 2063462.79); import+restore+resave 4170 ms, 419,431,640 bytes stored back; this worker peak 996.4 MiB (1,044,774,912 bytes), session high-water still 996.4 MiB; now 996.4 MiB"
+      "detail": "export-then-import (worker 2 after the export recycle): restored 2048×2048, 4 undo / 0 redo, height sum 2063462.79 (before import 2052268.49, saved 2063462.79); import+restore+resave 16737 ms, 419,431,640 bytes stored back; this worker peak 996.4 MiB (1,044,774,912 bytes), session high-water still 996.4 MiB; now 996.4 MiB"
     },
     {
       "name": "worker recycles after a large import: new worker, terrain and undo kept, linear memory drops back",
       "ok": true,
-      "detail": "import recycle: 2628.4 ms total (encode 802.1 ms, stage+commit 1816.5 ms); worker peak 996.4 MiB → 514.8 MiB; now 996.4 → 514.8 MiB; sum 2063462.79, 4 undo / 0 redo kept"
+      "detail": "import recycle: 10740.5 ms total (encode 2050.2 ms, stage+commit 8663.4 ms); worker peak 996.4 MiB → 514.8 MiB; now 996.4 → 514.8 MiB; sum 2063462.79, 4 undo / 0 redo kept"
     },
     {
       "name": "import on the recycled worker (import then recycle then import) keeps the terrain and undo and measures the honest same-session import peak",
       "ok": true,
-      "detail": "import then recycle then import: worker 3 import peak 996.4 MiB (1,044,774,912 bytes), now 996.4 MiB; import 1815 ms; following recycle 2531.2 ms brings it to 514.8 MiB; sum 2063462.79, 4 undo / 0 redo"
+      "detail": "import then recycle then import: worker 3 import peak 996.4 MiB (1,044,774,912 bytes), now 996.4 MiB; import 15727 ms; following recycle 5702.3 ms brings it to 514.8 MiB; sum 2063462.79, 4 undo / 0 redo"
     },
     {
       "name": "2048 × 2048 part-based .tses file imports into a fresh worker and stays inside the 1,024 MiB budget",
       "ok": true,
-      "detail": "fresh context (new worker, empty IndexedDB), restored 2048×2048, 4 undo / 0 redo, height sum 2063462.79 (saved 2063462.79); import+restore+resave 6514 ms, 419,431,640 bytes stored; peak wasm 579.6 MiB (607,780,864 bytes)"
+      "detail": "fresh context (new worker, empty IndexedDB), restored 2048×2048, 4 undo / 0 redo, height sum 2063462.79 (saved 2063462.79); import+restore+resave 18642 ms, 419,431,640 bytes stored; peak wasm 579.6 MiB (607,780,864 bytes)"
     },
     {
       "name": "fresh-worker import is the quoted .tses import figure; the recycled same-session import is quoted next to it, both inside the 1,024 MiB budget",
@@ -306,7 +306,7 @@
     {
       "name": "reload restores the active slot by name; picking 'Alpine ridge' by name brings back the other terrain and its undo still works",
       "ok": true,
-      "detail": "reload: 'Island' 128×128 sum 3468.68; picked 'Alpine ridge' by name: 256×256 sum 31191.69 restore 65 ms, undo 1 → 0 (sum 31017.94)"
+      "detail": "reload: 'Island' 128×128 sum 3468.68; picked 'Alpine ridge' by name: 256×256 sum 31191.69 restore 294 ms, undo 1 → 0 (sum 31017.94)"
     },
     {
       "name": "duplicate slot names are refused with a message and the slot keeps its name",
@@ -326,7 +326,7 @@
     {
       "name": "old single-blob version 1 .tses file still imports and restores the terrain and undo",
       "ok": true,
-      "detail": "v1 file 524,846 bytes: 256×256, 1 undo, sum 31191.69; \"Session old-v1-256.tses imported: 256×256, 1 undo / 0 redo (524,846 bytes, old single-blob TSES v1) in 81 ms\""
+      "detail": "v1 file 524,846 bytes: 256×256, 1 undo, sum 31191.69; \"Session old-v1-256.tses imported: 256×256, 1 undo / 0 redo (524,846 bytes, old single-blob TSES v1) in 259 ms\""
     },
     {
       "name": "invalid and truncated session files are refused cleanly with the current terrain intact",
@@ -366,7 +366,7 @@
     {
       "name": "8192 × 8192 under a capped JS heap (--max-old-space-size=96): clean refusal, page alive, small grid still works",
       "ok": true,
-      "detail": "jsHeapSizeLimit 192 MiB, heap used 3.6 MiB; 8192 refusal plan 3200 MiB > ceiling, grid stayed 256×256, then generated 128×128; banner \"Requested 8192×8192 refused: the written memory plan needs about 3,200…\""
+      "detail": "jsHeapSizeLimit 192 MiB, heap used 4.4 MiB; 8192 refusal plan 3200 MiB > ceiling, grid stayed 256×256, then generated 128×128; banner \"Requested 8192×8192 refused: the written memory plan needs about 3,200…\""
     },
     {
       "name": "phone: boots at 390 px with WebGL and a real terrain",
@@ -381,7 +381,7 @@
     {
       "name": "phone: real brush drag and undo work",
       "ok": true,
-      "detail": "height sum 31017.94 → 31539.17 → undo 31017.94"
+      "detail": "height sum 31017.94 → 31712.91 → undo 31017.94"
     },
     {
       "name": "phone layout in light theme: still no sideways scroll",
@@ -396,15 +396,95 @@
     {
       "name": "4096 × 4096 generates at the raised ceiling within the 1,024 MiB resident budget",
       "ok": true,
-      "detail": "4096×4096 (16,777,216 cells) in 3244 ms, peak wasm memory 65.9 MiB, view mean 63.62"
+      "detail": "4096×4096 (16,777,216 cells) in 5520 ms, peak wasm memory 65.9 MiB, view mean 63.62"
     },
     {
       "name": "4096 × 4096 height 16-bit PNG export is a real 16-bit grayscale file and stays under the resident budget",
       "ok": true,
-      "detail": "terrane-height-16bit.png, 13,138,680 bytes, bit depth 16, 4096×4096, last export resident 12.5 MiB, peak wasm 65.9 MiB"
+      "detail": "terrane-height-16bit.png, 13,138,680 bytes, bit depth 16, 4096×4096, last export resident 12.5 MiB, peak wasm 219.0 MiB"
     },
     {
       "name": "4096 × 4096 page has no console errors",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "mask generator: slope mask is generated by terrane-core with a live preview in the Map view",
+      "ok": true,
+      "detail": "slope mean 0.7390, 262144 bytes held, preview slope (mask), view map"
+    },
+    {
+      "name": "mask generator: noise mask is added beside the slope mask",
+      "ok": true,
+      "detail": "layers slope, noise, noise mean 0.4967, active noise"
+    },
+    {
+      "name": "mask op: invert gives 1 - a (stored as a new layer)",
+      "ok": true,
+      "detail": "mean 0.5033 vs 1 - 0.4967 = 0.5033"
+    },
+    {
+      "name": "mask op: blur changes the layer through apply_mask_op_sized",
+      "ok": true,
+      "detail": "blurred mean 0.4967 from noise mean 0.4967"
+    },
+    {
+      "name": "mask op: levels compresses the range to the output white point",
+      "ok": true,
+      "detail": "levels mean 0.4442 (was 0.4967), max 0.897"
+    },
+    {
+      "name": "mask op: combine with a second mask (multiply) works",
+      "ok": true,
+      "detail": "mixed mean 0.4318, noise 0.4967, slope 0.7390"
+    },
+    {
+      "name": "mask: painted base layer is created and a paint dab changes cells",
+      "ok": true,
+      "detail": "mean 0.0000 → 0.0075, dab 2032 affected / 2032 changed cells, max Δ 0.798"
+    },
+    {
+      "name": "splat: assigning the slope mask to rock creates a normalized 4-material splat map and preview",
+      "ok": true,
+      "detail": "materials grass, rock, sand, snow, rock mean 0.3252 from slope mean 0.7390, held 1048576 bytes, sums to 1.0000"
+    },
+    {
+      "name": "splat: add material adds one empty normalized weight plane",
+      "ok": true,
+      "detail": "materials grass, rock, sand, snow, mud, mud mean 0"
+    },
+    {
+      "name": "splat export: preview is an 8-bit RGB PNG and material plane is an 8-bit grayscale PNG at the grid size",
+      "ok": true,
+      "detail": "terrane-splat.png: 71,636 bytes, IHDR 256×256 depth 8 colour 2; terrane-splat-rock.png: 42,527 bytes, IHDR 256×256 depth 8 colour 0"
+    },
+    {
+      "name": "mask: delete removes the selected layer and frees its bytes",
+      "ok": true,
+      "detail": "layers slope, noise, inv, soft, lev, painted, held 1572864 bytes"
+    },
+    {
+      "name": "masks panel layout at 960×640 in dark and light: no sideways scroll and no clipped text",
+      "ok": true,
+      "detail": "dark scrollWidth 960/960, issues none; light issues none"
+    },
+    {
+      "name": "masks and splat page has no console errors",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "mask create over the 1,024 MiB resident plan is refused before allocating (4096²)",
+      "ok": true,
+      "detail": "\"mask generate refused: about 1024 MiB resident (768 MiB terrain + undo at 16777216 cells, 128 MiB session copy, 64 MiB last export buffer, 0 MiB masks and splat held, 64 MiB new allocation), above the\"; masks held 0 (0 bytes)"
+    },
+    {
+      "name": "splat assignment over the 1,024 MiB resident plan is refused before allocating and creates no splat map",
+      "ok": true,
+      "detail": "\"splat assign refused: about 1216 MiB resident (768 MiB terrain + undo at 16777216 cells, 128 MiB session copy, 64 MiB last export buffer, 0 MiB masks and splat held, 256 MiB new allocation), above the\"; hasSplat undefined, splat none"
+    },
+    {
+      "name": "mask budget page has no console errors",
       "ok": true,
       "detail": ""
     },
@@ -423,7 +503,7 @@
     "erosion": {
       "droplets": 4000,
       "thermalIterations": 4,
-      "ms": 134.6,
+      "ms": 180.6,
       "maxErosion": 0.18285909295082092,
       "maxFlow": 34.06941604614258
     },
@@ -431,9 +511,9 @@
       "bytes": 2884282,
       "undo": 2,
       "redo": 0,
-      "encodeMs": 6.9,
-      "idbPutMs": 22.8,
-      "restoreMs": 201.1
+      "encodeMs": 9.7,
+      "idbPutMs": 40,
+      "restoreMs": 539.9
     },
     "pngPng": {
       "name": "terrane-shaded.png",
@@ -475,7 +555,7 @@
     "heightmapImport": {
       "name": "terrane-height-16bit.png",
       "bytes": 112656,
-      "message": "Heightfield imported from 1798506470170-terrane-height-16bit.png: 256×256, 65,536 cells",
+      "message": "Heightfield imported from 1798515212794-terrane-height-16bit.png: 256×256, 65,536 cells",
       "heightSumDelta": 0.003239
     },
     "worker512": {
@@ -487,25 +567,25 @@
       "waveSize": 512,
       "brushRadius": 3,
       "maxSteps": 64,
-      "wallMs": 933.1,
-      "singleCallMs": 840.7,
+      "wallMs": 2167.9,
+      "singleCallMs": 1285.6,
       "progressUpdates": 41,
-      "frames": 61,
-      "maxMainThreadGapMs": 64.2,
+      "frames": 117,
+      "maxMainThreadGapMs": 218.9,
       "maxErosion": 0.1357293426990509,
       "mean": 0.4732941687107086
     },
     "grid1024": {
       "cells": 1048576,
-      "generateMs": 902.6,
+      "generateMs": 1332.1,
       "mapBytes": 4194304
     },
     "memory2048": {
       "grid": "2048×2048",
-      "peakWasmBytes": 657129472,
-      "peakWasmMiB": 626.7,
-      "currentWasmBytes": 657129472,
-      "wasmBytes": 1525604,
+      "peakWasmBytes": 640548864,
+      "peakWasmMiB": 610.9,
+      "currentWasmBytes": 640548864,
+      "wasmBytes": 1742835,
       "planRawSnapshotsMiB": 480,
       "planWorstMiB": 608,
       "planWorstBytes": 637534208,
@@ -519,9 +599,9 @@
         83886328
       ],
       "droppedUndo": 0,
-      "saveEncodeMs": 1415.9,
-      "saveIdbPutMs": 7980.6,
-      "jsHeapSampleMiB": 138.3,
+      "saveEncodeMs": 3583.9,
+      "saveIdbPutMs": 13723.3,
+      "jsHeapSampleMiB": 232.8,
       "method": "WebAssembly.Memory.buffer.byteLength high-water after every worker call; JS heap sampled at checkpoints with performance.memory"
     },
     "sessionExport2048": {
@@ -537,18 +617,18 @@
           83886328
         ],
         "redoBytes": [],
-        "exportMs": 3324,
+        "exportMs": 6915,
         "peakWasmBytes": 623706112,
-        "message": "Session exported: terrane-session-slot1-2048x2048.tses, 419,431,822 bytes (4 undo/redo snapshots, part-based TSES v2) in 1244 ms"
+        "message": "Session exported: terrane-session-slot1-2048x2048.tses, 419,431,822 bytes (4 undo/redo snapshots, part-based TSES v2) in 2138 ms"
       },
       "quotedImport": "freshWorkerImport",
       "import": {
-        "ms": 4170,
+        "ms": 16737,
         "peakWasmBytes": 1044774912,
         "workerPeakWasmBytes": 1044774912,
         "memoryBytes": 1044774912,
         "workerIndex": 2,
-        "message": "Session 1798506589571-terrane-session-slot1-2048x2048.tses imported: 2048×2048, 4 undo / 0 redo (419,431,822 bytes, part-based TSES v2) in 1692 ms",
+        "message": "Session 1798515436476-terrane-session-slot1-2048x2048.tses imported: 2048×2048, 4 undo / 0 redo (419,431,822 bytes, part-based TSES v2) in 11716 ms",
         "sumBeforeImport": 2052268.4859050494,
         "sumAfterImport": 2063462.78621432,
         "undo": 4,
@@ -560,9 +640,9 @@
         "last": {
           "reason": "export",
           "ok": true,
-          "ms": 2053.5,
-          "encodeMs": 993.9,
-          "stageMs": 2053.4,
+          "ms": 4934.2,
+          "encodeMs": 1741.9,
+          "stageMs": 4929.3,
           "grid": [
             2048,
             2048
@@ -593,9 +673,9 @@
         "last": {
           "reason": "import",
           "ok": true,
-          "ms": 2628.4,
-          "encodeMs": 802.1,
-          "stageMs": 1816.5,
+          "ms": 10740.5,
+          "encodeMs": 2050.2,
+          "stageMs": 8663.4,
           "grid": [
             2048,
             2048
@@ -615,7 +695,7 @@
         "count": 2
       },
       "importAfterRecycle": {
-        "ms": 1815,
+        "ms": 15727,
         "workerPeakWasmBytes": 1044774912,
         "afterPeakWasmBytes": 539754496,
         "memoryBytes": 1044774912,
@@ -623,17 +703,17 @@
         "undo": 4,
         "redo": 0,
         "sum": 2063462.78621432,
-        "message": "Session 1798506589571-terrane-session-slot1-2048x2048.tses imported: 2048×2048, 4 undo / 0 redo (419,431,822 bytes, part-based TSES v2) in 1763 ms",
-        "recycleMs": 2531.2,
-        "encodeMs": 773.3,
-        "stageMs": 1757.4
+        "message": "Session 1798515436476-terrane-session-slot1-2048x2048.tses imported: 2048×2048, 4 undo / 0 redo (419,431,822 bytes, part-based TSES v2) in 15630 ms",
+        "recycleMs": 5702.3,
+        "encodeMs": 1746.1,
+        "stageMs": 3955.8
       },
       "freshWorkerImport": {
-        "ms": 6514,
+        "ms": 18642,
         "peakWasmBytes": 607780864,
         "workerPeakWasmBytes": 607780864,
         "memoryBytes": 607780864,
-        "message": "Session 1798506589571-terrane-session-slot1-2048x2048.tses imported: 2048×2048, 4 undo / 0 redo (419,431,822 bytes, part-based TSES v2) in 2403 ms",
+        "message": "Session 1798515436476-terrane-session-slot1-2048x2048.tses imported: 2048×2048, 4 undo / 0 redo (419,431,822 bytes, part-based TSES v2) in 11919 ms",
         "undo": 4,
         "redo": 0,
         "sum": 2063462.78621432
@@ -650,24 +730,24 @@
     },
     "grid2048": {
       "cells": 4194304,
-      "generateMs": 4040.9,
-      "brushMs": 2931.2,
-      "erodeMs": 1595.8,
+      "generateMs": 6168.2,
+      "brushMs": 17815.7,
+      "erodeMs": 4127.7,
       "droplets": 2000,
       "thermalIterations": 2,
       "mapBytes": 16777216,
       "persistBytes": 117441176,
       "persistKeptUndo": 2,
       "persistDroppedUndo": 0,
-      "persistEncodeMs": 1143.4,
-      "persistIdbPutMs": 5547.8,
-      "restoreMs": 817.9,
+      "persistEncodeMs": 2530.2,
+      "persistIdbPutMs": 8651.7,
+      "restoreMs": 2353.6,
       "fourUndoStoredBytes": 419431640,
-      "fourUndoPeakWasmBytes": 657129472,
-      "fourUndoRestoreMs": 1585.1
+      "fourUndoPeakWasmBytes": 640548864,
+      "fourUndoRestoreMs": 3417.5
     },
     "desktop": {
-      "wasmBytes": 1525604,
+      "wasmBytes": 1742835,
       "coreVersion": "1.4.0",
       "openingGrid": "256×256",
       "cells": 65536
@@ -689,7 +769,7 @@
       "reloadSlot": 2,
       "reloadSlotName": "Island",
       "reloadGrid": "128×128",
-      "backSlotRestoreMs": 65.1,
+      "backSlotRestoreMs": 293.5,
       "exportName": "terrane-session-slot1-256x256.tses",
       "exportBytes": 524846,
       "exportVersion": 2,
@@ -708,7 +788,7 @@
         "gridW": 256,
         "undo": 1,
         "sum": 31191.6864383675,
-        "message": "Session old-v1-256.tses imported: 256×256, 1 undo / 0 redo (524,846 bytes, old single-blob TSES v1) in 81 ms"
+        "message": "Session old-v1-256.tses imported: 256×256, 1 undo / 0 redo (524,846 bytes, old single-blob TSES v1) in 259 ms"
       },
       "overBudgetImportRefusal": "Session import failed: saved session needs 566,231,227 bytes, above the 512 MiB .tses export budget; nothing was loaded",
       "newSlot": 4,
@@ -725,7 +805,7 @@
     },
     "refusal4096Capped": {
       "jsHeapLimitMiB": 192,
-      "jsHeapUsedMiB": 3.6,
+      "jsHeapUsedMiB": 4.4,
       "refused": 8192,
       "planWorstMiB": 3200,
       "budgetMiB": 1024,
@@ -737,13 +817,54 @@
       "width": 4096,
       "height": 4096,
       "cells": 16777216,
-      "generateMs": 3244,
+      "generateMs": 5520,
       "peakWasmMiB": 65.9,
       "exportBytes": 13138680,
-      "exportPeakWasmMiB": 65.9,
+      "exportPeakWasmMiB": 219,
       "planUndoSteps": 1,
       "planMiB": 896,
       "budgetMiB": 1024
+    },
+    "masksSplat": {
+      "slopeMean": 0.739,
+      "noiseMean": 0.4967,
+      "invertError": 0,
+      "layers": 7,
+      "materials": [
+        "grass",
+        "rock",
+        "sand",
+        "snow",
+        "mud"
+      ],
+      "rockMean": 0.3252,
+      "maskBytes": 1835008,
+      "splatBytes": 1310720,
+      "splatPreviewPng": {
+        "name": "terrane-splat.png",
+        "bytes": 71636,
+        "width": 256,
+        "height": 256,
+        "depth": 8,
+        "colour": 2
+      },
+      "splatPlanePng": {
+        "name": "terrane-splat-rock.png",
+        "bytes": 42527,
+        "width": 256,
+        "height": 256,
+        "depth": 8,
+        "colour": 0
+      }
+    },
+    "maskSplatBudget": {
+      "grid": "4096×4096",
+      "terrainCells": 16777216,
+      "maskRefused": "mask generate refused: about 1024 MiB resident (768 MiB terrain + undo at 16777216 cells, 128 MiB session copy, 64 MiB last export buffer, 0 MiB masks and splat held, 64 MiB new allocation), above the 1024 MiB browser budget. Nothing was allocated.",
+      "splatRefused": "splat assign refused: about 1216 MiB resident (768 MiB terrain + undo at 16777216 cells, 128 MiB session copy, 64 MiB last export buffer, 0 MiB masks and splat held, 256 MiB new allocation), above the 1024 MiB browser budget. Nothing was allocated.",
+      "masksAfter": 0,
+      "maskBytesAfter": 0,
+      "hasSplat": false
     },
     "backend": {
       "webgl2": "ANGLE SwiftShader in this check",

@@ -12,7 +12,10 @@ use std::sync::Mutex;
 use terrane_core::format::encode_project;
 use terrane_core::generator::{FbmParams, Generator, Pipeline};
 use terrane_core::heightfield::{Heightfield, Meta};
-use terrane_core::{erosion, maps, presets, Project};
+use terrane_core::{
+    apply_mask_op_sized, erosion, maps, paint_mask, presets, MaskGenerator, MaskLayer, MaskOp,
+    Project, SplatMap,
+};
 
 const MIN_GRID: usize = 64;
 /// Raised from 2048 to 4096 in v1.4.0 under the written memory plan: 4096x4096
@@ -105,6 +108,15 @@ struct State {
     /// Byte length of the last export buffer still resident in `output` (or
     /// held by the page). Counted by the import guard.
     last_export_bytes: usize,
+    /// Browser mask layers (terrane-core MaskLayer grids at the current grid).
+    /// Kept out of `project` so `.terrane` and `.tses` snapshots are unchanged;
+    /// they are cleared whenever the terrain grid is replaced.
+    masks: Vec<MaskLayer>,
+    /// Mask layer selected for operations and preview.
+    active_mask: Option<String>,
+    /// Browser splat map (one normalized weight plane per material). Same
+    /// lifetime as `masks`.
+    splat: Option<SplatMap>,
 }
 
 impl State {
@@ -128,7 +140,25 @@ impl State {
             stage: None,
             stage_target: None,
             last_export_bytes: 0,
+            masks: Vec::new(),
+            active_mask: None,
+            splat: None,
         }
+    }
+
+    /// Bytes held by the mask layers and the splat map.
+    fn aux_bytes(&self) -> usize {
+        mask_bytes(&self.masks) + splat_bytes(self.splat.as_ref())
+    }
+
+    /// Drop mask layers and splat map when the terrain grid is replaced.
+    fn reset_aux(&mut self) {
+        self.masks.clear();
+        self.active_mask = None;
+        self.splat = None;
+        self.raster.clear();
+        self.raster_w = 0;
+        self.raster_h = 0;
     }
 
     fn height(&self) -> &Heightfield {
@@ -200,6 +230,14 @@ impl State {
             "undoLimit": self.undo_limit(),
             "lastExportBytes": self.last_export_bytes,
             "memoryBudgetBytes": GRID_BUDGET_BYTES,
+            "maskCount": self.masks.len(),
+            "maskBytes": self.aux_bytes(),
+            "hasSplat": self.splat.is_some(),
+            "splatMaterials": self
+                .splat
+                .as_ref()
+                .map(|s| s.materials.clone())
+                .unwrap_or_default(),
             "message": self.message,
         })
     }
@@ -362,6 +400,7 @@ fn apply_new(state: &mut State, input: &Value) -> Result<Value, String> {
     state.project = Project::new(hf);
     state.undo.clear();
     state.redo.clear();
+    state.reset_aux();
     state.ready = true;
     state.message = format!(
         "Generated {}x{} with Terrane core {}",
@@ -940,6 +979,7 @@ pub extern "C" fn tw_load_project() -> u32 {
         s.project = project;
         s.undo.clear();
         s.redo.clear();
+        s.reset_aux();
         s.ready = true;
         s.last_export_bytes = 0;
         s.message = format!(
@@ -988,6 +1028,7 @@ fn import_heightmap(state: &mut State) -> Result<Value, String> {
     state.project = Project::new(hf);
     state.undo.clear();
     state.redo.clear();
+    state.reset_aux();
     state.stage = None;
     state.ready = true;
     state.last_export_bytes = 0;
@@ -1683,6 +1724,7 @@ pub extern "C" fn tw_session_commit() -> u32 {
         s.undo = undo;
         s.redo = redo;
         s.last_export_bytes = 0;
+        s.reset_aux();
         for p in std::iter::once(&mut s.project)
             .chain(s.undo.iter_mut())
             .chain(s.redo.iter_mut())
@@ -1784,6 +1826,7 @@ pub extern "C" fn tw_session_load() -> u32 {
         s.undo = undo;
         s.redo = redo;
         s.last_export_bytes = 0;
+        s.reset_aux();
         s.erosion_run = None;
         s.erosion_thermal = None;
         s.erosion_reports = serde_json::Map::new();
@@ -1833,6 +1876,787 @@ pub extern "C" fn tw_redo() -> u32 {
         Ok(s.stats())
     });
     finish_json(r)
+}
+
+// ---------------------------------------------------------------------------
+// Masks and splat maps (browser): thin wrappers around terrane-core's
+// MaskGenerator, apply_mask_op_sized, paint_mask and SplatMap.
+//
+// Every operation prices the new allocation against the same 1 GiB resident
+// budget as imports (terrain + undo + session copy + last export buffer +
+// masks/splat already held) BEFORE it allocates. Previews are downsampled to
+// at most 512 px per side so the RGBA preview stays small at any grid size.
+// ---------------------------------------------------------------------------
+
+/// Longest side of a mask or splat preview raster.
+const PREVIEW_MAX_SIDE: usize = 512;
+
+fn mask_bytes(masks: &[MaskLayer]) -> usize {
+    masks.iter().map(|m| m.data.len() * 4).sum()
+}
+
+fn splat_bytes(splat: Option<&SplatMap>) -> usize {
+    splat
+        .map(|s| s.weights.iter().map(|p| p.len() * 4).sum::<usize>())
+        .unwrap_or(0)
+}
+
+/// Refuse before allocating when the resident peak (terrain plan + masks and
+/// splat already held + the new allocation) is above the 1 GiB browser budget.
+fn guard_aux_bytes(state: &State, extra_bytes: usize, what: &str) -> Result<(), String> {
+    let hf = state.height();
+    let cells = hf.cells();
+    let terrain = cells * 24 * (1 + undo_limit_for_cells(cells));
+    let used = state.aux_bytes();
+    let peak = terrain
+        .saturating_add(SESSION_COPY_BYTES)
+        .saturating_add(state.last_export_bytes)
+        .saturating_add(used)
+        .saturating_add(extra_bytes);
+    if peak > GRID_BUDGET_BYTES {
+        return Err(format!(
+            "{what} refused: about {} MiB resident ({} MiB terrain + undo at {cells} cells, {} MiB session copy, {} MiB last export buffer, {} MiB masks and splat held, {} MiB new allocation), above the {} MiB browser budget. Nothing was allocated.",
+            peak >> 20,
+            terrain >> 20,
+            SESSION_COPY_BYTES >> 20,
+            state.last_export_bytes >> 20,
+            used >> 20,
+            extra_bytes >> 20,
+            GRID_BUDGET_BYTES >> 20
+        ));
+    }
+    Ok(())
+}
+
+/// Preview dimensions for a grid: same aspect, longest side at most 512.
+fn preview_dims(w: usize, h: usize) -> (usize, usize) {
+    let side = w.max(h).max(1);
+    let scale = if side > PREVIEW_MAX_SIDE {
+        side.div_ceil(PREVIEW_MAX_SIDE)
+    } else {
+        1
+    };
+    (w.div_ceil(scale), h.div_ceil(scale))
+}
+
+fn layer_stats(layer: &MaskLayer) -> Value {
+    let mut min = f32::INFINITY;
+    let mut max = f32::NEG_INFINITY;
+    let mut sum = 0.0f64;
+    for &v in &layer.data {
+        if v < min {
+            min = v;
+        }
+        if v > max {
+            max = v;
+        }
+        sum += v as f64;
+    }
+    let n = layer.data.len().max(1);
+    json!({
+        "name": layer.name,
+        "cells": layer.data.len(),
+        "bytes": layer.data.len() * 4,
+        "min": if min.is_finite() { min } else { 0.0 },
+        "max": if max.is_finite() { max } else { 0.0 },
+        "mean": (sum / n as f64) as f32,
+    })
+}
+
+fn splat_info(splat: &SplatMap) -> Value {
+    let means: Vec<f64> = splat
+        .weights
+        .iter()
+        .map(|p| {
+            if p.is_empty() {
+                0.0
+            } else {
+                p.iter().map(|&v| v as f64).sum::<f64>() / p.len() as f64
+            }
+        })
+        .collect();
+    json!({
+        "materials": splat.materials,
+        "means": means,
+        "cells": splat.weights.first().map(|p| p.len()).unwrap_or(0),
+        "bytes": splat.weights.iter().map(|p| p.len() * 4).sum::<usize>(),
+    })
+}
+
+fn aux_status(state: &State) -> Value {
+    let masks: Vec<Value> = state.masks.iter().map(layer_stats).collect();
+    json!({
+        "ok": true,
+        "masks": masks,
+        "active": state.active_mask,
+        "maskBytes": mask_bytes(&state.masks),
+        "splat": state.splat.as_ref().map(splat_info),
+        "splatBytes": splat_bytes(state.splat.as_ref()),
+        "lastExportBytes": state.last_export_bytes,
+        "memoryBudgetBytes": GRID_BUDGET_BYTES,
+        "message": state.message,
+    })
+}
+
+fn merge_aux_status(state: &State, preview: Value) -> Value {
+    let mut out = aux_status(state);
+    if let (Some(obj), Some(p)) = (out.as_object_mut(), preview.as_object()) {
+        for (k, v) in p {
+            obj.insert(k.clone(), v.clone());
+        }
+    }
+    out
+}
+
+fn store_mask(state: &mut State, layer: MaskLayer) -> Result<(), String> {
+    if layer.name.trim().is_empty() {
+        return Err("mask name must not be empty".to_string());
+    }
+    let hf = state.height();
+    layer
+        .validate(hf.width, hf.height)
+        .map_err(|e| format!("mask error: {e}"))?;
+    if let Some(existing) = state.masks.iter_mut().find(|m| m.name == layer.name) {
+        *existing = layer;
+    } else {
+        state.masks.push(layer);
+    }
+    Ok(())
+}
+
+fn find_mask(state: &State, name: &str) -> Result<MaskLayer, String> {
+    state
+        .masks
+        .iter()
+        .find(|m| m.name == name)
+        .cloned()
+        .ok_or_else(|| {
+            format!(
+                "mask '{name}' does not exist (have: {})",
+                if state.masks.is_empty() {
+                    "none".to_string()
+                } else {
+                    state
+                        .masks
+                        .iter()
+                        .map(|m| m.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                }
+            )
+        })
+}
+
+/// Render one mask layer as a downsampled grayscale RGBA raster in
+/// `state.raster` and return the preview metadata.
+fn build_mask_preview(state: &mut State, name: &str) -> Result<Value, String> {
+    let (w, h) = {
+        let hf = state.height();
+        (hf.width, hf.height)
+    };
+    let (pw, ph) = preview_dims(w, h);
+    let rgba = {
+        guard_aux_bytes(state, pw * ph * 4, "mask preview")?;
+        let layer = state
+            .masks
+            .iter()
+            .find(|m| m.name == name)
+            .ok_or_else(|| format!("mask '{name}' does not exist"))?;
+        let mut rgba = Vec::with_capacity(pw * ph * 4);
+        for py in 0..ph {
+            let sy = (py * h) / ph;
+            for px in 0..pw {
+                let sx = (px * w) / pw;
+                let v = (layer.data[sy * w + sx].clamp(0.0, 1.0) * 255.0).round() as u8;
+                rgba.extend_from_slice(&[v, v, v, 255]);
+            }
+        }
+        rgba
+    };
+    state.raster = rgba;
+    state.raster_w = pw;
+    state.raster_h = ph;
+    Ok(json!({
+        "preview": true,
+        "previewKind": "mask",
+        "previewName": name,
+        "previewWidth": pw,
+        "previewHeight": ph,
+        "previewBytes": pw * ph * 4,
+    }))
+}
+
+/// Render the splat map (combined colour preview, or one material plane) as a
+/// downsampled RGBA raster in `state.raster`.
+fn build_splat_preview(state: &mut State, plane: Option<&str>) -> Result<Value, String> {
+    let (w, h) = {
+        let hf = state.height();
+        (hf.width, hf.height)
+    };
+    let cells = w * h;
+    let (pw, ph) = preview_dims(w, h);
+    let rgba = {
+        guard_aux_bytes(state, pw * ph * 4, "splat preview")?;
+        let splat = state
+            .splat
+            .as_ref()
+            .ok_or_else(|| "no splat map yet: initialize it first".to_string())?;
+        splat
+            .validate(cells)
+            .map_err(|e| format!("splat error: {e}"))?;
+        let mut rgba = Vec::with_capacity(pw * ph * 4);
+        if let Some(material) = plane {
+            let mi = splat
+                .material_index(material)
+                .map_err(|e| format!("splat error: {e}"))?;
+            for py in 0..ph {
+                let sy = (py * h) / ph;
+                for px in 0..pw {
+                    let sx = (px * w) / pw;
+                    let v = (splat.weights[mi][sy * w + sx].clamp(0.0, 1.0) * 255.0).round() as u8;
+                    rgba.extend_from_slice(&[v, v, v, 255]);
+                }
+            }
+        } else {
+            let n = splat.materials.len();
+            for py in 0..ph {
+                let sy = (py * h) / ph;
+                for px in 0..pw {
+                    let sx = (px * w) / pw;
+                    let i = sy * w + sx;
+                    let sum: f32 = (0..n).map(|m| splat.weights[m][i].clamp(0.0, 1.0)).sum();
+                    let mut rgb = [0.0f32; 3];
+                    if sum > 1e-12 {
+                        for m in 0..n {
+                            let wgt = splat.weights[m][i].clamp(0.0, 1.0) / sum;
+                            let c = SplatMap::material_colour(m);
+                            for k in 0..3 {
+                                rgb[k] += c[k] as f32 * wgt;
+                            }
+                        }
+                    }
+                    rgba.extend_from_slice(&[
+                        rgb[0].clamp(0.0, 255.0).round() as u8,
+                        rgb[1].clamp(0.0, 255.0).round() as u8,
+                        rgb[2].clamp(0.0, 255.0).round() as u8,
+                        255,
+                    ]);
+                }
+            }
+        }
+        rgba
+    };
+    state.raster = rgba;
+    state.raster_w = pw;
+    state.raster_h = ph;
+    Ok(json!({
+        "preview": true,
+        "previewKind": "splat",
+        "previewName": plane.unwrap_or("splat"),
+        "previewWidth": pw,
+        "previewHeight": ph,
+        "previewBytes": pw * ph * 4,
+    }))
+}
+
+fn input_name(input: &Value, key: &str) -> Option<String> {
+    input
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn mask_action(state: &mut State, input: &Value) -> Result<Value, String> {
+    if !state.ready {
+        return Err("no terrain yet: generate one first".to_string());
+    }
+    let action = input
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("status")
+        .to_ascii_lowercase();
+    let (w, h) = {
+        let hf = state.height();
+        (hf.width, hf.height)
+    };
+    let cells = w * h;
+    let want_preview = input
+        .get("preview")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    match action.as_str() {
+        "status" | "list" => Ok(aux_status(state)),
+        "select" => {
+            let name = input_name(input, "name")
+                .or_else(|| input_name(input, "mask"))
+                .ok_or_else(|| "mask name must not be empty".to_string())?;
+            if !state.masks.iter().any(|m| m.name == name) {
+                return Err(format!("mask '{name}' does not exist"));
+            }
+            state.active_mask = Some(name.clone());
+            state.message = format!("Mask '{name}' selected");
+            if want_preview {
+                let p = build_mask_preview(state, &name)?;
+                Ok(merge_aux_status(state, p))
+            } else {
+                Ok(aux_status(state))
+            }
+        }
+        "create" => {
+            let name = input_name(input, "name").unwrap_or_else(|| "painted".to_string());
+            let value = f32_of(input, "value", 0.0);
+            if !value.is_finite() || !(0.0..=1.0).contains(&value) {
+                return Err(format!(
+                    "mask create value must be between 0 and 1, got {value}"
+                ));
+            }
+            guard_aux_bytes(state, cells * 4, "mask create")?;
+            let layer = MaskLayer::filled(name.clone(), w, h, value);
+            store_mask(state, layer)?;
+            state.active_mask = Some(name.clone());
+            state.message = format!("Mask '{name}' created ({w}x{h}, value {value:.2})");
+            if want_preview {
+                let p = build_mask_preview(state, &name)?;
+                Ok(merge_aux_status(state, p))
+            } else {
+                Ok(aux_status(state))
+            }
+        }
+        "generate" => {
+            let name = input_name(input, "name")
+                .ok_or_else(|| "mask name must not be empty".to_string())?;
+            let gen_val = input
+                .get("generator")
+                .cloned()
+                .unwrap_or_else(|| json!({"type": "noise"}));
+            let generator: MaskGenerator = serde_json::from_value(gen_val)
+                .map_err(|e| format!("mask generator error: {e}"))?;
+            generator
+                .validate()
+                .map_err(|e| format!("mask generator error: {e}"))?;
+            guard_aux_bytes(state, cells * 4, "mask generate")?;
+            let layer = {
+                let hf = state.height();
+                generator
+                    .generate_with_context(
+                        &name,
+                        Some(hf),
+                        w,
+                        h,
+                        &hf.meta,
+                        &state.masks,
+                        &state.project.rivers,
+                        &state.project.roads,
+                    )
+                    .map_err(|e| format!("mask generate failed: {e}"))?
+            };
+            if layer.data.len() != cells {
+                return Err("internal error: mask size changed during generation".to_string());
+            }
+            let kind = generator.kind();
+            store_mask(state, layer)?;
+            state.active_mask = Some(name.clone());
+            state.message = format!("Mask '{name}' generated with {kind} ({w}x{h})");
+            if want_preview {
+                let p = build_mask_preview(state, &name)?;
+                Ok(merge_aux_status(state, p))
+            } else {
+                Ok(aux_status(state))
+            }
+        }
+        "op" => {
+            let op_val = input
+                .get("op")
+                .cloned()
+                .ok_or_else(|| "mask operation is missing".to_string())?;
+            let op: MaskOp =
+                serde_json::from_value(op_val).map_err(|e| format!("mask operation error: {e}"))?;
+            op.validate()
+                .map_err(|e| format!("mask operation error: {e}"))?;
+            let a_name = input_name(input, "mask")
+                .or_else(|| state.active_mask.clone())
+                .ok_or_else(|| "no mask selected: pick a mask or generate one first".to_string())?;
+            let target = input_name(input, "target").unwrap_or_else(|| a_name.clone());
+            let b_name = input_name(input, "b");
+            guard_aux_bytes(state, cells * 4, "mask operation")?;
+            let result = {
+                let a = state
+                    .masks
+                    .iter()
+                    .find(|m| m.name == a_name)
+                    .ok_or_else(|| format!("mask '{a_name}' does not exist"))?;
+                let b = match &b_name {
+                    Some(bn) => Some(
+                        state
+                            .masks
+                            .iter()
+                            .find(|m| m.name == *bn)
+                            .ok_or_else(|| format!("mask '{bn}' does not exist"))?,
+                    ),
+                    None => None,
+                };
+                apply_mask_op_sized(a, &op, b, w, h)
+                    .map_err(|e| format!("mask operation failed: {e}"))?
+            };
+            let kind = op.kind();
+            let mut layer = result;
+            layer.name = target.clone();
+            store_mask(state, layer)?;
+            state.active_mask = Some(target.clone());
+            state.message = format!("Mask '{a_name}' {kind} → '{target}' ({w}x{h})");
+            if want_preview {
+                let p = build_mask_preview(state, &target)?;
+                Ok(merge_aux_status(state, p))
+            } else {
+                Ok(aux_status(state))
+            }
+        }
+        "paint" => {
+            let name = input_name(input, "mask")
+                .or_else(|| state.active_mask.clone())
+                .unwrap_or_else(|| "painted".to_string());
+            let x = f32_of(input, "x", 0.5);
+            let y = f32_of(input, "y", 0.5);
+            let radius = f32_of(input, "radius", 0.08);
+            let strength = f32_of(input, "strength", 0.5);
+            let value = input
+                .get("value")
+                .and_then(Value::as_f64)
+                .map(|v| v as f32);
+            guard_aux_bytes(state, 0, "mask paint")?;
+            let report = {
+                let layer = state
+                    .masks
+                    .iter_mut()
+                    .find(|m| m.name == name)
+                    .ok_or_else(|| {
+                        format!("mask '{name}' does not exist; create a painted mask first")
+                    })?;
+                paint_mask(layer, w, h, x, y, radius, strength, value)
+                    .map_err(|e| format!("mask paint failed: {e}"))?
+            };
+            state.message = format!(
+                "Mask '{name}' painted: {} cells changed (max Δ {:.3})",
+                report.changed_cells, report.max_delta
+            );
+            let mut out = if want_preview {
+                let p = build_mask_preview(state, &name)?;
+                merge_aux_status(state, p)
+            } else {
+                aux_status(state)
+            };
+            if let Some(obj) = out.as_object_mut() {
+                obj.insert(
+                    "paint".to_string(),
+                    serde_json::to_value(report).map_err(|e| e.to_string())?,
+                );
+            }
+            Ok(out)
+        }
+        "preview" => {
+            let name = input_name(input, "name")
+                .or_else(|| input_name(input, "mask"))
+                .or_else(|| state.active_mask.clone())
+                .ok_or_else(|| "no mask selected: pick a mask or generate one first".to_string())?;
+            let p = build_mask_preview(state, &name)?;
+            Ok(merge_aux_status(state, p))
+        }
+        "delete" => {
+            let name = input_name(input, "name")
+                .or_else(|| input_name(input, "mask"))
+                .ok_or_else(|| "mask name must not be empty".to_string())?;
+            let before = state.masks.len();
+            state.masks.retain(|m| m.name != name);
+            if state.masks.len() == before {
+                return Err(format!("mask '{name}' does not exist"));
+            }
+            if state.active_mask.as_deref() == Some(name.as_str()) {
+                state.active_mask = state.masks.last().map(|m| m.name.clone());
+            }
+            state.message = format!("Mask '{name}' deleted");
+            Ok(aux_status(state))
+        }
+        other => Err(format!(
+            "unknown mask action '{other}' (choose status, create, generate, op, paint, preview, select, delete)"
+        )),
+    }
+}
+
+/// Create the default splat map when none exists yet: "grass", "rock", "sand",
+/// "snow" with material 0 at weight 1 everywhere.
+fn ensure_splat(state: &mut State, cells: usize, action: &str) -> Result<(), String> {
+    if state.splat.is_some() {
+        return Ok(());
+    }
+    let materials = vec![
+        "grass".to_string(),
+        "rock".to_string(),
+        "sand".to_string(),
+        "snow".to_string(),
+    ];
+    guard_aux_bytes(state, cells * 4 * materials.len(), action)?;
+    let map = SplatMap::new(materials, cells);
+    map.validate(cells)
+        .map_err(|e| format!("splat error: {e}"))?;
+    state.splat = Some(map);
+    Ok(())
+}
+
+fn splat_action(state: &mut State, input: &Value) -> Result<Value, String> {
+    if !state.ready {
+        return Err("no terrain yet: generate one first".to_string());
+    }
+    let action = input
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("status")
+        .to_ascii_lowercase();
+    let (w, h) = {
+        let hf = state.height();
+        (hf.width, hf.height)
+    };
+    let cells = w * h;
+    let want_preview = input
+        .get("preview")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let preview_plane = input_name(input, "plane");
+    match action.as_str() {
+        "status" | "list" => Ok(aux_status(state)),
+        "init" => {
+            let materials: Vec<String> = match input.get("materials").and_then(Value::as_array) {
+                Some(arr) => arr
+                    .iter()
+                    .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
+                    .filter(|s| !s.is_empty())
+                    .collect(),
+                None => vec![
+                    "grass".to_string(),
+                    "rock".to_string(),
+                    "sand".to_string(),
+                    "snow".to_string(),
+                ],
+            };
+            if materials.is_empty() {
+                return Err("splat map needs at least one material".to_string());
+            }
+            guard_aux_bytes(state, cells * 4 * materials.len(), "splat initialize")?;
+            let map = SplatMap::new(materials.clone(), cells);
+            map.validate(cells)
+                .map_err(|e| format!("splat error: {e}"))?;
+            state.splat = Some(map);
+            state.message = format!("Splat map initialized: {}", materials.join(", "));
+            if want_preview {
+                let p = build_splat_preview(state, preview_plane.as_deref())?;
+                Ok(merge_aux_status(state, p))
+            } else {
+                Ok(aux_status(state))
+            }
+        }
+        "add-material" => {
+            let material = input_name(input, "material")
+                .ok_or_else(|| "splat material name must not be empty".to_string())?;
+            guard_aux_bytes(state, cells * 4, "splat add material")?;
+            let map = state
+                .splat
+                .as_mut()
+                .ok_or_else(|| "no splat map yet: initialize it first".to_string())?;
+            map.add_material(&material, cells)
+                .map_err(|e| format!("splat error: {e}"))?;
+            state.message = format!(
+                "Splat material '{material}' added ({} materials)",
+                state.splat.as_ref().map(|s| s.materials.len()).unwrap_or(0)
+            );
+            if want_preview {
+                let p = build_splat_preview(state, preview_plane.as_deref())?;
+                Ok(merge_aux_status(state, p))
+            } else {
+                Ok(aux_status(state))
+            }
+        }
+        "assign" => {
+            let material = input_name(input, "material")
+                .ok_or_else(|| "splat material name must not be empty".to_string())?;
+            let weight = f32_of(input, "weight", 1.0);
+            let replace = input
+                .get("replace")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let mask_name = input_name(input, "mask");
+            ensure_splat(state, cells, "splat assign")?;
+            if !state
+                .splat
+                .as_ref()
+                .map(|s| s.materials.iter().any(|m| m == &material))
+                .unwrap_or(false)
+            {
+                guard_aux_bytes(state, cells * 4, "splat add material")?;
+                let map = state.splat.as_mut().expect("splat ensured above");
+                map.add_material(&material, cells)
+                    .map_err(|e| format!("splat error: {e}"))?;
+            }
+            let mask_data: Option<Vec<f32>> = match &mask_name {
+                Some(n) => Some(find_mask(state, n)?.data),
+                None => None,
+            };
+            let extra = mask_data.as_ref().map(|d| d.len() * 4).unwrap_or(0);
+            guard_aux_bytes(state, extra, "splat assign")?;
+            let map = state.splat.as_mut().expect("splat ensured above");
+            map.assign_from_mask(&material, mask_data.as_deref(), weight, replace)
+                .map_err(|e| format!("splat assign failed: {e}"))?;
+            state.message = match &mask_name {
+                Some(n) => format!(
+                    "Splat '{material}' assigned from mask '{n}' (weight {weight:.2}{})",
+                    if replace { ", replace" } else { "" }
+                ),
+                None => format!("Splat '{material}' set to weight {weight:.2} everywhere"),
+            };
+            if want_preview {
+                let p = build_splat_preview(state, preview_plane.as_deref())?;
+                Ok(merge_aux_status(state, p))
+            } else {
+                Ok(aux_status(state))
+            }
+        }
+        "paint" => {
+            let material = input_name(input, "material")
+                .ok_or_else(|| "splat material name must not be empty".to_string())?;
+            let x = f32_of(input, "x", 0.5);
+            let y = f32_of(input, "y", 0.5);
+            let radius = f32_of(input, "radius", 0.08);
+            let strength = f32_of(input, "strength", 0.5);
+            ensure_splat(state, cells, "splat paint")?;
+            guard_aux_bytes(state, cells * 8, "splat paint")?;
+            let report = state
+                .splat
+                .as_mut()
+                .expect("splat ensured above")
+                .paint(&material, w, h, x, y, radius, strength)
+                .map_err(|e| format!("splat paint failed: {e}"))?;
+            state.message = format!(
+                "Splat '{material}' painted: {} cells changed",
+                report.changed_cells
+            );
+            let mut out = if want_preview {
+                let p = build_splat_preview(state, preview_plane.as_deref())?;
+                merge_aux_status(state, p)
+            } else {
+                aux_status(state)
+            };
+            if let Some(obj) = out.as_object_mut() {
+                obj.insert(
+                    "paint".to_string(),
+                    serde_json::to_value(report).map_err(|e| e.to_string())?,
+                );
+            }
+            Ok(out)
+        }
+        "preview" => {
+            let p = build_splat_preview(state, preview_plane.as_deref())?;
+            Ok(merge_aux_status(state, p))
+        }
+        other => Err(format!(
+            "unknown splat action '{other}' (choose status, init, add-material, assign, paint, preview)"
+        )),
+    }
+}
+
+/// Export the splat map as an 8-bit PNG: `{"kind":"preview"}` writes the
+/// combined RGB8 preview; `{"kind":"plane","material":"rock"}` writes that
+/// material's grayscale weight plane. Bytes go to `output` and count toward
+/// the resident plan like every other export.
+fn export_splat(state: &mut State, input: &Value) -> Result<(), String> {
+    if !state.ready {
+        return Err("no terrain yet: generate one first".to_string());
+    }
+    let (w, h) = {
+        let hf = state.height();
+        (hf.width, hf.height)
+    };
+    let cells = w * h;
+    let kind = input
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("preview")
+        .to_ascii_lowercase();
+    if state.splat.is_none() {
+        return Err("no splat map yet: initialize it first".to_string());
+    }
+    match kind.as_str() {
+        "preview" => {
+            let rgb = {
+                guard_aux_bytes(state, cells * 3, "splat preview export")?;
+                let splat = state.splat.as_ref().expect("splat checked above");
+                splat
+                    .validate(cells)
+                    .map_err(|e| format!("splat error: {e}"))?;
+                splat
+                    .preview_rgb(cells)
+                    .map_err(|e| format!("splat error: {e}"))?
+            };
+            let png = maps::encode_rgb8_png(w, h, &rgb).map_err(|e| format!("PNG error: {e}"))?;
+            state.output = png;
+            state.last_export_bytes = state.output.len();
+            state.message = format!(
+                "Splat preview exported as 8-bit RGB PNG ({w}x{h}, {} bytes)",
+                state.output.len()
+            );
+            Ok(())
+        }
+        "plane" => {
+            let material = input_name(input, "material")
+                .ok_or_else(|| "splat plane export needs a material name".to_string())?;
+            let data = {
+                guard_aux_bytes(state, cells, "splat plane export")?;
+                let splat = state.splat.as_ref().expect("splat checked above");
+                splat
+                    .plane_u8(&material)
+                    .map_err(|e| format!("splat error: {e}"))?
+            };
+            let png = maps::encode_gray8_png(w, h, &data).map_err(|e| format!("PNG error: {e}"))?;
+            state.output = png;
+            state.last_export_bytes = state.output.len();
+            state.message = format!(
+                "Splat plane '{material}' exported as 8-bit grayscale PNG ({w}x{h}, {} bytes)",
+                state.output.len()
+            );
+            Ok(())
+        }
+        other => Err(format!(
+            "unknown splat export kind '{other}' (choose preview or plane)"
+        )),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn tw_mask() -> u32 {
+    let r = with_state(|s| {
+        let input = read_input(s)?;
+        mask_action(s, &input)
+    });
+    finish_json(r)
+}
+
+#[no_mangle]
+pub extern "C" fn tw_splat() -> u32 {
+    let r = with_state(|s| {
+        let input = read_input(s)?;
+        splat_action(s, &input)
+    });
+    finish_json(r)
+}
+
+#[no_mangle]
+pub extern "C" fn tw_export_splat() -> u32 {
+    match with_state(|s| {
+        let input = read_input(s)?;
+        export_splat(s, &input)
+    }) {
+        Some(()) => 0,
+        None => 1,
+    }
 }
 
 #[cfg(test)]
@@ -2584,5 +3408,344 @@ mod tests {
         assert!(message().contains("header says"), "{}", message());
         // The previous state was kept through every refusal.
         assert_eq!(out_name(), "Container");
+    }
+    fn png_ihdr(bytes: &[u8]) -> (u32, u32, u8, u8) {
+        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+        let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+        let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+        (w, h, bytes[24], bytes[25])
+    }
+
+    fn send_json(v: Value) {
+        send(&v.to_string());
+    }
+
+    fn layer_mean(name: &str) -> f64 {
+        let st = out();
+        st["masks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["name"] == name)
+            .unwrap_or_else(|| panic!("mask {name} missing"))["mean"]
+            .as_f64()
+            .unwrap()
+    }
+
+    #[test]
+    fn masks_and_splat_work_and_refuse_over_budget() {
+        let _guard = lock_tests();
+        send(r#"{"preset":"alpine","size":64,"seed":7,"name":"Masks"}"#);
+        assert_eq!(tw_new(), 0);
+
+        // Create a painted base layer with a preview.
+        send_json(json!({"action":"create","name":"painted","value":0.25,"preview":true}));
+        assert_eq!(tw_mask(), 0, "{}", message());
+        let st = out();
+        assert_eq!(st["masks"].as_array().unwrap().len(), 1);
+        assert_eq!(st["active"], "painted");
+        assert!((st["masks"][0]["mean"].as_f64().unwrap() - 0.25).abs() < 1e-4);
+        assert_eq!(st["preview"], true);
+        assert_eq!(st["previewWidth"], 64);
+        assert_eq!(st["previewHeight"], 64);
+        assert_eq!(with_state(|s| Ok(s.raster.len())).unwrap(), 64 * 64 * 4);
+        assert_eq!(st["previewKind"], "mask");
+
+        // Every generator exposed in the browser.
+        for (name, gen) in [
+            (
+                "slope",
+                json!({"type":"slope","min_deg":0.0,"max_deg":60.0}),
+            ),
+            ("height", json!({"type":"height","low":0.0,"high":1.0})),
+            ("curvature", json!({"type":"curvature","strength":8.0})),
+            ("flow", json!({"type":"flow"})),
+            ("wetness", json!({"type":"wetness","radius":3})),
+            (
+                "noise",
+                json!({"type":"noise","seed":3,"frequency":4.0,"octaves":5}),
+            ),
+            ("painted-copy", json!({"type":"painted","name":"painted"})),
+        ] {
+            send_json(json!({"action":"generate","name":name,"generator":gen}));
+            assert_eq!(tw_mask(), 0, "generator {name}: {}", message());
+            let st = out();
+            let layer = st["masks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|m| m["name"] == name)
+                .unwrap_or_else(|| panic!("mask {name} missing"))
+                .clone();
+            assert!(
+                layer["min"].as_f64().unwrap() >= 0.0 && layer["max"].as_f64().unwrap() <= 1.0,
+                "{name} out of range"
+            );
+            assert_eq!(layer["cells"], 64 * 64);
+        }
+        // Painted generator on a missing layer is refused by the core.
+        send_json(
+            json!({"action":"generate","name":"bad","generator":{"type":"painted","name":"missing"}}),
+        );
+        assert_eq!(tw_mask(), 1);
+        assert!(message().contains("does not exist"), "{}", message());
+
+        // Ops: invert, blur, erode, dilate, levels and combine.
+        send_json(json!({"action":"status"}));
+        assert_eq!(tw_mask(), 0);
+        let slope_mean = layer_mean("slope");
+        let ops: [(&str, &str, Value, Option<&str>); 6] = [
+            ("invert", "slope", json!({"op":"invert"}), None),
+            ("blur", "slope", json!({"op":"blur","radius":2}), None),
+            ("erode", "slope", json!({"op":"erode","radius":1}), None),
+            ("dilate", "slope", json!({"op":"dilate","radius":1}), None),
+            (
+                "levels",
+                "slope",
+                json!({"op":"levels","in_low":0.2,"in_high":0.8,"gamma":1.2,"out_low":0.1,"out_high":0.9}),
+                None,
+            ),
+            (
+                "combine",
+                "slope",
+                json!({"op":"combine","mode":"multiply","amount":0.5}),
+                Some("noise"),
+            ),
+        ];
+        for (target, mask, op, b) in ops {
+            let mut req = json!({"action":"op","mask":mask,"op":op,"target":target,"preview":target == "invert"});
+            if let Some(b) = b {
+                req["b"] = json!(b);
+            }
+            send_json(req);
+            assert_eq!(tw_mask(), 0, "op {target}: {}", message());
+            let st = out();
+            let layer = st["masks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|m| m["name"] == target)
+                .unwrap_or_else(|| panic!("mask {target} missing after op"))
+                .clone();
+            assert!(
+                layer["min"].as_f64().unwrap() >= 0.0 && layer["max"].as_f64().unwrap() <= 1.0,
+                "{target} out of range"
+            );
+            if target == "invert" {
+                assert!((layer["mean"].as_f64().unwrap() - (1.0 - slope_mean)).abs() < 1e-3);
+                assert_eq!(st["preview"], true);
+                assert_eq!(st["previewName"], "invert");
+            }
+        }
+        // Combine needs a second mask when asked for one that does not exist.
+        send_json(
+            json!({"action":"op","op":{"op":"combine","mode":"add","amount":0.5},"b":"nope"}),
+        );
+        assert_eq!(tw_mask(), 1);
+        assert!(message().contains("does not exist"), "{}", message());
+
+        // Paint a dab into the painted layer.
+        send_json(
+            json!({"action":"paint","mask":"painted","x":0.5,"y":0.5,"radius":0.2,"strength":1.0,"value":1.0,"preview":true}),
+        );
+        assert_eq!(tw_mask(), 0, "{}", message());
+        let st = out();
+        assert!(st["paint"]["changed_cells"].as_u64().unwrap() > 0);
+        assert_eq!(st["preview"], true);
+        assert!(layer_mean("painted") > 0.26);
+        // Paint on a missing layer is refused.
+        send_json(
+            json!({"action":"paint","mask":"missing","x":0.5,"y":0.5,"radius":0.1,"strength":1.0}),
+        );
+        assert_eq!(tw_mask(), 1);
+        assert!(message().contains("does not exist"), "{}", message());
+
+        // Splat map: init, assign from a mask, add a material, paint.
+        send_json(
+            json!({"action":"init","materials":["grass","rock","sand","snow"],"preview":true}),
+        );
+        assert_eq!(tw_splat(), 0, "{}", message());
+        let st = out();
+        assert_eq!(st["splat"]["materials"].as_array().unwrap().len(), 4);
+        assert_eq!(st["preview"], true);
+        assert_eq!(st["previewKind"], "splat");
+        assert_eq!(with_state(|s| Ok(s.raster.len())).unwrap(), 64 * 64 * 4);
+
+        let rock_before = out()["splat"]["means"][1].as_f64().unwrap();
+        send_json(
+            json!({"action":"assign","material":"rock","mask":"slope","weight":0.8,"preview":true}),
+        );
+        assert_eq!(tw_splat(), 0, "{}", message());
+        let st = out();
+        assert!(st["splat"]["means"][1].as_f64().unwrap() > rock_before + 0.05);
+        assert_eq!(st["preview"], true);
+        assert_eq!(st["previewName"], "splat");
+        // Every cell sums to 1 and has at most four planes.
+        with_state(|s| {
+            let splat = s.splat.as_ref().unwrap();
+            assert_eq!(splat.materials, vec!["grass", "rock", "sand", "snow"]);
+            assert_eq!(splat.weights.len(), 4);
+            for i in 0..64 * 64 {
+                let sum: f32 = splat.weights.iter().map(|p| p[i]).sum();
+                assert!((sum - 1.0).abs() < 1e-4, "cell {i} sums to {sum}");
+            }
+            Ok(())
+        })
+        .unwrap();
+        send_json(json!({"action":"assign","material":"rock","mask":"missing","weight":0.5}));
+        assert_eq!(tw_splat(), 1);
+        assert!(message().contains("does not exist"), "{}", message());
+
+        send_json(json!({"action":"add-material","material":"mud"}));
+        assert_eq!(tw_splat(), 0, "{}", message());
+        assert_eq!(out()["splat"]["materials"].as_array().unwrap().len(), 5);
+        send_json(
+            json!({"action":"paint","material":"rock","x":0.25,"y":0.25,"radius":0.2,"strength":0.9,"preview":true}),
+        );
+        assert_eq!(tw_splat(), 0, "{}", message());
+        assert!(out()["paint"]["changed_cells"].as_u64().unwrap() > 0);
+        with_state(|s| {
+            let splat = s.splat.as_ref().unwrap();
+            assert_eq!(splat.weights.len(), 5);
+            for i in 0..64 * 64 {
+                let sum: f32 = splat.weights.iter().map(|p| p[i]).sum();
+                assert!((sum - 1.0).abs() < 1e-4, "cell {i} sums to {sum}");
+            }
+            Ok(())
+        })
+        .unwrap();
+
+        // 8-bit PNG exports: combined RGB8 preview and grayscale weight plane.
+        send_json(json!({"kind":"preview"}));
+        assert_eq!(tw_export_splat(), 0, "{}", message());
+        let preview_png = with_state(|s| Ok(s.output.clone())).unwrap();
+        assert_eq!(png_ihdr(&preview_png), (64, 64, 8, 2), "preview IHDR");
+        assert!(message().contains("Splat preview exported as 8-bit RGB PNG"));
+        assert_eq!(
+            with_state(|s| Ok(s.last_export_bytes)).unwrap(),
+            preview_png.len()
+        );
+        send_json(json!({"kind":"plane","material":"rock"}));
+        assert_eq!(tw_export_splat(), 0, "{}", message());
+        let plane_png = with_state(|s| Ok(s.output.clone())).unwrap();
+        assert_eq!(png_ihdr(&plane_png), (64, 64, 8, 0), "plane IHDR");
+        assert!(message().contains("Splat plane 'rock' exported as 8-bit grayscale PNG"));
+        send_json(json!({"kind":"plane","material":"missing"}));
+        assert_eq!(tw_export_splat(), 1);
+        assert!(message().contains("does not exist"), "{}", message());
+        send_json(json!({"kind":"bogus"}));
+        assert_eq!(tw_export_splat(), 1);
+        assert!(message().contains("unknown splat export kind"));
+
+        // Over-budget refusals happen BEFORE any allocation. Leave only 1 KiB
+        // of headroom under the 1 GiB budget with a simulated resident export.
+        let cells = 64 * 64;
+        with_state(|s| {
+            let base = resident_peak_for_grid(cells, 0) + s.aux_bytes();
+            s.last_export_bytes = GRID_BUDGET_BYTES - base - 1024;
+            Ok(())
+        })
+        .unwrap();
+        let before =
+            with_state(|s| Ok((s.masks.len(), s.splat.as_ref().map(|p| p.materials.len()))))
+                .unwrap();
+        assert_eq!(before, (14, Some(5)));
+        let aux_before = with_state(|s| Ok(s.aux_bytes())).unwrap();
+        let output_before = with_state(|s| Ok(s.output.clone())).unwrap();
+
+        send_json(json!({"action":"create","name":"over","value":0.5,"preview":true}));
+        assert_eq!(tw_mask(), 1);
+        assert!(
+            message().contains("refused") && message().contains("Nothing was allocated"),
+            "{}",
+            message()
+        );
+        send_json(json!({"action":"generate","name":"over-noise","generator":{"type":"noise"}}));
+        assert_eq!(tw_mask(), 1);
+        assert!(message().contains("mask generate refused"), "{}", message());
+        send_json(json!({"action":"op","mask":"slope","op":{"op":"invert"},"target":"over-op"}));
+        assert_eq!(tw_mask(), 1);
+        assert!(
+            message().contains("mask operation refused"),
+            "{}",
+            message()
+        );
+        with_state(|s| {
+            assert_eq!(s.masks.len(), before.0);
+            assert!(s
+                .masks
+                .iter()
+                .all(|m| m.name != "over" && m.name != "over-noise" && m.name != "over-op"));
+            assert_eq!(s.aux_bytes(), aux_before);
+            assert_eq!(s.output, output_before);
+            Ok(())
+        })
+        .unwrap();
+
+        // Already over budget (resident export is 2 KiB above the ceiling):
+        // in-place paint, splat preview and splat exports are refused too.
+        with_state(|s| {
+            s.last_export_bytes = GRID_BUDGET_BYTES;
+            Ok(())
+        })
+        .unwrap();
+        send_json(
+            json!({"action":"paint","mask":"painted","x":0.5,"y":0.5,"radius":0.1,"strength":1.0}),
+        );
+        assert_eq!(tw_mask(), 1);
+        assert!(message().contains("mask paint refused"), "{}", message());
+        send_json(json!({"action":"preview"}));
+        assert_eq!(tw_splat(), 1);
+        assert!(message().contains("splat preview refused"), "{}", message());
+        send_json(json!({"kind":"preview"}));
+        assert_eq!(tw_export_splat(), 1);
+        assert!(
+            message().contains("splat preview export refused"),
+            "{}",
+            message()
+        );
+        send_json(
+            json!({"action":"paint","material":"rock","x":0.5,"y":0.5,"radius":0.1,"strength":1.0}),
+        );
+        assert_eq!(tw_splat(), 1);
+        assert!(message().contains("splat paint refused"), "{}", message());
+        // Init and assign on a fresh splat are refused before creating one.
+        with_state(|s| {
+            s.splat = None;
+            Ok(())
+        })
+        .unwrap();
+        send_json(json!({"action":"init","materials":["grass","rock"]}));
+        assert_eq!(tw_splat(), 1);
+        assert!(
+            message().contains("splat initialize refused"),
+            "{}",
+            message()
+        );
+        send_json(json!({"action":"assign","material":"rock","weight":1.0}));
+        assert_eq!(tw_splat(), 1);
+        assert!(message().contains("splat assign refused"), "{}", message());
+        with_state(|s| {
+            assert!(s.splat.is_none());
+            assert_eq!(s.masks.len(), before.0);
+            assert_eq!(s.output, output_before);
+            s.last_export_bytes = 0;
+            Ok(())
+        })
+        .unwrap();
+        // With the budget free again, the same preview previews and exports work.
+        send_json(json!({"action":"create","name":"fits","value":0.5}));
+        assert_eq!(tw_mask(), 0, "{}", message());
+
+        // Replacing the terrain grid clears mask layers and the splat map.
+        send(r#"{"preset":"island","size":128,"seed":3,"name":"New grid"}"#);
+        assert_eq!(tw_new(), 0);
+        let st = out();
+        assert_eq!(st["maskCount"], 0);
+        assert_eq!(st["hasSplat"], false);
+        send_json(json!({"action":"status"}));
+        assert_eq!(tw_mask(), 0);
+        assert_eq!(out()["masks"].as_array().unwrap().len(), 0);
+        assert_eq!(out()["splat"], Value::Null);
     }
 }

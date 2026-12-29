@@ -178,6 +178,34 @@ export async function loadEngine(url) {
     sessionCommit() {
       return jsonCall(ex.tw_session_commit);
     },
+    // Mask and splat actions return the core's JSON status; a preview action
+    // also fills the raster buffer with a downsampled RGBA image.
+    mask(payload) {
+      writeInput(JSON.stringify(payload));
+      call(ex.tw_mask());
+      const meta = JSON.parse(outputText());
+      if (meta.preview) {
+        const raster = new Uint8Array(memory(), ex.tw_raster_ptr(), ex.tw_raster_len()).slice();
+        return { ...meta, raster };
+      }
+      return meta;
+    },
+    splat(payload) {
+      writeInput(JSON.stringify(payload));
+      call(ex.tw_splat());
+      const meta = JSON.parse(outputText());
+      if (meta.preview) {
+        const raster = new Uint8Array(memory(), ex.tw_raster_ptr(), ex.tw_raster_len()).slice();
+        return { ...meta, raster };
+      }
+      return meta;
+    },
+    // 8-bit PNG splat export: { kind: "preview" } or { kind: "plane", material }.
+    exportSplat(spec) {
+      writeInput(JSON.stringify(spec));
+      call(ex.tw_export_splat());
+      return outputBytes();
+    },
     lastMessage: message,
   };
 }
