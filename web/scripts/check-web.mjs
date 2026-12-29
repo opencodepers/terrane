@@ -1736,23 +1736,29 @@ try {
     await bpage.waitForSelector("#btn-mask-generate");
     await bpage.fill("#mask-name", "big");
     const oneMaskBytes = 4096 * 4096 * 4;
-    const clickAndWait = async (sel, pred, ms = 20000) => {
+    // Click once and confirm the click reached the handler (busy flag or an aux
+    // change); only a click that changed nothing is retried. A started 4096²
+    // mask generation is never clicked twice: a second generate would add a
+    // second 64 MiB layer.
+    const clickAndWait = async (sel, pred) => {
       for (let attempt = 0; attempt < 3; attempt++) {
         await bpage.waitForFunction(() => !window.__terrane.status().busy);
+        const before = await bpage.evaluate(() => JSON.stringify(window.__terrane.status().aux));
         await bpage.click(sel);
         try {
-          await bwait(pred, ms);
-          return true;
+          await bpage.waitForFunction((b) => { const st = window.__terrane.status(); return st.busy || JSON.stringify(st.aux) !== b; }, before, { timeout: 8000 });
         } catch (err) {
           if (attempt === 2) throw err;
+          continue;
         }
+        await bwait(pred, 180000);
+        return;
       }
-      return false;
     };
     await clickAndWait("#btn-mask-generate", () => {
       const st = window.__terrane.status();
       return !st.busy && (st.aux.masks.length === 1 || /mask generate refused/.test(st.aux.lastRefused));
-    }, 60000);
+    });
     let ma = await bpage.evaluate(() => window.__terrane.status());
     const firstFit = ma.aux.masks.length === 1;
     let heldMiB = 0;
