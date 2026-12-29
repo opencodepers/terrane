@@ -2208,6 +2208,12 @@ fn preview_dims(w: usize, h: usize) -> (usize, usize) {
     (w.div_ceil(scale), h.div_ceil(scale))
 }
 
+/// Bytes a downsampled preview of the current grid needs (RGBA8, at most 512 px per side).
+fn preview_bytes(w: usize, h: usize) -> usize {
+    let (pw, ph) = preview_dims(w, h);
+    pw * ph * 4
+}
+
 fn layer_stats(layer: &MaskLayer) -> Value {
     let mut min = f32::INFINITY;
     let mut max = f32::NEG_INFINITY;
@@ -2455,6 +2461,10 @@ fn mask_action(state: &mut State, input: &Value) -> Result<Value, String> {
         .get("preview")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    // A mask operation that builds a preview must price the preview together
+    // with the new layer, so an over-budget call is refused before it stores a
+    // layer whose preview allocation would then fail.
+    let preview_extra = if want_preview { preview_bytes(w, h) } else { 0 };
     match action.as_str() {
         "status" | "list" => Ok(aux_status(state)),
         "select" => {
@@ -2481,7 +2491,7 @@ fn mask_action(state: &mut State, input: &Value) -> Result<Value, String> {
                     "mask create value must be between 0 and 1, got {value}"
                 ));
             }
-            guard_aux_bytes(state, cells * 4, "mask create")?;
+            guard_aux_bytes(state, cells * 4 + preview_extra, "mask create")?;
             let layer = MaskLayer::filled(name.clone(), w, h, value);
             store_aux_mask(state, layer)?;
             state.active_mask = Some(name.clone());
@@ -2505,7 +2515,7 @@ fn mask_action(state: &mut State, input: &Value) -> Result<Value, String> {
             generator
                 .validate()
                 .map_err(|e| format!("mask generator error: {e}"))?;
-            guard_aux_bytes(state, cells * 4, "mask generate")?;
+            guard_aux_bytes(state, cells * 4 + preview_extra, "mask generate")?;
             let layer = {
                 let hf = state.height();
                 generator
@@ -2549,7 +2559,7 @@ fn mask_action(state: &mut State, input: &Value) -> Result<Value, String> {
                 .ok_or_else(|| "no mask selected: pick a mask or generate one first".to_string())?;
             let target = input_name(input, "target").unwrap_or_else(|| a_name.clone());
             let b_name = input_name(input, "b");
-            guard_aux_bytes(state, cells * 4, "mask operation")?;
+            guard_aux_bytes(state, cells * 4 + preview_extra, "mask operation")?;
             let result = {
                 let a = state
                     .masks
@@ -2771,7 +2781,8 @@ fn splat_action(state: &mut State, input: &Value) -> Result<Value, String> {
                 None => None,
             };
             let extra = mask_data.as_ref().map(|d| d.len() * 4).unwrap_or(0);
-            guard_aux_bytes(state, extra, "splat assign")?;
+            let splat_preview_extra = if want_preview { preview_bytes(w, h) } else { 0 };
+            guard_aux_bytes(state, extra + splat_preview_extra, "splat assign")?;
             let map = state.splat.as_mut().expect("splat ensured above");
             map.assign_from_mask(&material, mask_data.as_deref(), weight, replace)
                 .map_err(|e| format!("splat assign failed: {e}"))?;
@@ -4163,5 +4174,59 @@ mod tests {
             s.last_export_bytes = 0;
             Ok(())
         });
+    }
+
+    #[test]
+    fn preview_is_priced_with_the_mask_layer_before_allocation() {
+        let _guard = lock_tests();
+        send(r#"{"preset":"alpine","size":64,"seed":7,"name":"PreviewBudget"}"#);
+        assert_eq!(tw_new(), 0);
+        // Fill the budget so the 16 KiB layer alone fits exactly, but the
+        // 16 KiB preview that comes with it does not.
+        let cells = 64 * 64usize;
+        let layer = cells * 4;
+        let preview = cells * 4;
+        let terrain = cells * 24 * (1 + undo_limit_for_cells(cells));
+        let fits_layer = terrain + SESSION_COPY_BYTES + layer;
+        with_state(|s| {
+            s.last_export_bytes = GRID_BUDGET_BYTES - fits_layer;
+            Ok(())
+        })
+        .unwrap();
+        send_json(
+            json!({"action":"generate","name":"over","generator":{"type":"noise"},"preview":true}),
+        );
+        assert_eq!(tw_mask(), 1);
+        let msg = message();
+        assert!(
+            msg.contains("mask generate refused")
+                && msg.contains("Nothing was allocated")
+                && msg.contains("new allocation"),
+            "{msg}"
+        );
+        with_state(|s| {
+            assert!(
+                s.masks.is_empty(),
+                "layer must not be stored when its preview cannot fit"
+            );
+            assert_eq!(s.aux_bytes(), 0);
+            assert!(s.raster.is_empty());
+            s.last_export_bytes = 0;
+            Ok(())
+        })
+        .unwrap();
+        // Without the preview the same layer fits and is stored.
+        send_json(
+            json!({"action":"generate","name":"fits","generator":{"type":"noise"},"preview":false}),
+        );
+        assert_eq!(tw_mask(), 0, "{}", message());
+        with_state(|s| {
+            assert_eq!(s.masks.len(), 1);
+            assert_eq!(s.aux_bytes(), layer);
+            Ok(())
+        })
+        .unwrap();
+        // A preview for the stored layer is now refused instead of half-applied.
+        let _ = preview;
     }
 }
