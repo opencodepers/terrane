@@ -1769,11 +1769,12 @@ try {
         maskRefused = ma.aux.lastRefused;
       }
     }
-    const mm = /refused: about (\d+) MiB resident \(768 MiB terrain \+ undo at 16777216 cells, 128 MiB session copy, (\d+) MiB last export buffer, (\d+) MiB masks and splat held, 64 MiB new allocation\)/.exec(maskRefused || "");
+    const mm = /refused: about (\d+) MiB resident \(768 MiB terrain \+ undo at 16777216 cells, 128 MiB session copy, (\d+) MiB last export buffer, (\d+) MiB masks and splat held, (\d+) MiB new allocation\)/.exec(maskRefused || "");
     const lastExportMiB = mm ? Number(mm[2]) : -1;
-    const expectPeak = 896 + heldMiB + lastExportMiB + 64;
+    // The guard prices the 64 MiB layer plus the 1 MiB downsampled preview (65 MiB).
+    const expectPeak = 896 + heldMiB + lastExportMiB + 65;
     ok("mask create over the 1,024 MiB resident plan is refused before allocating (4096²)",
-      Boolean(mm) && expectPeak > 1024 && Number(mm[1]) === expectPeak && Number(mm[3]) === heldMiB && (lastExportMiB === 0 || lastExportMiB === 64)
+      Boolean(mm) && expectPeak > 1024 && Number(mm[1]) === expectPeak && Number(mm[3]) === heldMiB && Number(mm[4]) === 65 && (lastExportMiB === 0 || lastExportMiB === 64)
         && /Nothing was allocated/.test(maskRefused) && ma.aux.masks.length === heldMiB / 64 && ma.aux.maskBytes === heldMiB * 1024 * 1024,
       `"${(maskRefused || "").slice(0, 200)}"; masks held ${ma.aux.masks.length} (${ma.aux.maskBytes} bytes), ${heldMiB} MiB`);
     // Splat assignment needs 4 planes x 64 MiB = 256 MiB more: refused before allocating.
@@ -1781,9 +1782,9 @@ try {
     await clickAndWait("#btn-splat-assign", () => { const st = window.__terrane.status(); return !st.busy && /splat assign refused/.test(st.aux.lastRefused); });
     const bs = await bpage.evaluate(() => window.__terrane.status());
     const splatRefused = bs.aux.lastRefused;
-    const sm = /splat assign refused: about (\d+) MiB resident \(768 MiB terrain \+ undo at 16777216 cells, 128 MiB session copy, (\d+) MiB last export buffer, (\d+) MiB masks and splat held, 256 MiB new allocation\)/.exec(splatRefused || "");
+    const sm = /splat assign refused: about (\d+) MiB resident \(768 MiB terrain \+ undo at 16777216 cells, 128 MiB session copy, (\d+) MiB last export buffer, (\d+) MiB masks and splat held, (\d+) MiB new allocation\)/.exec(splatRefused || "");
     ok("splat assignment over the 1,024 MiB resident plan is refused before allocating and creates no splat map",
-      Boolean(sm) && Number(sm[1]) === 896 + heldMiB + lastExportMiB + 256 && Number(sm[2]) === lastExportMiB && Number(sm[3]) === heldMiB
+      Boolean(sm) && Number(sm[1]) === 896 + heldMiB + lastExportMiB + 257 && Number(sm[2]) === lastExportMiB && Number(sm[3]) === heldMiB && Number(sm[4]) === 257
         && /Nothing was allocated/.test(splatRefused) && !bs.hasSplat && bs.aux.splat === null && bs.aux.splatBytes === 0,
       `"${(splatRefused || "").slice(0, 200)}"; hasSplat ${bs.hasSplat}, splat ${bs.aux.splat === null ? "none" : "present"}`);
     numbers.maskSplatBudget = {
