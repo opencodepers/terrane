@@ -1735,7 +1735,7 @@ try {
     await bpage.evaluate(() => document.querySelector('.tw-rail-btn[data-panel="masks"]').click());
     await bpage.waitForSelector("#btn-mask-generate");
     const oneMaskBytes = 4096 * 4096 * 4;
-    const clickAndWait = async (sel, pred, ms = 20000) => {
+    const clickAndWait = async (sel, pred, ms = 20000, arg = null) => {
       for (let attempt = 0; attempt < 3; attempt++) {
         await bpage.waitForFunction(() => !window.__terrane.status().busy);
         const before = await bpage.evaluate(() => JSON.stringify(window.__terrane.status().aux));
@@ -1746,7 +1746,7 @@ try {
           if (attempt === 2) throw err;
           continue;
         }
-        await bwait(pred, ms);
+        await bpage.waitForFunction(pred, arg, { timeout: ms });
         return;
       }
     };
@@ -1756,10 +1756,10 @@ try {
     for (let i = 1; i <= 4 && ma.aux.masks.length === i - 1; i++) {
       await bpage.fill("#mask-name", "big" + i);
       const want = i;
-      await clickAndWait("#btn-mask-generate", () => {
+      await clickAndWait("#btn-mask-generate", (w) => {
         const st = window.__terrane.status();
-        return !st.busy && (st.aux.masks.length === want || /mask generate refused/.test(st.aux.lastRefused));
-      }, 180000);
+        return !st.busy && (st.aux.masks.length === w || /mask generate refused/.test(st.aux.lastRefused));
+      }, 180000, want);
       ma = await bpage.evaluate(() => window.__terrane.status());
       if (ma.aux.masks.length === want) {
         heldMiB = want * 64;
