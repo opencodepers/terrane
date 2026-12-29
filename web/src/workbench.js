@@ -219,6 +219,25 @@ function pane(mode, density) {
           </div>
         </div>
       </div>
+
+    <div class="wb-sec"><h3 class="wb-sec-title">Rivers and roads path editor: selected/disabled path buttons, parameter rows, carve report, mask badges</h3>
+      <div class="wb-row">
+        <button class="s2-Button s2-Button--primary s2-Button--S" type="button">River 1 · 3 pts</button>
+        <button class="s2-Button s2-Button--secondary s2-Button--S" type="button">River 2 · 2 pts</button>
+        <button class="s2-Button s2-Button--secondary s2-Button--S is-hover" type="button">Road 1 · 3 pts</button>
+        <button class="s2-Button s2-Button--secondary s2-Button--S" type="button" disabled>Delete point</button>
+      </div>
+      <div class="wb-grid">
+        <div class="wb-field"><label class="s2-Field-label" for="pr-${id}">Bed slope</label><div class="s2-Field-controls"><input class="s2-Slider" id="pr-${id}" type="range" min="0" max="100" value="20" style="--s2-slider-fill: 20%" aria-label="Bed slope"><input class="s2-NumberField" type="number" value="0.02" aria-label="Bed slope value"></div></div>
+        <div class="wb-field"><label class="s2-Field-label" for="pm-${id}">Cut/fill mode</label><div class="s2-Picker"><select class="s2-Picker-input" id="pm-${id}" aria-label="Cut/fill mode"><option>Cut and fill</option><option>Cut only</option><option>Fill only</option></select></div></div>
+        <div class="wb-field"><input class="s2-SearchField" type="search" placeholder="Filter paths" aria-label="Filter paths"></div>
+      </div>
+      <div class="wb-row">
+        <button class="s2-Button s2-Button--primary s2-Button--S" type="button">Carve rivers</button>
+        <button class="s2-Button s2-Button--secondary s2-Button--S" type="button">View river mask</button>
+        <span class="s2-Badge s2-Badge--accent">river-carved</span><span class="s2-Badge s2-Badge--notice">road-carved</span>
+      </div>
+      <div class="s2-InlineAlert"><strong>Carve report:</strong> River 1: 665 cells carved, max cut 12.400 m, mean cut 3.100 m</div>
     </div>
   </section>`;
 }
