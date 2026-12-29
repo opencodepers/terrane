@@ -501,6 +501,10 @@ try {
   await page.click('.tw-rail-btn[data-panel="generate"]');
   await page.selectOption("#gen-size", "512");
   await setNumber(page, "gen-seed", 7);
+  // Wait until the previous worker call has fully cleared the busy flag: the
+  // generate handler ignores clicks while busy, and a click that lands in that
+  // window would otherwise leave this wait with no work started.
+  await page.waitForFunction(() => { const st = window.__terrane.status(); return st.ready && !st.busy; }, null, { timeout: 60000 });
   await page.click("#btn-generate");
   await waitStats(page, () => /^Generated 512/.test(window.__terrane.status().message) && window.__terrane.status().gridW === 512, 180000);
   const single = await page.evaluate(() => window.__terrane.benchErode({
