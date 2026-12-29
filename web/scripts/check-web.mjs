@@ -139,11 +139,11 @@ try {
   const st0 = await page.evaluate(() => window.__terrane.status());
   const px0 = await page.evaluate(() => window.__terrane.renderNow());
   const statusLine = await page.locator("#status-line").innerText();
-  ok("boot: terrane-core 1.3.2 in WebAssembly, WebGL 2, 256×256 opening terrain",
-    st0.coreVersion === "1.3.2" && st0.backend === "WebGL 2" && st0.gridW === 256 && st0.cells === 65536 && st0.wasmBytes > 500000,
+  ok("boot: terrane-core 1.4.0 in WebAssembly, WebGL 2, 256×256 opening terrain",
+    st0.coreVersion === "1.4.0" && st0.backend === "WebGL 2" && st0.gridW === 256 && st0.cells === 65536 && st0.wasmBytes > 500000,
     `core ${st0.coreVersion}, wasm ${st0.wasmBytes} bytes, ${st0.backend}, ${st0.gridW}×${st0.gridH}, cells ${st0.cells}`);
   ok("status line names solver version, grid, renderer backend and limits",
-    /Terrane core 1\.3\.2/.test(statusLine) && /256×256/.test(statusLine) && /WebGL 2/.test(statusLine) && /limits: grid 64–2048/.test(statusLine) && /Web Worker/.test(statusLine) && /named local save slots in IndexedDB \(512 MiB budget each, separate snapshots\)/.test(statusLine),
+    /Terrane core 1\.4\.0/.test(statusLine) && /256×256/.test(statusLine) && /WebGL 2/.test(statusLine) && /limits: grid 64–4096/.test(statusLine) && /Web Worker/.test(statusLine) && /named local save slots in IndexedDB \(512 MiB budget each, separate snapshots\)/.test(statusLine),
     statusLine.replace(/\s+/g, " ").slice(0, 240));
   ok("terrain viewport draws real pixels", px0 && px0.mean > 4 && px0.bright > 100, px0 ? `mean ${px0.mean.toFixed(2)}, bright ${px0.bright} of ${px0.width}×${px0.height}` : "no pixels");
   await page.screenshot({ path: path.join(CHECKS, "desktop-dark-1440.png") });
@@ -326,13 +326,49 @@ try {
     `${pngDl.name}, ${pngDl.buf.length} bytes, ${pngInfo ? pngInfo.width + "×" + pngInfo.height : "bad header"}`);
   numbers.pngPng = { name: pngDl.name, bytes: pngDl.buf.length, width: pngInfo?.width, height: pngInfo?.height };
 
+  // 16-bit PNG and EXR of the heightfield and erosion maps (written by core).
+  await page.click('.tw-rail-btn[data-panel="export"]');
+  const h16Dl = await grabDownload(page, () => page.click("#btn-export-height-png16"));
+  const h16 = h16Dl.buf;
+  const h16Info = h16.length > 26 && h16.subarray(1, 4).toString("latin1") === "PNG" ? { depth: h16[24], colour: h16[25], width: h16.readUInt32BE(16), height: h16.readUInt32BE(20) } : null;
+  ok("height 16-bit PNG export is a real 16-bit grayscale PNG at the grid size",
+    h16Dl.name === "terrane-height-16bit.png" && h16Info && h16Info.depth === 16 && h16Info.colour === 0 && h16Info.width === 256 && h16Info.height === 256 && h16.length > 100000,
+    `${h16Dl.name}, ${h16.length.toLocaleString("en-US")} bytes, bit depth ${h16Info ? h16Info.depth : "?"}, colour type ${h16Info ? h16Info.colour : "?"}, ${h16Info ? h16Info.width + "×" + h16Info.height : "bad header"}`);
+  numbers.png16Height = { name: h16Dl.name, bytes: h16.length, depth: h16Info?.depth, colour: h16Info?.colour };
+  const hExrDl = await grabDownload(page, () => page.click("#btn-export-height-exr"));
+  const hExr = hExrDl.buf;
+  const exrMagic = hExr.length > 8 ? [hExr[0], hExr[1], hExr[2], hExr[3]].map((b) => b.toString(16).padStart(2, "0")).join(" ") : "?";
+  ok("height EXR export is an uncompressed half-float OpenEXR file",
+    hExrDl.name === "terrane-height.exr" && exrMagic === "76 2f 31 01" && hExr.length > 80000,
+    `${hExrDl.name}, ${hExr.length.toLocaleString("en-US")} bytes, magic ${exrMagic}`);
+  numbers.exrHeight = { name: hExrDl.name, bytes: hExr.length, magic: exrMagic };
+  const e16Dl = await grabDownload(page, () => page.click("#btn-export-erosion-png16"));
+  const e16 = e16Dl.buf;
+  const e16Info = e16.length > 26 && e16.subarray(1, 4).toString("latin1") === "PNG" ? { depth: e16[24], colour: e16[25], width: e16.readUInt32BE(16), height: e16.readUInt32BE(20) } : null;
+  ok("erosion 16-bit PNG export is a real 16-bit grayscale PNG at the grid size",
+    e16Dl.name === "terrane-erosion-16bit.png" && e16Info && e16Info.depth === 16 && e16Info.colour === 0 && e16Info.width === 256 && e16Info.height === 256 && e16.length > 100000,
+    `${e16Dl.name}, ${e16.length.toLocaleString("en-US")} bytes, bit depth ${e16Info ? e16Info.depth : "?"}, colour type ${e16Info ? e16Info.colour : "?"}, ${e16Info ? e16Info.width + "×" + e16Info.height : "bad header"}`);
+  numbers.png16Erosion = { name: e16Dl.name, bytes: e16.length, depth: e16Info?.depth };
+  const eExrDl = await grabDownload(page, () => page.click("#btn-export-erosion-exr"));
+  ok("erosion EXR export is an uncompressed half-float OpenEXR file",
+    eExrDl.name === "terrane-erosion.exr" && eExrDl.buf.length > 80000 && eExrDl.buf[0] === 0x76 && eExrDl.buf[1] === 0x2f && eExrDl.buf[2] === 0x31 && eExrDl.buf[3] === 0x01,
+    `${eExrDl.name}, ${eExrDl.buf.length.toLocaleString("en-US")} bytes`);
+  numbers.exrErosion = { name: eExrDl.name, bytes: eExrDl.buf.length };
+  const lastExp = await page.evaluate(() => window.__terrane.status().lastExportBytes);
+  ok("the last export buffer is tracked as resident and the 4096 import guard prices it",
+    lastExp === eExrDl.buf.length && (await page.evaluate(() => window.__terrane.residentGuard(4096, 1))) === null
+      && /Import refused/.test(await page.evaluate(() => window.__terrane.residentGuard(4096, 1, 384 * 1024 * 1024) || ""))
+      && /last export buffer/.test(await page.evaluate(() => window.__terrane.residentGuard(4096, 1, 384 * 1024 * 1024) || "")),
+    `last export ${lastExp.toLocaleString("en-US")} bytes; guard(4096, 1) fits; guard(4096, 1, 384 MiB) refuses`);
+
+  await page.click('.tw-rail-btn[data-panel="export"]');
   const viewDl = await grabDownload(page, () => page.click("#btn-export-view"));
   ok("PNG viewport snapshot downloads a PNG", pngSize(viewDl.buf) !== null, `${viewDl.name}, ${viewDl.buf.length} bytes`);
 
   await page.selectOption("#export-mesh-max", "65536");
   const objDl = await grabDownload(page, () => page.click("#btn-export-obj"));
   const objText = objDl.buf.toString("utf8");
-  ok("OBJ mesh export comes from terrane-core's OBJ writer", objDl.name === "terrane.obj" && objText.includes("o terrain") && objText.includes("v ") && objText.includes("f ") && objText.includes("Terrane 1.3.2"),
+  ok("OBJ mesh export comes from terrane-core's OBJ writer", objDl.name === "terrane.obj" && objText.includes("o terrain") && objText.includes("v ") && objText.includes("f ") && objText.includes("Terrane 1.4.0"),
     `${objDl.buf.length.toLocaleString("en-US")} bytes, ${objText.split("\n").filter((l) => l.startsWith("v ")).length} vertices`);
   numbers.obj = { bytes: objDl.buf.length };
 
@@ -355,6 +391,23 @@ try {
   });
   ok("saved .terrane project opens again through the core project reader", loaded.gridW === 256 && loaded.cells === 65536 && loaded.stats.name === "Terrane" && loaded.stats.hasMaps,
     `message: ${loaded.message}`);
+
+  // Heightmap import round-trip: the 16-bit height PNG exported above goes back
+  // in through the Generate panel file input and replaces the terrain.
+  const sumBeforeImport = await page.evaluate(() => window.__terrane.heightSum());
+  await page.click('.tw-rail-btn[data-panel="generate"]');
+  await page.setInputFiles("#file-heightmap", h16Dl.path);
+  const hmImported = await waitStats(page, () => {
+    const s = window.__terrane.status();
+    return /Heightfield imported/.test(s.message) && !s.lastError && !s.busy;
+  });
+  const sumAfterImport = await page.evaluate(() => window.__terrane.heightSum());
+  ok("exported 16-bit height PNG imports back through the Generate panel as a heightfield",
+    hmImported.gridW === 256 && hmImported.gridH === 256 && hmImported.cells === 65536
+      && hmImported.stats.undo === 0 && hmImported.stats.redo === 0 && hmImported.lastExportBytes === 0
+      && Math.abs(sumAfterImport - sumBeforeImport) <= 0.6,
+    `message: ${hmImported.message}; ${hmImported.cells.toLocaleString("en-US")} cells, undo ${hmImported.stats.undo}, height sum ${sumBeforeImport.toFixed(4)} → ${sumAfterImport.toFixed(4)}`);
+  numbers.heightmapImport = { name: h16Dl.name, bytes: h16.length, message: hmImported.message, heightSumDelta: Number(Math.abs(sumAfterImport - sumBeforeImport).toFixed(6)) };
 
   // Status dialog and theme.
   await page.click("#btn-status");
@@ -585,6 +638,7 @@ try {
   const mem2048 = await page.evaluate(() => window.__terrane.memory());
   const plan2048 = await page.evaluate(() => window.__terrane.gridPlan(2048));
   const plan4096 = await page.evaluate(() => window.__terrane.gridPlan(4096));
+  const plan8192 = await page.evaluate(() => window.__terrane.gridPlan(8192));
   let memSaved = null;
   const mapSnapThreshold = 2048 * 2048 * 20;
   try {
@@ -601,7 +655,8 @@ try {
   const mapSnapBytes = 2048 * 2048 * 20;
   ok("2048 × 2048 memory test: four map-bearing undo snapshots are all stored, and peak wasm memory stays inside the 1,024 MiB budget",
     memDabOk && memSaved.stats.undo === memSaved.stats.undoLimit && memSaved.persist.undo === 4 && memSaved.persist.droppedUndo === 0
-      && plan2048.plannedWorstBytes === 608 * 1024 * 1024 && plan2048.fits
+      && plan2048.rawSnapshotsBytes === 480 * 1024 * 1024 && plan2048.sessionCopyBytes === 128 * 1024 * 1024
+      && plan2048.plannedWorstBytes >= 608 * 1024 * 1024 && plan2048.fits
       && enc4.current > mapSnapBytes - 65536 && enc4.current <= mapSnapBytes + 65536
       && enc4.undo.length === 4 && enc4.undo.every((n) => n > mapSnapBytes - 65536 && n <= mapSnapBytes + 65536)
       && memSaved.persist.bytes === enc4Sum && memSaved.persist.bytes > 400 * 1024 * 1024 && memSaved.persist.bytes <= 512 * 1024 * 1024
@@ -787,19 +842,23 @@ try {
     overHeader.refused && /session export refused/.test(overHeader.message) && /512 MiB \.tses export budget/.test(overHeader.message),
     overHeader.message);
   numbers.sessionExport2048 = { export: exp2048 ? { name: exp2048.name, bytes: exp2048.size, headerBytes: exp2048.headerLen, currentBytes: exp2048.header.current, undoBytes: exp2048.header.undo, redoBytes: exp2048.header.redo, exportMs: exp2048.ms, peakWasmBytes: exp2048.peakWasmBytes, message: exp2048.message } : null, quotedImport: "freshWorkerImport", import: imp2048, exportRecycle: expRecycle, importRecycle: impRecycle, importAfterRecycle: impAgain, freshWorkerImport: freshImp, overBudgetRefusal: overHeader.message, method: "Date.now() around the UI click/setInputFiles; page message timing is performance.now() around the worker staging; peak wasm = WebAssembly.Memory.buffer.byteLength high-water; worker peak = same high-water since the current worker started (reset on recycle)" };
-  // 4096² refusal in the normal browser: the written plan is checked before
+  // 8192² refusal in the normal browser: the written plan is checked before
   // any core call, so the current 2048² terrain is untouched.
   const sumBeforeRefuse = await page.evaluate(() => window.__terrane.heightSum());
-  const refuse = await page.evaluate(() => window.__terrane.requestGrid(4096, 7));
+  const refuse = await page.evaluate(() => window.__terrane.requestGrid(8192, 7));
   await page.waitForTimeout(250);
   const afterRefuse = await page.evaluate(() => window.__terrane.status());
   const sumAfterRefuse = await page.evaluate(() => window.__terrane.heightSum());
-  ok("4096 × 4096 is refused by the written memory plan before allocation and the current terrain stays intact",
-    refuse.refused === true && /4096×4096 refused/.test(refuse.message) && /2,048 MiB/.test(refuse.message) && /1,024 MiB browser budget/.test(refuse.message)
-      && refuse.plan.plannedWorstBytes === 2048 * 1024 * 1024 && refuse.plan.fits === false && plan4096.fits === false && plan2048.fits === true
+  ok("8192 × 8192 is refused by the written resident memory plan before allocation and the current terrain stays intact",
+    refuse.refused === true && /8192×8192 refused/.test(refuse.message) && /resident worst case/.test(refuse.message) && /3,072 MiB for 2 map-bearing projects at 1 undo step/.test(refuse.message) && /1,024 MiB resident ceiling/.test(refuse.message) && /last export buffer still resident/.test(refuse.message)
+      && refuse.plan.lastExportBytes > 0 && refuse.plan.plannedWorstBytes === 3200 * 1024 * 1024 + refuse.plan.lastExportBytes && refuse.plan.fits === false && plan8192.fits === false
       && afterRefuse.gridW === 2048 && Math.abs(sumAfterRefuse - sumBeforeRefuse) < 1e-6 && /refused/.test(afterRefuse.lastError),
-    `refused 4096×4096: plan ${memMiB(refuse.plan.plannedWorstBytes)} MiB > ${memMiB(refuse.plan.budgetBytes)} MiB budget; grid stayed ${afterRefuse.gridW}×${afterRefuse.gridH}, height sum ${sumAfterRefuse.toFixed(2)} (was ${sumBeforeRefuse.toFixed(2)})`);
-  numbers.refusal4096 = { planWorstMiB: memMiB(plan4096.plannedWorstBytes), budgetMiB: memMiB(plan4096.budgetBytes), message: refuse.message };
+    `refused 8192×8192: plan ${memMiB(refuse.plan.plannedWorstBytes)} MiB (3,200 MiB plan + ${memMiB(refuse.plan.lastExportBytes)} MiB resident last export) > ${memMiB(refuse.plan.budgetBytes)} MiB ceiling; grid stayed ${afterRefuse.gridW}×${afterRefuse.gridH}, height sum ${sumAfterRefuse.toFixed(2)} (was ${sumBeforeRefuse.toFixed(2)})`);
+  ok("4096 × 4096 fits the resident plan with 1 undo step (896 MiB, leaving 128 MiB for the last export buffer)",
+    plan4096.fits === true && plan4096.undoLimit === 1 && plan4096.snapshotsWithMaps === 2 && plan4096.plannedWorstBytes === 896 * 1024 * 1024
+      && plan2048.fits === true && plan2048.undoLimit === 4 && plan2048.plannedWorstBytes === 608 * 1024 * 1024,
+    `4096²: ${memMiB(plan4096.plannedWorstBytes)} MiB resident plan, ${plan4096.undoLimit} undo step${plan4096.undoLimit === 1 ? "" : "s"}; 2048²: ${memMiB(plan2048.plannedWorstBytes)} MiB, ${plan2048.undoLimit} undo`);
+  numbers.refusal4096 = { refusedSize: 8192, planWorstMiB: memMiB(plan8192.plannedWorstBytes), budgetMiB: memMiB(plan8192.budgetBytes), message: refuse.message, plan4096WorstMiB: memMiB(plan4096.plannedWorstBytes) };
   numbers.grid2048 = {
     cells: st2048.cells,
     generateMs: Number(st2048.lastMs.toFixed(1)),
@@ -1137,8 +1196,8 @@ try {
   ok("named slots and session flow has no console errors", sErrors.length === 0, sErrors.join(" | ").slice(0, 220));
   await sCtx.close();
 
-  // ------------------------------------- 4096² refusal under a capped JS heap
-  section("4096 × 4096 under a capped JS heap (?grid=4096)");
+  // ------------------------------------- 8192² refusal under a capped JS heap
+  section("8192 × 8192 under a capped JS heap (?grid=8192)");
   const cappedErrors = [];
   const cappedBrowser = await chromium.launch({
     args: [
@@ -1156,10 +1215,10 @@ try {
     cpage.setDefaultTimeout(90000);
     cpage.on("console", (m) => { if (m.type() === "error") cappedErrors.push("console: " + m.text().replace(/\s+/g, " ").slice(0, 200)); });
     cpage.on("pageerror", (e) => cappedErrors.push("pageerror: " + String(e.message).slice(0, 200)));
-    await cpage.goto(base + "?grid=4096", { waitUntil: "load" });
+    await cpage.goto(base + "?grid=8192", { waitUntil: "load" });
     await cpage.waitForFunction(() => {
       const st = window.__terrane && window.__terrane.status();
-      return st && st.ready && st.lastRefusal && st.lastRefusal.size === 4096;
+      return st && st.ready && st.lastRefusal && st.lastRefusal.size === 8192;
     }, null, { timeout: 90000 });
     const refused = await cpage.evaluate(() => window.__terrane.status());
     const heap = await cpage.evaluate(() => ({
@@ -1169,7 +1228,7 @@ try {
     }));
     const alive = await cpage.evaluate(() => 1 + 1);
     const banner = await cpage.locator("#banner-text").innerText();
-    await cpage.screenshot({ path: path.join(CHECKS, "desktop-refusal-4096-1440.png") });
+    await cpage.screenshot({ path: path.join(CHECKS, "desktop-refusal-8192-1440.png") });
     // The page is still alive and can generate a small grid afterwards.
     await cpage.click('.tw-rail-btn[data-panel="generate"]');
     await cpage.selectOption("#gen-preset", "island");
@@ -1177,16 +1236,16 @@ try {
     await cpage.click("#btn-generate");
     await cpage.waitForFunction(() => /^Generated 128/.test(window.__terrane.status().message) && window.__terrane.status().gridW === 128, null, { timeout: 60000 });
     const after = await cpage.evaluate(() => window.__terrane.status());
-    ok("4096 × 4096 under a capped JS heap (--max-old-space-size=96): clean refusal, page alive, small grid still works",
-      refused.lastRefusal.size === 4096 && refused.gridW === 256 && /4096×4096 refused/.test(refused.lastError)
-        && /2,048 MiB/.test(refused.lastError) && /1,024 MiB browser budget/.test(refused.lastError) && /refused/.test(banner)
-        && refused.lastRefusal.plan.plannedWorstBytes === 2048 * 1024 * 1024 && alive === 2
+    ok("8192 × 8192 under a capped JS heap (--max-old-space-size=96): clean refusal, page alive, small grid still works",
+      refused.lastRefusal.size === 8192 && refused.gridW === 256 && /8192×8192 refused/.test(refused.lastError)
+        && /3,200 MiB resident worst case/.test(refused.lastError) && /1,024 MiB resident ceiling/.test(refused.lastError) && /refused/.test(banner)
+        && refused.lastRefusal.plan.plannedWorstBytes === 3200 * 1024 * 1024 && alive === 2
         && after.gridW === 128 && !after.lastError && cappedErrors.length === 0,
-      `jsHeapSizeLimit ${heap.limit !== null ? (heap.limit / (1024 * 1024)).toFixed(0) + " MiB" : "n/a"}, heap used ${heap.used !== null ? (heap.used / (1024 * 1024)).toFixed(1) + " MiB" : "n/a"}; 4096 refusal plan ${(refused.lastRefusal.plan.plannedWorstBytes / (1024 * 1024))} MiB > budget, grid stayed ${refused.gridW}×${refused.gridH}, then generated ${after.gridW}×${after.gridH}; banner "${banner.slice(0, 70)}…"`);
+      `jsHeapSizeLimit ${heap.limit !== null ? (heap.limit / (1024 * 1024)).toFixed(0) + " MiB" : "n/a"}, heap used ${heap.used !== null ? (heap.used / (1024 * 1024)).toFixed(1) + " MiB" : "n/a"}; 8192 refusal plan ${(refused.lastRefusal.plan.plannedWorstBytes / (1024 * 1024))} MiB > ceiling, grid stayed ${refused.gridW}×${refused.gridH}, then generated ${after.gridW}×${after.gridH}; banner "${banner.slice(0, 70)}…"`);
     numbers.refusal4096Capped = {
       jsHeapLimitMiB: heap.limit !== null ? Number((heap.limit / (1024 * 1024)).toFixed(0)) : null,
       jsHeapUsedMiB: heap.used !== null ? Number((heap.used / (1024 * 1024)).toFixed(1)) : null,
-      refused: refused.lastRefusal.size, planWorstMiB: 2048, budgetMiB: 1024,
+      refused: refused.lastRefusal.size, planWorstMiB: 3200, budgetMiB: 1024,
       gridAfterRefusal: `${refused.gridW}×${refused.gridH}`, gridAfterGenerate: `${after.gridW}×${after.gridH}`,
       errors: cappedErrors.length,
     };
@@ -1242,6 +1301,40 @@ try {
   await setTheme(phone, "dark");
   ok("phone page has no console errors", pErrors.length === 0, pErrors.join(" | ").slice(0, 220));
   await pCtx.close();
+
+  // ------------------------------------------------- Ceiling: 4096 x 4096
+  section("Raised ceiling: 4096 × 4096 generation and height export");
+  {
+    const c4Errors = [];
+    const { context: c4Ctx, page: c4page } = await boot(browser, base, { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 }, c4Errors);
+    await c4page.selectOption("#gen-preset", "custom");
+    await c4page.selectOption("#gen-size", "4096");
+    await c4page.click("#btn-generate");
+    const st4096 = await waitStats(c4page, () => /^Generated 4096/.test(window.__terrane.status().message) && window.__terrane.status().gridW === 4096 && !window.__terrane.status().busy, 240000);
+    const px4096 = await c4page.evaluate(() => window.__terrane.renderNow());
+    const peakMiB = st4096.memory.peakWasmBytes / (1024 * 1024);
+    ok("4096 × 4096 generates at the raised ceiling within the 1,024 MiB resident budget",
+      st4096.gridW === 4096 && st4096.gridH === 4096 && st4096.cells === 16777216 && st4096.worker === true && px4096 && px4096.mean > 4 && st4096.memory.peakWasmBytes < 1024 * 1024 * 1024,
+      `4096×4096 (16,777,216 cells) in ${st4096.lastMs.toFixed(0)} ms, peak wasm memory ${peakMiB.toFixed(1)} MiB, view mean ${px4096 ? px4096.mean.toFixed(2) : "?"}`);
+    await c4page.click('.tw-rail-btn[data-panel="export"]');
+    const hDl = await grabDownload(c4page, () => c4page.click("#btn-export-height-png16"), 180000);
+    const hBuf = hDl.buf;
+    const hInfo = hBuf.length > 26 && hBuf.subarray(1, 4).toString("latin1") === "PNG" ? { depth: hBuf[24], colour: hBuf[25], width: hBuf.readUInt32BE(16), height: hBuf.readUInt32BE(20) } : null;
+    const stExp = await c4page.evaluate(() => window.__terrane.status());
+    const exportPeakMiB = stExp.memory.peakWasmBytes / (1024 * 1024);
+    ok("4096 × 4096 height 16-bit PNG export is a real 16-bit grayscale file and stays under the resident budget",
+      hDl.name === "terrane-height-16bit.png" && hInfo && hInfo.depth === 16 && hInfo.colour === 0 && hInfo.width === 4096 && hInfo.height === 4096 && hBuf.length > 1000000
+        && stExp.lastExportBytes === hBuf.length && stExp.memory.peakWasmBytes < 1024 * 1024 * 1024,
+      `${hDl.name}, ${hBuf.length.toLocaleString("en-US")} bytes, bit depth ${hInfo ? hInfo.depth : "?"}, ${hInfo ? hInfo.width + "×" + hInfo.height : "bad header"}, last export resident ${(stExp.lastExportBytes / (1024 * 1024)).toFixed(1)} MiB, peak wasm ${exportPeakMiB.toFixed(1)} MiB`);
+    numbers.ceiling4096 = {
+      width: st4096.gridW, height: st4096.gridH, cells: st4096.cells,
+      generateMs: Math.round(st4096.lastMs), peakWasmMiB: Number(peakMiB.toFixed(1)),
+      exportBytes: hBuf.length, exportPeakWasmMiB: Number(exportPeakMiB.toFixed(1)),
+      planUndoSteps: 1, planMiB: 896, budgetMiB: 1024,
+    };
+    ok("4096 × 4096 page has no console errors", c4Errors.length === 0, c4Errors.join(" | ").slice(0, 220));
+    await c4Ctx.close();
+  }
 
   // ------------------------------------------------------------------ WebGL 1
   section("WebGL 1 fallback (?gl=1)");

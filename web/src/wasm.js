@@ -105,6 +105,12 @@ export async function loadEngine(url) {
       call(ex.tw_export_png());
       return outputBytes();
     },
+    // 16-bit PNG or EXR of a scalar map: { format: "png16" | "exr16", map }.
+    exportRaster(spec) {
+      writeInput(JSON.stringify(spec));
+      call(ex.tw_export_raster());
+      return outputBytes();
+    },
     exportMesh(params) {
       writeInput(JSON.stringify(params));
       call(ex.tw_export_mesh());
@@ -117,6 +123,11 @@ export async function loadEngine(url) {
     },
     loadProject(bytes) {
       return jsonCall(ex.tw_load_project, bytes);
+    },
+    // Raw file bytes of a grayscale PNG (16-bit or 8-bit) or uncompressed
+    // single-channel OpenEXR heightmap; returns the core stats JSON.
+    importHeightmap(bytes) {
+      return jsonCall(ex.tw_import_heightmap, bytes);
     },
     sessionSave() {
       writeInput("");

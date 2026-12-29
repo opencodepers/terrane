@@ -69,6 +69,10 @@ const state = {
   lastMs: 0,
   lastErosion: null,
   lastBrush: null,
+  // Byte length of the last downloaded export buffer. The page keeps the
+  // bytes resident until the next export replaces them, so the resident
+  // memory plan counts them toward the 1,024 MiB ceiling.
+  lastExportBytes: 0,
   pointer: { down: false, painting: false, orbiting: false, lastX: 0, lastY: 0, lastPaint: 0 },
   busy: false,
   busyTimer: null,
@@ -97,7 +101,7 @@ const state = {
     chain: Promise.resolve(),
     suppress: false,
   },
-  memory: { peakWasmBytes: 0, memoryBytes: 0, wasmBytes: 0, workerPeakWasmBytes: 0, workerIndex: 1 },
+  memory: { peakWasmBytes: 0, memoryBytes: 0, wasmBytes: 0, workerPeakWasmBytes: 0, workerIndex: 1, lastExportBytes: 0 },
   recycle: { count: 0, last: null, lastError: "", timer: null, chain: Promise.resolve() },
   lastRefusal: null,
   message: "",
@@ -105,36 +109,43 @@ const state = {
 };
 
 // ---------------------------------------------------------------------------
-// Grid memory plan and browser budget.
+// Grid memory plan and the 1,024 MiB resident ceiling.
 //
 // Written plan (web/README.md "Memory plan"):
 //   heights 4 B/cell + five maps 20 B/cell = 24 B/cell for a project with all
 //   maps; the stacks hold at most undoLimit snapshots (8 at 256² and below,
-//   4 above); a session encode makes a temporary copy capped at 128 MiB.
-// Planned worst case = cells * 24 * (1 + undoLimit) + 128 MiB.
-//   2048²: 4,194,304 * 24 * 5 + 128 MiB = 480 MiB + 128 MiB = 608 MiB.
-//   4096²: 16,777,216 * 24 * 5 + 128 MiB = 1,920 MiB + 128 MiB = 2,048 MiB.
-// The browser budget is 1,024 MiB; anything above it is refused before any
+//   4 above 256² up to 2048², 1 at 4096²); a session encode makes a temporary
+//   copy capped at 128 MiB; and the last export buffer (the bytes of the last
+//   downloaded export) stays resident until it is replaced, so it counts
+//   toward the same ceiling.
+// Resident plan = cells * 24 * (1 + undoLimit) + 128 MiB + lastExportBytes.
+//   2048²: 4,194,304 * 24 * 5 + 128 MiB = 480 + 128 = 608 MiB.
+//   4096²: 16,777,216 * 24 * 2 + 128 MiB = 768 + 128 = 896 MiB, leaving
+//          128 MiB for the last export buffer (a 4096² 16-bit PNG/EXR is
+//          32-64 MiB; a 4096² .tses export is refused by the 512 MiB budget).
+//   8192²: 67,108,864 * 24 * 2 + 128 MiB = 3,072 + 128 = 3,200 MiB, refused.
+// The ceiling is 1,024 MiB resident; anything above it is refused before any
 // wasm allocation, with the current terrain left intact.
 // ---------------------------------------------------------------------------
 const MEMORY_BUDGET_BYTES = 1024 * 1024 * 1024;
 const SESSION_COPY_BYTES = 128 * 1024 * 1024;
 const GRID_MIN = 64;
-const GRID_MAX = 2048;
+const GRID_MAX = 4096;
 const MB = 1024 * 1024;
 const MAX_UNDO_STEPS = 8;
 const SINGLE_BLOB_CAP_BYTES = 128 * 1024 * 1024;
 
 function undoLimitFor(size) {
+  if (size * size > 2048 * 2048) return 1;
   return size * size > 256 * 256 ? 4 : 8;
 }
 
-function gridPlan(size) {
+function gridPlan(size, lastExportBytes = state.lastExportBytes || 0) {
   const cells = size * size;
   const undoLimit = undoLimitFor(size);
   const projectWithMaps = cells * 24;
   const rawSnapshots = projectWithMaps * (1 + undoLimit);
-  const plannedWorstBytes = rawSnapshots + SESSION_COPY_BYTES;
+  const residentBytes = rawSnapshots + SESSION_COPY_BYTES + lastExportBytes;
   return {
     size,
     cells,
@@ -144,15 +155,43 @@ function gridPlan(size) {
     snapshotsWithMaps: 1 + undoLimit,
     rawSnapshotsBytes: rawSnapshots,
     sessionCopyBytes: SESSION_COPY_BYTES,
-    plannedWorstBytes,
+    lastExportBytes,
+    plannedWorstBytes: residentBytes,
+    residentBytes,
     budgetBytes: MEMORY_BUDGET_BYTES,
-    fits: plannedWorstBytes <= MEMORY_BUDGET_BYTES,
+    fits: residentBytes <= MEMORY_BUDGET_BYTES,
   };
 }
 
+function mibOf(n) {
+  return `${Number((n / MB).toFixed(1)).toLocaleString("en-US")} MiB`;
+}
+
 function planMessage(plan) {
-  const mib = (n) => `${Number((n / MB).toFixed(1)).toLocaleString("en-US")} MiB`;
-  return `Requested ${plan.size}×${plan.size} refused: the written memory plan needs about ${mib(plan.plannedWorstBytes)} worst case (${mib(plan.rawSnapshotsBytes)} for the terrain plus ${plan.snapshotsWithMaps} map-bearing projects, plus a ${mib(plan.sessionCopyBytes)} session encode copy), above the ${mib(plan.budgetBytes)} browser budget. Nothing was allocated; the current terrain is unchanged. The browser ceiling stays ${GRID_MAX}×${GRID_MAX}.`;
+  const exportNote = plan.lastExportBytes > 0
+    ? ` plus the ${mibOf(plan.lastExportBytes)} last export buffer still resident`
+    : "";
+  return `Requested ${plan.size}×${plan.size} refused: the written memory plan needs about ${mibOf(plan.plannedWorstBytes)} resident worst case (${mibOf(plan.rawSnapshotsBytes)} for ${plan.snapshotsWithMaps} map-bearing projects at ${plan.undoLimit} undo step${plan.undoLimit === 1 ? "" : "s"}, plus a ${mibOf(plan.sessionCopyBytes)} session encode copy${exportNote}), above the ${mibOf(plan.budgetBytes)} resident ceiling. Nothing was allocated; the current terrain is unchanged. The browser ceiling stays ${GRID_MAX}×${GRID_MAX}.`;
+}
+
+// Import guard: refuse a session or project import before anything is staged
+// when its resident worst case plus the last export buffer is above the
+// 1,024 MiB ceiling. `undoSteps` is the number of snapshots the import holds
+// in addition to the current one; default is the plan's undo limit for the
+// grid. Returns a message, or null when the import fits.
+function residentImportGuard(size, undoSteps = undefined, lastExportBytes = undefined) {
+  const n = Number(size);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  const cells = n * n;
+  const limit = undoLimitFor(n);
+  const undo = undoSteps === undefined ? limit : Math.min(Math.max(0, Number(undoSteps) || 0), limit);
+  const lastExport = lastExportBytes === undefined
+    ? (state.lastExportBytes || 0)
+    : Math.max(0, Number(lastExportBytes) || 0);
+  const needed = cells * 24 * (1 + undo) + SESSION_COPY_BYTES + lastExport;
+  if (needed <= MEMORY_BUDGET_BYTES) return null;
+  const exportNote = lastExport > 0 ? ` and the ${mibOf(lastExport)} last export buffer still resident` : "";
+  return `Import refused before staging anything: ${n}×${n} with ${undo} undo snapshot${undo === 1 ? "" : "s"} needs about ${mibOf(needed)} resident (terrain and undo plus a ${mibOf(SESSION_COPY_BYTES)} session copy${exportNote}), above the ${mibOf(MEMORY_BUDGET_BYTES)} resident ceiling. The current terrain is unchanged.`;
 }
 
 const $ = (id) => document.getElementById(id);
@@ -1466,6 +1505,7 @@ async function exportSession() {
     const total = header.byteLength + lens.current + lens.undo.reduce((a, b) => a + b, 0) + lens.redo.reduce((a, b) => a + b, 0);
     const grid = `${plan.grid[0]}x${plan.grid[1]}`;
     const name = `terrane-session-slot${p.slot}-${grid}.tses`;
+    recordExportResident(total);
     download(name, new Blob([header, ...parts], { type: "application/octet-stream" }));
     const ms = performance.now() - t0;
     await sampleMemory();
@@ -1506,6 +1546,21 @@ async function importSession(file) {
     if (version === 1) {
       // Old single-blob file: validated and restored by tw_session_load.
       if (byteLen > SINGLE_BLOB_CAP_BYTES) throw new Error(`saved session is ${byteLen.toLocaleString("en-US")} bytes, above the 128 MiB .tses session blob cap`);
+      // The version 1 blob carries the same JSON header at offset 12; use its
+      // grid for the resident guard, and fall back to the 128 MiB cap alone.
+      const hlen = view.getUint32(8, true);
+      if (hlen > 0 && 12 + hlen <= byteLen && hlen <= 65536) {
+        try {
+          const h = JSON.parse(new TextDecoder().decode(new Uint8Array(await file.slice(12, 12 + hlen).arrayBuffer())));
+          const g = h && Array.isArray(h.grid) ? Number(h.grid[0]) : 0;
+          if (g > 0) {
+            const guard = residentImportGuard(g);
+            if (guard) throw new Error(guard);
+          }
+        } catch (e) {
+          if (/^Import refused/.test(String(e.message || e))) throw e;
+        }
+      }
       const bytes = new Uint8Array(await file.arrayBuffer());
       stats = await state.engine.sessionLoad(bytes);
     } else if (version === 2) {
@@ -1534,6 +1589,13 @@ async function importSession(file) {
       const redoLens = lensOf("redo");
       if (undoLens.length > MAX_UNDO_STEPS || redoLens.length > MAX_UNDO_STEPS) throw new Error("saved session has more undo steps than the browser limit");
       if ((header.droppedUndo || 0) !== 0 || (header.droppedRedo || 0) !== 0) throw new Error("saved session is marked as having dropped snapshots; refusing it");
+      // Resident guard: the import holds current + undo + redo snapshots plus
+      // the session copy; the last export buffer is still resident too.
+      const g = Array.isArray(header.grid) ? Number(header.grid[0]) : 0;
+      if (g > 0) {
+        const guard = residentImportGuard(g, undoLens.length + redoLens.length);
+        if (guard) throw new Error(guard);
+      }
       const total = currentLen + undoLens.reduce((a, b) => a + b, 0) + redoLens.reduce((a, b) => a + b, 0);
       const full = 12 + headerLen + total;
       if (full > SLOT_BUDGET_BYTES) throw new Error(`saved session needs ${full.toLocaleString("en-US")} bytes, above the ${SLOT_BUDGET_BYTES >> 20} MiB .tses export budget; nothing was loaded`);
@@ -1623,11 +1685,12 @@ function updateStatus() {
   if (s) {
     $("status-grid").innerHTML = `grid <b>${s.width}×${s.height}</b> (${Number(s.cells).toLocaleString("en-US")} cells)`;
     $("status-backend").innerHTML = `renderer <b>${esc(state.backend)}</b>`;
-    $("status-limits").innerHTML = `limits: grid 64–2048 (4096 refused by the memory plan) · hydraulic + thermal erosion only (hydraulic waves report real progress) · core calls run in a Web Worker · undo ${s.undoLimit} steps · named local save slots in IndexedDB (512 MiB budget each, separate snapshots) + part-based .tses export/import (v2, 512 MiB budget; reads old v1 files) · no masks, splat, materials, objects, node graph or extended processes in the browser`;
+    const res = state.lastExportBytes ? ` · last export buffer ${mibOf(state.lastExportBytes)} resident` : "";
+    $("status-limits").innerHTML = `limits: grid 64–4096 (8192 refused by the 1,024 MiB resident plan; the last export buffer counts toward it${res}) · hydraulic + thermal erosion only (hydraulic waves report real progress) · core calls run in a Web Worker · undo ${s.undoLimit} steps · named local save slots in IndexedDB (512 MiB budget each, separate snapshots) + part-based .tses export/import (v2, 512 MiB budget; reads old v1 files) · no masks, splat, materials, objects, node graph or extended processes in the browser`;
   } else {
     $("status-grid").textContent = "grid —";
     $("status-backend").innerHTML = `renderer <b>${esc(state.backend)}</b>`;
-    $("status-limits").textContent = "limits: grid 64–2048 · hydraulic + thermal erosion only · core calls run in a Web Worker";
+    $("status-limits").textContent = "limits: grid 64–4096 · hydraulic + thermal erosion only · core calls run in a Web Worker";
   }
   if ($("project-name")) $("project-name").textContent = state.gen.name || "Terrane";
   updateLayerCards();
@@ -1983,13 +2046,20 @@ function renderPanel() {
       </div>
       <div class="tw-section">
         <div class="s2-Section-header"><span data-icon="cpu"></span> Grid and seed</div>
-        ${rowSelect("gen-size", "Grid size", String(g.size), [["64", "64 × 64"], ["128", "128 × 128"], ["256", "256 × 256"], ["384", "384 × 384"], ["512", "512 × 512"], ["768", "768 × 768"], ["1024", "1024 × 1024"], ["2048", "2048 × 2048 (more memory)"]], "browser limit 64–2048 · runs in a Web Worker")}
+        ${rowSelect("gen-size", "Grid size", String(g.size), [["64", "64 × 64"], ["128", "128 × 128"], ["256", "256 × 256"], ["384", "384 × 384"], ["512", "512 × 512"], ["768", "768 × 768"], ["1024", "1024 × 1024"], ["2048", "2048 × 2048 (more memory)"], ["4096", "4096 × 4096 (1 undo step, 896 MiB plan)"]], "browser limit 64–4096 · runs in a Web Worker")}
         ${rowRange("gen-seed", "Seed", g.seed, 1, 9999, 1, "deterministic", 0)}
         ${rowText("gen-name", "Project name", g.name, "", 'maxlength="64"')}
         <div class="tw-btn-row">
           <button class="s2-Button s2-Button--primary s2-Button--S" id="btn-generate" type="button"><span data-icon="play"></span> Generate terrain</button>
         </div>
         <p class="s2-Section-note">Generation measures the wall time of the <code>terrane-core</code> call and fits the WebGL mesh to the new grid.</p>
+      </div>
+      <div class="tw-section">
+        <div class="s2-Section-header"><span data-icon="upload"></span> Import heightmap</div>
+        <p class="s2-Section-note">Loads a heightfield from a 16-bit or 8-bit grayscale PNG (0 to 65535 maps to 0 to 1) or an uncompressed single-channel OpenEXR heightmap written by <code>terrane-core</code> or another tool. The grid must be 64–4096 per side; the import is priced against the 1,024 MiB resident plan, including the last export buffer, before the terrain is replaced, and undo history is cleared.</p>
+        <div class="tw-btn-row">
+          <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-import-heightmap" type="button"><span data-icon="upload"></span> Import heightmap (PNG16 / EXR)</button>
+        </div>
       </div>`;
     $("gen-preset").addEventListener("change", (ev) => { g.preset = ev.target.value; renderPanel(); });
     if (g.preset === "custom") {
@@ -2011,6 +2081,7 @@ function renderPanel() {
     bindRange("gen-seed", g, "seed");
     $("gen-name").addEventListener("input", (ev) => { g.name = ev.target.value; if ($("project-name")) $("project-name").textContent = g.name || "Terrane"; });
     $("btn-generate").addEventListener("click", () => doGenerate());
+    $("btn-import-heightmap").addEventListener("click", () => $("file-heightmap").click());
     return;
   }
 
@@ -2110,6 +2181,14 @@ function renderPanel() {
         </div>
       </div>
       <div class="tw-section">
+        <div class="s2-Section-header"><span data-icon="image"></span> Map export (16-bit PNG or EXR)</div>
+        <p class="s2-Section-note">Exports the map layer picked in the viewport toolbar as 16-bit grayscale PNG or uncompressed half-float OpenEXR, written by <code>terrane-core</code>. The height, erosion, flow, deposition, wetness and sediment maps have a 16-bit form.</p>
+        <div class="tw-btn-row">
+          <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-export-map-png16" type="button"><span data-icon="download"></span> Map 16-bit PNG</button>
+          <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-export-map-exr" type="button"><span data-icon="download"></span> Map EXR</button>
+        </div>
+      </div>
+      <div class="tw-section">
         <div class="s2-Section-header"><span data-icon="info"></span> Current terrain</div>
         <dl class="tw-kv">
           <dt>Grid</dt><dd>${s ? `${s.width} × ${s.height}` : "—"}</dd>
@@ -2132,6 +2211,8 @@ function renderPanel() {
     $("btn-view-map").addEventListener("click", () => switchView("map"));
     $("btn-view-mesh").addEventListener("click", () => switchView("mesh"));
     $("btn-reset-cam2").addEventListener("click", () => resetCamera());
+    $("btn-export-map-png16").addEventListener("click", () => exportRasterMap("png16", state.mapKind));
+    $("btn-export-map-exr").addEventListener("click", () => exportRasterMap("exr16", state.mapKind));
     return;
   }
 
@@ -2147,6 +2228,18 @@ function renderPanel() {
         <div class="tw-btn-row">
           <button class="s2-Button s2-Button--primary s2-Button--S" id="btn-export-png" type="button"><span data-icon="download"></span> Download PNG map</button>
           <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-export-view" type="button"><span data-icon="image"></span> Download PNG view</button>
+        </div>
+      </div>
+      <div class="tw-section">
+        <div class="s2-Section-header"><span data-icon="file-binary"></span> Heightfield and erosion: 16-bit PNG or EXR</div>
+        <p class="s2-Section-note">Height and erosion maps written by <code>terrane-core</code> as 16-bit grayscale PNG (big-endian samples, 0 to 65535) or uncompressed half-float OpenEXR. Height is in height units; erosion is normalised to its 99.5th percentile. Erosion export needs erosion first (run Erosion, then export). A heightmap exported here imports back through <strong>Import heightmap</strong> in the Generate panel (PNG16 or single-channel EXR, grid 64–4096, resident plan checked before the terrain is replaced).</p>
+        <div class="tw-btn-row">
+          <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-export-height-png16" type="button"><span data-icon="download"></span> Height 16-bit PNG</button>
+          <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-export-height-exr" type="button"><span data-icon="download"></span> Height EXR</button>
+        </div>
+        <div class="tw-btn-row">
+          <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-export-erosion-png16" type="button"><span data-icon="download"></span> Erosion 16-bit PNG</button>
+          <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-export-erosion-exr" type="button"><span data-icon="download"></span> Erosion EXR</button>
         </div>
       </div>
       <div class="tw-section">
@@ -2168,7 +2261,7 @@ function renderPanel() {
         <div class="tw-btn-row">
           <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-copy-stats" type="button"><span data-icon="code"></span> Copy status JSON</button>
         </div>
-        <p class="s2-Section-note">Not in the browser build: EXR, TIFF, GeoTIFF, RAW, glTF/GLB scene export, OBJ/STL import, WASM plugins, masks, splat maps, material layers and node graph.</p>
+        <p class="s2-Section-note">Not in the browser build: TIFF, GeoTIFF, RAW, still images and multi-channel EXR, glTF/GLB scene export, OBJ/STL import, WASM plugins, masks, splat maps, material layers and node graph.</p>
       </div>
       <div class="tw-section">
         <div class="s2-Section-header"><span data-icon="file-binary"></span> Local save</div>
@@ -2204,6 +2297,10 @@ function renderPanel() {
     $("export-mesh-max").addEventListener("change", (ev) => { state.meshMax = Number(ev.target.value); });
     $("btn-export-png").addEventListener("click", () => exportPngMap(state.exportMapKind));
     $("btn-export-view").addEventListener("click", () => exportPngView());
+    $("btn-export-height-png16").addEventListener("click", () => exportRasterMap("png16", "height"));
+    $("btn-export-height-exr").addEventListener("click", () => exportRasterMap("exr16", "height"));
+    $("btn-export-erosion-png16").addEventListener("click", () => exportRasterMap("png16", "erosion"));
+    $("btn-export-erosion-exr").addEventListener("click", () => exportRasterMap("exr16", "erosion"));
     $("btn-export-obj").addEventListener("click", () => exportMesh("obj"));
     $("btn-export-stl").addEventListener("click", () => exportMesh("stl"));
     $("btn-save-project").addEventListener("click", () => saveProject());
@@ -2318,22 +2415,58 @@ function graphNodes() {
   const ero = state.lastErosion;
   const genLabel = g.preset === "custom" ? g.kind : g.preset;
   return [
-    { id: "generator", title: "Generator", sub: `${genLabel} · ${s ? s.width + "×" + s.height : "—"}`, x: 14, y: 22, panel: "generate" },
-    { id: "erosion", title: "Erosion", sub: ero ? `${ero.hydraulic.droplets.toLocaleString("en-US")} droplets` : (s && s.hasMaps ? "maps present" : "not run yet"), x: 14, y: 118, panel: "erosion" },
-    { id: "brush", title: "Brush", sub: state.lastBrush ? `last: ${state.lastBrush.tool}` : "paint height", x: 14, y: 214, panel: "brush" },
-    { id: "maps", title: "Maps", sub: state.view === "map" ? `showing ${state.mapKind}` : (s && s.hasMaps ? "maps ready" : "needs erosion"), x: 162, y: 70, panel: "views" },
-    { id: "output", title: "Export", sub: "PNG · OBJ · STL", x: 162, y: 176, panel: "export" },
+    { id: "generator", cardId: "gen1", title: "Generator", sub: `${genLabel} · ${s ? s.width + "×" + s.height : "—"}`, x: 8, y: 16, panel: "generate" },
+    { id: "erosion", cardId: "ero1", title: "Erosion", sub: ero ? `${ero.hydraulic.droplets.toLocaleString("en-US")} droplets` : (s && s.hasMaps ? "maps present" : "not run yet"), x: 8, y: 104, panel: "erosion" },
+    { id: "brush", cardId: "bsh1", title: "Brush", sub: state.lastBrush ? `last: ${state.lastBrush.tool}` : "paint height", x: 8, y: 192, panel: "brush" },
+    { id: "maps", cardId: "map1", title: "Maps", sub: state.view === "map" ? `showing ${state.mapKind}` : (s && s.hasMaps ? "maps ready" : "needs erosion"), x: 176, y: 60, panel: "views" },
+    { id: "output", cardId: "out1", title: "Export", sub: "PNG · OBJ · STL", x: 176, y: 148, panel: "export" },
   ];
 }
 const GRAPH_EDGES = [
   ["generator", "maps"], ["erosion", "maps"], ["erosion", "output"], ["brush", "maps"], ["maps", "output"],
 ];
 let graphMeasure = null;
+// Density-aware type metrics for the graph cards. They are the same Tier 3
+// tokens the desktop node_card primitive uses: title --t3-node-title-font
+// (font-label), sub/id --t3-node-sub-font (font-small), pad --t2-gap-l and
+// gap --t2-gap-s. The card is 156 wide, the same as desktop node_rect, and
+// the title budget is w - 2*pad - measured(id) - gap, the same as
+// primitives::node_card, so a title truncates at the same character count on
+// both surfaces at the same density (compact shrinks the fonts through the
+// density tokens).
+let graphMetricEl = null;
+function tokenPx(name, fallback) {
+  if (!graphMetricEl) {
+    graphMetricEl = document.createElement("span");
+    graphMetricEl.setAttribute("aria-hidden", "true");
+    graphMetricEl.style.cssText = "position:absolute;visibility:hidden;pointer-events:none;height:0;overflow:hidden;";
+    document.body.appendChild(graphMetricEl);
+  }
+  graphMetricEl.style.fontSize = `var(--${name})`;
+  const v = parseFloat(getComputedStyle(graphMetricEl).fontSize);
+  return Number.isFinite(v) ? v : fallback;
+}
+function graphMetrics() {
+  return {
+    titlePx: tokenPx("t3-node-title-font", 14),
+    subPx: tokenPx("t3-node-sub-font", 12),
+    pad: tokenPx("t2-gap-l", 8),
+    gap: tokenPx("t2-gap-s", 2),
+  };
+}
+function svgFont(weight, px) {
+  return `${weight} ${px}px "Source Sans 3", sans-serif`;
+}
 // Measured single-line fit for SVG node labels: keeps the label inside its
 // own row with an ellipsis; the full text stays in the SVG <title> tooltip.
-function fitSvgText(text, maxW, weight) {
+function measureSvgText(text, weight, px) {
   if (!graphMeasure) graphMeasure = document.createElement("canvas").getContext("2d");
-  graphMeasure.font = `${weight} 12px "Source Sans 3", sans-serif`;
+  graphMeasure.font = svgFont(weight, px);
+  return graphMeasure.measureText(text).width;
+}
+function fitSvgText(text, maxW, weight, px) {
+  graphMeasure = graphMeasure || document.createElement("canvas").getContext("2d");
+  graphMeasure.font = svgFont(weight, px);
   if (graphMeasure.measureText(text).width <= maxW) return text;
   let lo = 0, hi = text.length;
   while (lo < hi) {
@@ -2343,16 +2476,20 @@ function fitSvgText(text, maxW, weight) {
   }
   return text.slice(0, lo).trimEnd() + "…";
 }
-const NODE_W = 122;
+// Node card 156 wide and 52 tall (same as desktop node_rect w=156 and the
+// desktop title/sub baselines 19 and 38 in a 52 card).
+const NODE_W = 156;
 const NODE_H = 52;
 const PORT_Y = NODE_H / 2;
+const GRAPH_W = 340, GRAPH_H = 320;
 function drawGraph() {
   const svg = $("graph-svg");
   if (!svg) return;
   const nodes = graphNodes();
   const byId = Object.fromEntries(nodes.map((n) => [n.id, n]));
   const q = graph.filter.trim().toLowerCase();
-  const W = 300, H = 320;
+  const gm = graphMetrics();
+  const W = GRAPH_W, H = GRAPH_H;
   const wires = GRAPH_EDGES.map(([a, b]) => {
     const na = byId[a], nb = byId[b];
     const x1 = na.x + NODE_W, y1 = na.y + PORT_Y;
@@ -2364,20 +2501,30 @@ function drawGraph() {
   const boxes = nodes.map((n) => {
     const match = q && (`${n.title} ${n.sub}`.toLowerCase().includes(q));
     const active = state.panel === n.panel;
-    // Title row and detail row are reserved (title baseline 19, detail 38 in
-    // a 52px card); both are measured so neither is ever drawn over the other.
-    const title = fitSvgText(n.title, NODE_W - 20, 600);
-    const sub = fitSvgText(n.sub, NODE_W - 20, 400);
-    return `<g class="tw-node s2-NodeCard${active ? " is-selected is-active" : ""}${match ? " is-match" : ""}" data-panel="${n.panel}" transform="translate(${n.x} ${n.y})">
+    // Desktop node_card geometry: the id slot is reserved at up to 35% of the
+    // card; the title gets w - 2*pad - measured(id) - gap; the sub line gets
+    // w - 2*pad. Both are measured with the density-aware token font size.
+    const idFull = n.cardId || "";
+    const id = fitSvgText(idFull, NODE_W * 0.35, 400, gm.subPx);
+    const idW = measureSvgText(id, 400, gm.subPx);
+    const titleMax = Math.max(0, NODE_W - 2 * gm.pad - idW - gm.gap);
+    const title = fitSvgText(n.title, titleMax, 600, gm.titlePx);
+    const sub = fitSvgText(n.sub, NODE_W - 2 * gm.pad, 400, gm.subPx);
+    return `<g class="tw-node s2-NodeCard${active ? " is-selected is-active" : ""}${match ? " is-match" : ""}" data-panel="${n.panel}" data-title-px="${gm.titlePx}" data-sub-px="${gm.subPx}" transform="translate(${n.x} ${n.y})">
       <title>${esc(n.title)} — ${esc(n.sub)}</title>
       <rect width="${NODE_W}" height="${NODE_H}" rx="8"></rect>
       <circle class="tw-node-port" cx="0" cy="${PORT_Y}" r="3"></circle>
-      <text class="tw-node-title" x="10" y="19">${esc(title)}</text>
-      <text class="tw-node-sub" x="10" y="38">${esc(sub)}</text>
+      <text class="tw-node-title" x="${gm.pad}" y="19">${esc(title)}</text>
+      <text class="tw-node-sub" x="${gm.pad}" y="38">${esc(sub)}</text>
+      <text class="tw-node-id" x="${NODE_W - gm.pad}" y="19" text-anchor="end">${esc(id)}</text>
     </g>`;
   }).join("");
   svg.setAttribute("viewBox", `${-graph.tx / graph.scale} ${-graph.ty / graph.scale} ${W / graph.scale} ${H / graph.scale}`);
   svg.innerHTML = `<g>${wires}${boxes}</g>`;
+  // The token font size is applied inline so it follows the density tokens
+  // (the stylesheet's .tw-node text rule is a fixed base size).
+  for (const t of svg.querySelectorAll(".tw-node-title")) t.style.fontSize = `${gm.titlePx}px`;
+  for (const t of svg.querySelectorAll(".tw-node-sub, .tw-node-id")) t.style.fontSize = `${gm.subPx}px`;
   for (const node of svg.querySelectorAll(".tw-node")) {
     node.addEventListener("click", () => selectPanel(node.dataset.panel));
     node.style.cursor = "pointer";
@@ -2409,6 +2556,12 @@ function switchView(view) {
 // ---------------------------------------------------------------------------
 // Exports and file open
 // ---------------------------------------------------------------------------
+function recordExportResident(bytes) {
+  state.lastExportBytes = Number(bytes) || 0;
+  state.memory.lastExportBytes = state.lastExportBytes;
+  updatePersistUi();
+}
+
 function download(name, blob) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -2427,6 +2580,7 @@ async function exportPngMap(kind) {
     await new Promise((r) => setTimeout(r, 20));
     const bytes = await state.engine.exportPng(kind);
     const ms = performance.now() - t0;
+    recordExportResident(bytes.length);
     download(`terrane-${kind}.png`, new Blob([bytes], { type: "image/png" }));
     setMessage(`PNG ${kind} exported: ${bytes.length.toLocaleString("en-US")} bytes in ${ms.toFixed(0)} ms`);
   } catch (err) {
@@ -2434,10 +2588,35 @@ async function exportPngMap(kind) {
   }
 }
 
+// 16-bit grayscale PNG (big-endian samples) or uncompressed half-float
+// OpenEXR of a scalar map, written by terrane-core inside the worker. Height
+// is in height units; erosion and the other scalar maps are normalised to
+// their 99.5th percentile (flow is log-scaled). Erosion needs erosion first.
+async function exportRasterMap(format, kind) {
+  if (!state.ready) { setMessage("Generate terrain first", true); return; }
+  try {
+    setBusy(`Writing ${kind} ${format === "exr16" ? "EXR" : "16-bit PNG"}…`);
+    await new Promise((r) => setTimeout(r, 20));
+    const t0 = performance.now();
+    const bytes = await state.engine.exportRaster({ format, map: kind });
+    const ms = performance.now() - t0;
+    recordExportResident(bytes.length);
+    const name = format === "exr16" ? `terrane-${kind}.exr` : `terrane-${kind}-16bit.png`;
+    const mime = format === "exr16" ? "image/x-exr" : "image/png";
+    download(name, new Blob([bytes], { type: mime }));
+    setMessage(`${format === "exr16" ? "EXR16" : "PNG16"} ${kind} exported: ${bytes.length.toLocaleString("en-US")} bytes in ${ms.toFixed(0)} ms`);
+  } catch (err) {
+    setMessage(String((err && err.message) || err), true);
+  } finally {
+    setBusy(null);
+  }
+}
+
 function exportPngView() {
   draw();
   canvas.toBlob((blob) => {
     if (!blob) { setMessage("Could not capture the viewport", true); return; }
+    recordExportResident(blob.size);
     download(`terrane-${state.view}${state.view === "map" ? "-" + state.mapKind : ""}.png`, blob);
     setMessage(`Viewport PNG exported: ${blob.size.toLocaleString("en-US")} bytes`);
   }, "image/png");
@@ -2452,6 +2631,7 @@ async function exportMesh(format) {
     const bytes = await state.engine.exportMesh({ format, maxVertices: state.meshMax });
     const ms = performance.now() - t0;
     const mime = format === "obj" ? "text/plain" : "application/octet-stream";
+    recordExportResident(bytes.length);
     download(`terrane.${format}`, new Blob([bytes], { type: mime }));
     setMessage(`${format.toUpperCase()} exported: ${bytes.length.toLocaleString("en-US")} bytes in ${ms.toFixed(0)} ms`);
   } catch (err) {
@@ -2469,6 +2649,7 @@ async function saveProject() {
     const t0 = performance.now();
     const bytes = await state.engine.saveProject();
     const ms = performance.now() - t0;
+    recordExportResident(bytes.length);
     download(`${(state.stats?.name || "terrane").replace(/[^a-zA-Z0-9_-]+/g, "_")}.terrane`, new Blob([bytes], { type: "application/octet-stream" }));
     setMessage(`Project saved: ${bytes.length.toLocaleString("en-US")} bytes in ${ms.toFixed(0)} ms (project schema v2)`);
   } catch (err) {
@@ -2486,6 +2667,26 @@ $("file-open").addEventListener("change", async (ev) => {
   await new Promise((r) => setTimeout(r, 20));
   try {
     const buf = new Uint8Array(await file.arrayBuffer());
+    // Resident guard from the project header (TERRANE\0, version, header
+    // length, JSON header with width/height): a project open holds the
+    // current snapshot plus the 128 MiB session copy and the last export
+    // buffer; refuse before the worker decodes it when that is over ceiling.
+    if (buf.length >= 16) {
+      const dv = new DataView(buf.buffer, buf.byteOffset, 16);
+      const hlen = dv.getUint32(12, true);
+      if (hlen > 0 && 16 + hlen <= buf.length && hlen <= 65536) {
+        try {
+          const h = JSON.parse(new TextDecoder().decode(buf.subarray(16, 16 + hlen)));
+          const g = Number(h.width) || 0;
+          if (g > 0) {
+            const guard = residentImportGuard(g, 1);
+            if (guard) throw new Error(guard);
+          }
+        } catch (e) {
+          if (/^Import refused/.test(String(e.message || e))) throw e;
+        }
+      }
+    }
     const stats = await state.engine.loadProject(buf);
     await applyStats(stats);
     state.lastErosion = null;
@@ -2493,6 +2694,32 @@ $("file-open").addEventListener("change", async (ev) => {
     setMessage(`Opened ${file.name}: ${stats.width}×${stats.height}, ${Number(stats.cells).toLocaleString("en-US")} cells, project schema v2`);
   } catch (err) {
     setMessage(`Could not open ${file.name}: ${err.message || err}`, true);
+  } finally {
+    setBusy(null);
+  }
+});
+
+// Heightmap import: 16-bit or 8-bit grayscale PNG or uncompressed single-channel
+// OpenEXR, read and validated inside the worker (grid 64..=4096 and the
+// resident plan including the last export buffer). On success the returned
+// stats replace the current terrain and clear undo/redo.
+$("file-heightmap").addEventListener("change", async (ev) => {
+  const file = ev.target.files && ev.target.files[0];
+  ev.target.value = "";
+  if (!file) return;
+  setBusy("Importing heightmap…");
+  await new Promise((r) => setTimeout(r, 20));
+  try {
+    const buf = new Uint8Array(await file.arrayBuffer());
+    const stats = await state.engine.importHeightmap(buf);
+    state.lastExportBytes = 0;
+    if (state.memory) state.memory.lastExportBytes = 0;
+    state.lastErosion = null;
+    await applyStats(stats);
+    if (state.panel === "erosion" || state.panel === "generate") renderPanel();
+    setMessage(`Heightfield imported from ${file.name}: ${stats.width}×${stats.height}, ${Number(stats.cells).toLocaleString("en-US")} cells`);
+  } catch (err) {
+    setMessage(`Could not import ${file.name}: ${err.message || err}`, true);
   } finally {
     setBusy(null);
   }
@@ -2509,28 +2736,29 @@ function buildStatusBody() {
     <p><a class="s2-Link" href="workbench.html">Component workbench</a>: every Spectrum 2 primitive in every state, dark and light, comfortable and compact.</p>
     <h3>What works</h3>
     <ul>
-      <li><strong>Generators:</strong> the five core presets (alpine, island, canyon, badlands, dunes) and custom fBm, ridged, billow and domain-warped fBm, with seed, grid 64–2048, world size, height scale and sea level.</li>
+      <li><strong>Generators:</strong> the five core presets (alpine, island, canyon, badlands, dunes) and custom fBm, ridged, billow and domain-warped fBm, with seed, grid 64–4096, world size, height scale and sea level.</li>
       <li><strong>Off the main thread:</strong> every <code>terrane-core</code> call runs in a Web Worker, so the page keeps responding during long erosion runs. Hydraulic erosion runs wave by wave through the core's <code>HydraulicErosion</code> API, and the busy label shows the droplets and waves the core has really finished plus the elapsed time.</li>
       <li><strong>Erosion:</strong> hydraulic erosion (droplets, capacity, erosion and deposition rates, inertia, gravity, evaporation, min slope, brush radius, max steps, wave size, seed) and thermal erosion (talus angle, iterations, rate). Erosion maps are stored and shown in the Map view.</li>
       <li><strong>Brush:</strong> raise, lower, smooth and flatten with radius and strength, painted by dragging on the Terrain or Map view; undo and redo.</li>
       <li><strong>Views:</strong> lit 3D terrain mesh, 3D wireframe mesh, and 2D map layers (shaded, height, normal, colour, flow, sediment, erosion, deposition, wetness) in WebGL 2, with a WebGL 1 fallback (<code>?gl=1</code>).</li>
-      <li><strong>Export:</strong> PNG map from <code>terrane-core</code>, PNG viewport snapshot, OBJ and binary STL meshes, <code>.terrane</code> project save (schema v2) and open.</li>
+      <li><strong>Export:</strong> PNG map from <code>terrane-core</code>, 16-bit grayscale PNG and uncompressed half-float OpenEXR of the height and erosion maps (also flow, deposition, wetness, sediment and shaded; 16-bit PNG and EXR written by <code>terrane-core</code>), PNG viewport snapshot, OBJ and binary STL meshes, <code>.terrane</code> project save (schema v2) and open.</li>
+      <li><strong>Import:</strong> heightfield import from a 16-bit or 8-bit grayscale PNG or an uncompressed single-channel OpenEXR (half or float) through the Generate panel; the grid must be 64–4096 per side and the import is priced against the resident memory plan (including the last export buffer) before the terrain is replaced.</li>
       <li><strong>Local save:</strong> the current terrain and its undo/redo stacks are encoded snapshot by snapshot by the worker (<code>tw_session_part</code>) and stored as separate IndexedDB records in a named slot (slots 1–3 exist by default; extra named slots can be created, renamed or deleted). Each slot has a 512 MiB budget, priced by <code>tw_session_plan</code> before encoding; a session over budget is refused with a message and the last saved session is kept. A session can be exported to a part-based <code>.tses</code> file (format version 2: a header plus separate snapshot parts, same 512 MiB budget, part-by-part encode and restore) and imported back; old single-blob version 1 <code>.tses</code> files (128 MiB cap) still import. Quota or read errors are shown, not hidden.</li>
-      <li><strong>Memory plan and refusal:</strong> grids are planned from the written memory plan (24 bytes/cell with all maps, current terrain plus undo snapshots, plus a 128 MiB session copy); a request above the 1,024 MiB browser budget (4096×4096 needs about 2,048 MiB) is refused before any wasm allocation. The Local save panel shows the measured peak wasm memory.</li>
+      <li><strong>Memory plan and refusal:</strong> grids are planned from the written memory plan (24 bytes/cell with all maps, current terrain plus undo snapshots, plus a 128 MiB session copy and the last export buffer still resident); a request above the 1,024 MiB resident ceiling is refused before any wasm allocation. 4096×4096 fits with 1 undo step (896 MiB plan, leaving 128 MiB for the last export buffer); 8192×8192 needs about 3,200 MiB and is refused. A session or project import is refused before staging anything when its resident worst case plus the last export buffer is above the ceiling. The Local save panel shows the measured peak wasm memory.</li>
     </ul>
     <h3>Missing against the desktop app</h3>
     <ul>
       <li>wgpu offscreen renderer (colour render with materials and objects) and the tile render farm.</li>
       <li>Node graph editor, masks, splat maps, material layers, colour/albedo stack, textures, rivers, roads, pads, protect masks and mesh objects with CSG.</li>
       <li>Extended erosion processes (fluvial, coastal, wind, glacial, snow, debris), stratification hardness, erosion protection and WASM plugins.</li>
-      <li>EXR, TIFF, GeoTIFF, RAW and glTF/GLB scene export; OBJ/STL/glTF import; native file dialogs.</li>
-      <li>8192 grid: the browser build caps the grid at 2048 (memory plan in <code>web/README.md</code>; 4096×4096 is refused by the plan with a clear message under the 1,024 MiB budget). One Web Worker runs the core, with no shared-memory threads.</li>
+      <li>TIFF, GeoTIFF, RAW, still-image render and multi-channel EXR export; glTF/GLB scene export; OBJ/STL/glTF import; native file dialogs. Heightfield import covers single-channel grayscale PNG and uncompressed EXR heightmaps only.</li>
+      <li>8192 grid: the browser ceiling is 4096×4096 with 1 undo step (memory plan in <code>web/README.md</code>; 8192×8192 needs about 3,200 MiB and is refused by the plan with a clear message under the 1,024 MiB resident ceiling). One Web Worker runs the core, with no shared-memory threads.</li>
       <li>Full project library or local saves synced between browsers or devices (named slots plus <code>.tses</code> export/import exist; importing a bad file shows an error and keeps the current terrain). Slots stay in one browser profile.</li>
     </ul>
     <h3>Not tested</h3>
     <ul>
       <li>A hardware GPU, Firefox, Safari, iOS or a physical phone. The browser check runs in headless Chromium with SwiftShader (software GL).</li>
-      <li>Local persistence was tested in headless Chromium with a normal profile and a capped JS heap for the 4096 refusal; browsers in private mode or with a full quota show a "Local save failed" message instead of saving.</li>
+      <li>Local persistence was tested in headless Chromium with a normal profile; the 8192 refusal is a pre-flight plan check (8192² was not allocated). 4096×4096 is priced and guarded at 896 MiB plus the last export buffer; its measured peak is recorded in <code>web/README.md</code> after the 1.4.0 measurement run. Browsers in private mode or with a full quota show a "Local save failed" message instead of saving.</li>
       <li>Exports, maps and heights are copied once out of the worker (transferred buffers). Thermal erosion runs as one core call after the hydraulic waves, so progress counts hydraulic droplets and then shows the thermal phase, not per-iteration thermal progress.</li>
     </ul>`;
 }
@@ -2564,6 +2792,8 @@ function applyDensity(mode) {
   if (el) el.innerHTML = icon("rows", 16);
   const btn = $("density-toggle");
   if (btn) btn.title = `Density: ${d}`;
+  // Node labels truncate with density-aware token metrics, so redraw.
+  if ($("graph-svg")) drawGraph();
 }
 function toggleDensity() {
   applyDensity(currentDensity() === "compact" ? "comfortable" : "compact");
@@ -2743,9 +2973,11 @@ window.__terrane = {
     mapW: state.mapData ? state.mapData.width : 0,
     mapMean: state.mapData ? state.mapData.raster.reduce((a, b) => a + b, 0) / (state.mapData.raster.length || 1) : -1,
     progressLog: state.progressLog ? state.progressLog.slice() : [],
+    lastExportBytes: state.lastExportBytes || 0,
     memory: {
       peakWasmBytes: state.memory.peakWasmBytes || 0,
       workerPeakWasmBytes: state.memory.workerPeakWasmBytes || 0,
+      lastExportBytes: state.lastExportBytes || 0,
       workerIndex: state.memory.workerIndex || 1,
       memoryBytes: state.memory.memoryBytes || 0,
       wasmBytes: state.memory.wasmBytes || 0,
@@ -2790,6 +3022,8 @@ window.__terrane = {
   },
   requestGrid: (size, seed) => requestGenerate(size, seed),
   gridPlan: (size) => gridPlan(Number(size)),
+  residentGuard: (size, undo, lastExport) => residentImportGuard(Number(size), undo, lastExport),
+  graphMetrics: () => graphMetrics(),
   recycle: (reason) => recycleEngine(reason || "manual"),
   sessionHeader: (sizes) => state.engine.sessionHeader(sizes),
   benchErode: async (params) => {
