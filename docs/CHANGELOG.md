@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Added (2026-12-29, web 1.3.0-web.14 line)
+
+- Desktop real-window pixel baseline under Xvfb: `terrane-app --pixel-snapshot PATH` and `crates/terrane-app/tests/window_pixel.rs` compare one frame of the real winit window at 1440×900 with `crates/terrane-app/tests/golden/window-1440x900-dark.png` (tolerance compare; actual/golden/diff artifacts); CI job `Window pixel baseline (Xvfb)` with Xvfb + xkb-data and lavapipe software Vulkan; existing `--smoke` kept. Proven in CI; local VM cannot run winit under Xvfb.
+- Web masks and splat maps: wasm `tw_mask`, `tw_splat`, `tw_export_splat` over terrane-core generators (slope, height, curvature, flow, wetness, noise, painted), ops (invert, blur, erode, dilate, levels, combine), painted dabs, splat weights per material and 8-bit PNG splat export; over-budget operations refused before allocation against the 1,024 MiB resident plan; new Masks and splat panel, workbench case and checks. Masks and splat are browser session state and are not saved in `.terrane`/`.tses`.
+- Web rivers and roads: wasm `tw_paths` over `carve_rivers`/`carve_roads`, polyline editing on the viewport (click add, drag move, delete point/path), river and road parameters, carve as one undoable edit, carved-river and road masks, `.terrane` save/open round-trip of paths; new Rivers and roads panel, workbench case and checks.
+- Web project library: folders and tags over named IndexedDB slots, search and filter by name and tag, rename, move between folders, delete inside a folder; old records load unfiled with no tags; 512 MiB per-slot budget unchanged; `web/src/library.js`, `web/scripts/check-library.mjs`, new Project library panel, workbench case and checks.
+- Browser evidence: `web/scripts/check-firefox.mjs` runs Playwright Firefox with its own report `web/checks/firefox.json` and screenshots; CI step in the web job headed under Xvfb with software GL and a separate `firefox-checks` artifact. CI result: Firefox 162.0.1, 15/15 checks, llvmpipe software GL. Status dialog untested list names hardware GPU, Safari, iOS and a physical phone.
+- Docs: README, `web/README.md`, ROADMAP, CHANGELOG, MEASUREMENTS, SPECTRUM2, DESIGN_AUDIT, `docs/releases/web-1.3.0-web.14.md`, `docs/releases/v1.4.0.md` post-tag note.
+
+
 - Added root `design.md` for the Spectrum 2 visual standard and expanded root `AGENTS.md` into the full engineering contract for terrain correctness, desktop/browser parity, testing, data/security, reliability, performance, accessibility and visual QA.
 
 All notable changes to Terrane are documented in this file.

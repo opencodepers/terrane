@@ -24,6 +24,8 @@ save/open. Build steps and the honest missing list: [web/README.md](web/README.m
 
 `node web/scripts/check-web.mjs` drives headless Chromium with real pointer,
 keyboard and download events at 1440 and 390 px, dark and light, plus WebGL 1.
+`node web/scripts/check-firefox.mjs` runs a separate Playwright Firefox check
+whose result is recorded apart from Chromium in `web/checks/firefox.json`.
 The Spectrum 2 workbench (every primitive, every state, dark and light,
 comfortable and compact) is `web/workbench.html` on web and
 `terrane-app --workbench OUT.png` on desktop; screenshots are in
@@ -32,9 +34,13 @@ comfortable and compact) is `web/workbench.html` on web and
 [docs/releases/web-1.3.0-web.1.md](docs/releases/web-1.3.0-web.1.md) for the
 numbers from this machine. The browser build has no feature parity with the
 desktop app: the wgpu renderer, node graph, masks, splat maps, material layers,
-rivers, roads, pads, mesh objects and CSG, extended erosion processes,
-EXR/TIFF/GeoTIFF/glTF exports, imports, CLI and MCP server are missing and
-listed in the app's Status dialog.
+material layers, colour stacks, textures, pads, protect masks, mesh objects
+and CSG, extended erosion processes, EXR/TIFF/GeoTIFF/glTF exports,
+OBJ/STL/glTF import, native file dialogs, CLI and MCP server are missing and
+listed in the app's Status dialog. The browser build has masks and splat maps
+(session state), rivers and roads with carved masks saved in `.terrane`,
+folders and tags over its named slots, and a separate Firefox check in CI;
+hardware GPU, Safari, iOS and a physical phone are not tested.
 
 
 ## What it is

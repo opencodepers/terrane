@@ -274,3 +274,28 @@ snapshot suite covers the converted panels (`panel-materials-dark`,
 `panel-export-dialog-dark`). Web keeps the `s2-*` classes already listed above;
 the graph node card now reads its type sizes from the Tier 3 tokens at draw
 time.
+
+
+## v1.5.0 additions
+
+No new primitive, component class or generated token was added. The three new
+web surfaces use the existing S2 primitives and tokens only:
+
+- **Masks and splat panel** (panel id `masks`): Card-layer rail entry, Button,
+  Picker, Slider + NumberField, Switch, TextField, InlineAlert, Section notes
+  and Badge list rows. Workbench case `masks-splat` in all four panes;
+  screenshots `docs/measurements/web-masks-splat-{dark,light,compact}-1440.png`;
+  panel screenshot `web/checks/masks-panel-960x640-dark.png`.
+- **Rivers and roads panel** (panel id `paths`, new files `web/src/paths.js`,
+  `web/src/paths.css` added to the Spectrum 2 scan): Button, Picker, Slider +
+  NumberField, InlineAlert, Section notes, Card-layer entry. Workbench case
+  "Rivers and roads path editor" in all four panes; screenshots
+  `docs/measurements/workbench-paths-{dark,light}-{comfortable,compact}.png`.
+- **Project library panel** (panel id `library`, new file `web/src/library.js`
+  added to the Spectrum 2 scan): Card, TextField, SearchField, Picker, Button,
+  ActionButton, Badge, InlineAlert; workbench CSS classes `wb-lib-*`. Workbench
+  case "Project library: folder rows, tag chips, slot cards, search and filter,
+  empty state" in all four panes; screenshots
+  `docs/measurements/workbench-web-library-{dark,light}-{comfortable,compact}.png`.
+- `check-spectrum2.mjs` scans both new JS files and still requires the 11
+  desktop goldens.
