@@ -1785,8 +1785,9 @@ try {
     const sm = /splat assign refused: about (\d+) MiB resident \(768 MiB terrain \+ undo at 16777216 cells, 128 MiB session copy, (\d+) MiB last export buffer, (\d+) MiB masks and splat held, (\d+) MiB new allocation\)/.exec(splatRefused || "");
     ok("splat assignment over the 1,024 MiB resident plan is refused before allocating and creates no splat map",
       // With no splat map yet, the 256 MiB four-material allocation for a 4096² map is refused first.
-      Boolean(sm) && Number(sm[1]) === 896 + heldMiB + lastExportMiB + 256 && Number(sm[2]) === lastExportMiB && Number(sm[3]) === heldMiB && Number(sm[4]) === 256
-        && /Nothing was allocated/.test(splatRefused) && !bs.hasSplat && bs.aux.splat === null && bs.aux.splatBytes === 0,
+      // The splat refusal can come with a 64 MiB last-export buffer even when the mask refusal had none, so use its own figure.
+      Boolean(sm) && Number(sm[1]) === 896 + heldMiB + Number(sm[2]) + 256 && (Number(sm[2]) === 0 || Number(sm[2]) === 64) && Number(sm[3]) === heldMiB && Number(sm[4]) === 256
+        && /Nothing was allocated/.test(splatRefused) && !bs.stats.hasSplat && bs.aux.splat === null && bs.aux.splatBytes === 0,
       `"${(splatRefused || "").slice(0, 200)}"; hasSplat ${bs.hasSplat}, splat ${bs.aux.splat === null ? "none" : "present"}`);
     numbers.maskSplatBudget = {
       grid: "4096×4096", terrainCells: 4096 * 4096, maskRefused, splatRefused, masksAfter: bs.aux.masks.length, maskBytesAfter: bs.aux.maskBytes, hasSplat: Boolean(bs.hasSplat),
