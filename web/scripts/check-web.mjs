@@ -1721,51 +1721,64 @@ try {
     await bpage.click("#btn-generate");
     await waitStats(bpage, () => /^Generated 4096/.test(window.__terrane.status().message) && window.__terrane.status().gridW === 4096 && !window.__terrane.status().busy, 240000);
     const bwait = (fn, timeout = 120000) => bpage.waitForFunction(fn, null, { timeout });
-    // At the 4096² ceiling the resident terrain plan (768 MiB), the session
-    // copy (128 MiB) and the 64 MiB resident last-export buffer leave no room
-    // for a new 64 MiB mask layer (1,024 MiB) or a 256 MiB splat map (1,216 MiB):
-    // both are refused before anything is allocated.
-    // The click is retried when the panel re-renders between locator and click
-    // (the generate handler ignores clicks while busy and the panel replaces
-    // its buttons on every state change).
-    // Panel switches use the rail buttons' own click handlers; the long 4096
-    // page can scroll the rail under the layer and graph columns for a synthetic
-    // pointer click.
+    // At the 4096² ceiling the resident terrain plan (768 MiB) plus the session
+    // copy (128 MiB) leaves room for one 64 MiB mask layer (960 MiB) but not a
+    // second one (1,024 MiB without a resident export buffer, 1,088 MiB with the
+    // 64 MiB last-export buffer) or a 256 MiB splat map. The last-export buffer
+    // can be 0 or 64 MiB depending on what ran in the worker before, so the
+    // check first observes whether one mask fits and then asserts the refusal
+    // at 1,024 or 1,088 MiB before anything is allocated.
+    // Clicks are retried when the panel re-renders its buttons between locator
+    // and click (the handler ignores clicks while busy). Panel switches use the
+    // rail buttons' own click handlers; the long 4096 page can scroll the rail
+    // under the layer and graph columns for a synthetic pointer click.
     await bpage.evaluate(() => document.querySelector('.tw-rail-btn[data-panel="masks"]').click());
     await bpage.waitForSelector("#btn-mask-generate");
     await bpage.fill("#mask-name", "big");
-    let maskRefused = "";
-    for (let attempt = 0; attempt < 3 && !maskRefused; attempt++) {
-      await bpage.waitForFunction(() => !window.__terrane.status().busy);
-      await bpage.click("#btn-mask-generate");
-      try {
-        await bwait(() => { const st = window.__terrane.status(); return !st.busy && /mask generate refused/.test(st.aux.lastRefused); }, 20000);
-        maskRefused = await bpage.evaluate(() => window.__terrane.status().aux.lastRefused);
-      } catch (err) {
-        if (attempt === 2) throw err;
+    const oneMaskBytes = 4096 * 4096 * 4;
+    const clickAndWait = async (sel, pred, ms = 20000) => {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        await bpage.waitForFunction(() => !window.__terrane.status().busy);
+        await bpage.click(sel);
+        try {
+          await bwait(pred, ms);
+          return true;
+        } catch (err) {
+          if (attempt === 2) throw err;
+        }
       }
+      return false;
+    };
+    await clickAndWait("#btn-mask-generate", () => {
+      const st = window.__terrane.status();
+      return !st.busy && (st.aux.masks.length === 1 || /mask generate refused/.test(st.aux.lastRefused));
+    }, 60000);
+    let ma = await bpage.evaluate(() => window.__terrane.status());
+    const firstFit = ma.aux.masks.length === 1;
+    let heldMiB = 0;
+    if (firstFit) {
+      ok("one 64 MiB mask layer fits at 4096²: first generate succeeds and holds 64 MiB", ma.aux.masks[0].name === "big" && ma.aux.maskBytes === oneMaskBytes && ma.stats.maskBytes === oneMaskBytes,
+        `masks ${ma.aux.masks.map((m) => m.name).join(", ")}, held ${ma.aux.maskBytes} bytes of the 1,024 MiB plan`);
+      heldMiB = 64;
+      // A second mask layer would push the resident plan over the ceiling: refused before allocating.
+      await bpage.fill("#mask-name", "big2");
+      await clickAndWait("#btn-mask-generate", () => { const st = window.__terrane.status(); return !st.busy && /mask generate refused/.test(st.aux.lastRefused); });
+      ma = await bpage.evaluate(() => window.__terrane.status());
     }
-    const ma = await bpage.evaluate(() => window.__terrane.status());
+    const maskRefused = ma.aux.lastRefused;
+    const maskExpectMiB = firstFit ? 1088 : 1024;
     ok("mask create over the 1,024 MiB resident plan is refused before allocating (4096²)",
-      /refused: about 1024 MiB resident/.test(maskRefused) && /768 MiB terrain \+ undo at 16777216 cells/.test(maskRefused) && /64 MiB new allocation/.test(maskRefused)
-        && /Nothing was allocated/.test(maskRefused) && ma.aux.masks.length === 0 && ma.aux.maskBytes === 0 && ma.aux.preview === null,
-      `"${maskRefused.slice(0, 200)}"; masks held ${ma.aux.masks.length} (${ma.aux.maskBytes} bytes)`);
+      new RegExp(`refused: about ${maskExpectMiB} MiB resident`).test(maskRefused) && /768 MiB terrain \+ undo at 16777216 cells/.test(maskRefused) && new RegExp(`${heldMiB} MiB masks and splat held`).test(maskRefused) && /64 MiB new allocation/.test(maskRefused)
+        && /Nothing was allocated/.test(maskRefused) && ma.aux.masks.length === (firstFit ? 1 : 0) && (!firstFit || (ma.aux.masks[0].name === "big" && ma.aux.maskBytes === oneMaskBytes)) && (firstFit || ma.aux.maskBytes === 0),
+      `"${maskRefused.slice(0, 220)}"; masks held ${ma.aux.masks.length} (${ma.aux.maskBytes} bytes)`);
     // Splat assignment needs 4 planes x 64 MiB = 256 MiB more: refused before allocating.
     await bpage.selectOption("#splat-material", "rock");
-    let splatRefused = "";
-    for (let attempt = 0; attempt < 3 && !splatRefused; attempt++) {
-      await bpage.waitForFunction(() => !window.__terrane.status().busy);
-      await bpage.click("#btn-splat-assign");
-      try {
-        await bwait(() => { const st = window.__terrane.status(); return !st.busy && /splat assign refused/.test(st.aux.lastRefused); }, 20000);
-        splatRefused = await bpage.evaluate(() => window.__terrane.status().aux.lastRefused);
-      } catch (err) {
-        if (attempt === 2) throw err;
-      }
-    }
+    await clickAndWait("#btn-splat-assign", () => { const st = window.__terrane.status(); return !st.busy && /splat assign refused/.test(st.aux.lastRefused); });
     const bs = await bpage.evaluate(() => window.__terrane.status());
+    const splatRefused = bs.aux.lastRefused;
+    const splatExpectMiB = 1216 + heldMiB;
     ok("splat assignment over the 1,024 MiB resident plan is refused before allocating and creates no splat map",
-      /splat assign refused: about 1216 MiB resident/.test(splatRefused) && /256 MiB new allocation/.test(splatRefused) && /Nothing was allocated/.test(splatRefused)
+      new RegExp(`splat assign refused: about ${splatExpectMiB} MiB resident`).test(splatRefused) && new RegExp(`${heldMiB} MiB masks and splat held`).test(splatRefused) && /256 MiB new allocation/.test(splatRefused) && /Nothing was allocated/.test(splatRefused)
         && !bs.hasSplat && bs.aux.splat === null && bs.aux.splatBytes === 0,
       `"${splatRefused.slice(0, 200)}"; hasSplat ${bs.hasSplat}, splat ${bs.aux.splat === null ? "none" : "present"}`);
     numbers.maskSplatBudget = {
