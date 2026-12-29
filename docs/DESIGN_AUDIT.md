@@ -192,3 +192,23 @@ sliders, Prompt panel and graph node/edge drawing still use their existing
 token-based drawing rather than the shared primitives; the path-dialog close
 icon is drawn but not clickable (modals are keyboard-only); an interactive
 winit window pixel baseline under Xvfb is still open (see `docs/ROADMAP.md`).
+
+
+## Browser feature turn, v1.5.0 (2026-12-29)
+
+Three new web panels (Masks and splat, Rivers and roads, Project library) were
+built on the existing Spectrum 2 primitives and tokens, with no hard-coded
+colours and no generated-token edits. Each has a workbench case in all four
+panes (dark and light, comfortable and compact), screenshots in
+`docs/measurements/`, and Chromium checks at 1440×900 and 960×640 in dark and
+light (no sideways scroll, no clipped text). Desktop UI was not changed this
+turn; the 11 existing desktop goldens and the new window pixel golden stay
+current in CI. Hardware GPU, Safari, iOS and real phones were not viewed.
+
+### Defects found and fixed this turn
+
+| # | Defect (screen) | Cause | Fix | Evidence |
+|---|---|---|---|---|
+| 1 | Status bar, About list and Export notes said masks, splat maps, rivers and roads were desktop only | Text written before the browser features existed | Status/limits/About/Export text now names browser masks and splat as session state, rivers and roads with carved masks saved in `.terrane`, folders and tags, and keeps only the real remaining gaps | `web/scripts/check-web.mjs` status checks, `web/README.md` |
+| 2 | Status dialog "Not tested" line claimed Firefox untested while CI now runs a separate Firefox check | Text written before the Firefox step existed | Status dialog names hardware GPU, Safari, iOS and a physical phone as untested and points to the separate `web/checks/firefox.json` result | Status dialog check in `check-web.mjs` and `check-firefox.mjs` |
+| 3 | 4096² mask budget check timed out in CI (no refusal observed) | The check clicked Generate while the masks panel was re-rendering its buttons; the busy guard ignored the click | Wait for not busy and retry the click up to three times before failing; the refusal is still asserted with masks empty and nothing allocated | `web/scripts/check-web.mjs` masks budget section |

@@ -70,3 +70,37 @@ Export peak 594.8 MiB (595 MiB), fresh import 579.6 MiB (607,715,328 bytes),
 export-then-import 996.3 MiB (1,044,709,376 bytes), stored session
 419,431,640 bytes, stored-slot peak wasm 610.8 MiB (640,483,328 bytes). See
 `web/README.md` for the method.
+
+
+## v1.5.0 turn (2026-12-29): browser evidence and mask budget
+
+Measured in this turn's runs only.
+
+- **Browser checks (local VM, headless Chromium, SwiftShader software GL,**
+  **Linux x86_64, 2 vCPU):** the full `web/scripts/check-web.mjs` run on the
+  mask/splat branch passed 98/98 checks (before the library merge). The
+  check count from the final integrated run on main is recorded in the docs
+  batch pull request and in `web/checks/report.json`.
+- **Masks and splat at the 4096×4096 ceiling (same local Chromium run):**
+  mask generate refused before allocation with
+  "about 1024 MiB resident (768 MiB terrain + undo at 16777216 cells, 128 MiB
+  session copy, 64 MiB last export buffer, 0 MiB masks and splat held, 64 MiB
+  new allocation)"; splat assign refused with "about 1216 MiB resident (…,
+  256 MiB new allocation)". Nothing was allocated in both cases.
+- **Splat PNG export at 256×256 (same run):** RGB8 preview 71,636 bytes
+  (IHDR 256×256, depth 8, colour 2); grayscale8 rock plane 42,527 bytes
+  (IHDR 256×256, depth 8, colour 0).
+- **Firefox (CI, GitHub ubuntu-24.04 runner, software GL):** Playwright
+  Firefox 162.0.1, headed under Xvfb with `LIBGL_ALWAYS_SOFTWARE=1`;
+  WebGL 2.0 renderer "llvmpipe, or similar"; 15/15 checks passed
+  (`web/checks/firefox.json`, artifact `firefox-checks`, run on `6e4162f`).
+  Local build VM: Firefox 162.0.1 launched headless, but no WebGL context
+  could be created, so 3 of 15 checks (WebGL context, terrain pixels, flow map
+  pixels) failed locally; the Firefox pass is CI evidence only.
+- **Desktop window pixel baseline (CI, GitHub ubuntu-24.04 runner, software**
+  **Vulkan):** real winit window at 1440×900, adapter "llvmpipe (LLVM 20.1.2,
+  256 bits)", backend Vulkan, surface format Bgra8UnormSrgb, 4 frames
+  presented; golden `crates/terrane-app/tests/golden/window-1440x900-dark.png`
+  is 1440×900 RGB PNG of 558,232 bytes, captured by the first CI run and
+  then matched by the compare job on commit `c0c973b`. The local build VM
+  cannot run winit under Xvfb (no `/usr/share/X11/xkb`, no root).

@@ -65,6 +65,29 @@ No install, no account, no server: a static site that runs the repository's own
   core's finished droplet and wave counts (and the thermal phase).
 - **Brush:** raise, lower, smooth and flatten with radius and strength, painted
   by dragging on the Terrain or Map view; stroke-level undo and redo.
+- **Masks and splat:** mask layers from `terrane-core` generators (slope,
+  height, curvature, flow, wetness, noise, painted) with invert, blur, erode,
+  dilate, levels and combine operations and painted dabs; a splat map with one
+  normalized weight plane per material (grass, rock, sand, snow by default, add
+  a material, assign from a mask or the whole field, replace switch, paint
+  dabs); 8-bit PNG splat export (RGB8 preview and grayscale8 material plane).
+  Masks and splat are browser session state, cleared when the grid changes,
+  and are not saved in `.terrane` or `.tses`. Over-budget mask or splat
+  operations are refused before allocation against the 1,024 MiB resident plan.
+- **Rivers and roads:** polyline paths edited on the viewport (click adds a
+  point, drag moves a point, select and delete a point, delete the path).
+  Rivers take width, depth, bed slope, meander noise, meander frequency and
+  bank falloff; roads take width, shoulder, cut/fill mode, max cut slope, max
+  fill slope and crown. Carving runs `terrane-core` `carve_rivers` /
+  `carve_roads` as one undoable edit and stores the carved-river and road
+  masks, shown in the Map view. Paths and parameters are saved in the
+  `.terrane` project and restored on open.
+- **Project library:** folders and tags over the named local save slots;
+  search by name or tag, filter by folder or exact tag, rename a slot, move it
+  between folders, delete inside a folder, create/rename/delete folders (slots
+  move to Unfiled). Folders and tags are additive IndexedDB meta records, so
+  old slot records load with no folder and no tags; the 512 MiB per-slot
+  session budget is unchanged.
 - **Views:** lit 3D terrain mesh, 3D wireframe mesh, and 2D map layers (shaded
   relief, height, normal, colour, flow, sediment, erosion, deposition,
   wetness) in the Map view.
@@ -393,18 +416,19 @@ ceiling; 8192×8192 stays closed.
 ## What is missing against the desktop app
 
 Plainly: this browser build does not do the desktop's wgpu offscreen renderer
-and tile farm, node graph editor, masks/splat/material layers, rivers/roads/
+and tile farm, node graph editor, material layers, colour stacks, textures,
 pads/protect masks, mesh objects with CSG, extended erosion processes,
 plugins, EXR/TIFF/GeoTIFF/RAW/glTF export, OBJ/STL/glTF import, native file
 dialogs, prompt plans, CLI or MCP server, grids above 4096×4096 (8192×8192 is
-refused by the memory plan), wasm threads, a full project library beyond the
-named browser-local slots, or local saves synced between browsers or devices
-(named slots and `.tses` export/import files exist).
+refused by the memory plan), wasm threads, persistence of masks and splat
+maps in project files, or local saves synced between browsers or devices
+(named slots with folders and tags, and `.tses` export/import files exist).
 
 - The wgpu offscreen renderer (colour render with materials and objects) and
   the tile render farm.
-- The node graph editor; masks, splat maps, material layers, colour/albedo
-  stack, textures, rivers, roads, pads, protect masks and mesh objects with CSG.
+- The node graph editor; material layers, colour/albedo stack, textures, pads,
+  protect masks and mesh objects with CSG. Masks and splat maps are session
+  state in the browser; carved-river and road masks persist in `.terrane`.
 - Extended erosion processes (fluvial, coastal, wind, glacial, snow, debris),
   stratification hardness, erosion protection and WASM plugins.
 - TIFF, GeoTIFF, RAW, still-image and multi-channel EXR export, glTF/GLB
@@ -431,8 +455,9 @@ named browser-local slots, or local saves synced between browsers or devices
 - Undo history and terrains persist in this browser's IndexedDB in named
   slots (slots 1–3 plus extra named slots; 512 MiB budget each, priced before
   encoding so an over-budget session is refused and the last save kept) and
-  slots can be moved as part-based `.tses` files (format version 2, 512 MiB budget; old single-blob version 1 files still import). There is no full project library with folders/tags and no sync between browsers or
-  devices. Undo keeps at most 8 steps (4 above 256×256).
+  slots can be moved as part-based `.tses` files (format version 2, 512 MiB budget; old single-blob version 1 files still import). Folders and tags, name and tag search, rename, move between folders and
+  delete inside a folder are in the Project library panel; there is no sync
+  between browsers or devices. Undo keeps at most 8 steps (4 above 256×256).
 
 ## Build, serve and check
 
@@ -674,7 +699,15 @@ black because an enabled vertex attribute still pointed at a deleted mesh
 buffer, so WebGL rejected the map draw call. `draw()` now disables attribute
 arrays it does not use before each draw.
 
-Not tested: a hardware GPU, Firefox, Safari, iOS or a physical phone.
+Browser evidence: Chromium is checked by `web/scripts/check-web.mjs`
+(the check count and measured numbers from the final run are in
+`web/checks/report.json`).
+Firefox is checked separately by `web/scripts/check-firefox.mjs`; its report is
+`web/checks/firefox.json`, recorded apart from Chromium. In CI on this turn
+(ubuntu-24.04 runner, Playwright Firefox 162.0.1 headed under Xvfb, llvmpipe
+software GL) it passed 15/15 checks. In the local build VM Firefox launched but
+could not create a WebGL context, so the Firefox result is CI evidence only.
+Not tested: a hardware GPU, Safari, iOS or a physical phone.
 
 ## Limits stated in the app
 
@@ -687,17 +720,20 @@ Not tested: a hardware GPU, Firefox, Safari, iOS or a physical phone.
   and waves, then the thermal phase); no wasm threads and no grids above 4096.
 - Hydraulic and thermal erosion only; no extended processes, stratification,
   protection masks or plugins.
-- No node graph, mask/splat/material editing, rivers, roads, objects or CSG.
+- No node graph, material layers, colour stacks, textures, objects or CSG.
+  Masks and splat are browser session state and are not saved in `.terrane`
+  or `.tses`; rivers and roads are edited, carved and saved in `.terrane`.
 - Named save slots in IndexedDB (slots 1–3 by default plus extra named slots;
   512 MiB budget each, priced before encoding so an over-budget session is
-  refused and the last save kept; snapshots stored separately), active slot
-  kept, plus part-based `.tses` session export/import (format version 2,
-  512 MiB budget; old single-blob version 1 files still import); undo keeps
-  8 steps at 256×256 and below, 4 up to 2048×2048 and 1 at 4096×4096. No full
-  project library with folders/tags and no shared/synced saves between
-  browsers or devices.
-- Project files hold the heightfield and erosion maps; materials, masks,
-  splat, graph, rivers, roads and objects are desktop only.
+  refused and the last save kept; snapshots stored separately) with folders
+  and tags, active slot kept, plus part-based `.tses` session export/import
+  (format version 2, 512 MiB budget; old single-blob version 1 files still
+  import); undo keeps 8 steps at 256×256 and below, 4 up to 2048×2048 and 1
+  at 4096×4096. No sync between browsers or devices.
+- Project files hold the heightfield, erosion maps, rivers, roads and
+  carved-river/road masks; browser masks and splat, materials, colour stacks,
+  textures, graph and objects are not saved (materials, graph and objects are
+  desktop only).
 
 ## Files
 
