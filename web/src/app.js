@@ -9,7 +9,9 @@ import { icon } from "./icons.js";
 import {
   persistenceSupported, saveStoredParts, loadStoredSession, deleteSlot, createSlot, renameSlot,
   listStoredSessions, getActiveSlot, setActiveSlot, validSlot, SLOT_COUNT, SLOT_BUDGET_BYTES,
+  getLibrary, createFolder, renameFolder, deleteFolder, moveSlotToFolder, addSlotTag, removeSlotTag,
 } from "./persist.js";
+import { filterSlots, allTags, folderCounts } from "./library.js";
 
 const enginePromise = createEngine();
 
@@ -100,6 +102,12 @@ const state = {
     timer: null,
     chain: Promise.resolve(),
     suppress: false,
+  },
+  library: {
+    folders: [],
+    filter: { query: "", folder: "all", tag: "" },
+    editingFolder: null,
+    error: "",
   },
   memory: { peakWasmBytes: 0, memoryBytes: 0, wasmBytes: 0, workerPeakWasmBytes: 0, workerIndex: 1, lastExportBytes: 0 },
   recycle: { count: 0, last: null, lastError: "", timer: null, chain: Promise.resolve() },
@@ -874,6 +882,10 @@ async function refreshSlots() {
   if (!p.supported) { p.slots = []; updatePersistUi(); return; }
   try {
     p.slots = await listStoredSessions();
+    const lib = await getLibrary();
+    state.library.folders = lib.folders || [];
+    const f = state.library.filter;
+    if (f.folder !== "all" && f.folder !== "unfiled" && !state.library.folders.some((x) => x.id === f.folder)) f.folder = "all";
     const cur = p.slots.find((x) => x.slot === p.slot);
     if (cur) p.slotName = cur.name;
   } catch (err) { /* reported by the save/restore path */ }
@@ -1686,7 +1698,7 @@ function updateStatus() {
     $("status-grid").innerHTML = `grid <b>${s.width}×${s.height}</b> (${Number(s.cells).toLocaleString("en-US")} cells)`;
     $("status-backend").innerHTML = `renderer <b>${esc(state.backend)}</b>`;
     const res = state.lastExportBytes ? ` · last export buffer ${mibOf(state.lastExportBytes)} resident` : "";
-    $("status-limits").innerHTML = `limits: grid 64–4096 (8192 refused by the 1,024 MiB resident plan; the last export buffer counts toward it${res}) · hydraulic + thermal erosion only (hydraulic waves report real progress) · core calls run in a Web Worker · undo ${s.undoLimit} steps · named local save slots in IndexedDB (512 MiB budget each, separate snapshots) + part-based .tses export/import (v2, 512 MiB budget; reads old v1 files) · no masks, splat, materials, objects, node graph or extended processes in the browser`;
+    $("status-limits").innerHTML = `limits: grid 64–4096 (8192 refused by the 1,024 MiB resident plan; the last export buffer counts toward it${res}) · hydraulic + thermal erosion only (hydraulic waves report real progress) · core calls run in a Web Worker · undo ${s.undoLimit} steps · named local save slots in IndexedDB (512 MiB budget each, separate snapshots) with folders and tags + part-based .tses export/import (v2, 512 MiB budget; reads old v1 files) · no masks, splat, materials, objects, node graph or extended processes in the browser`;
   } else {
     $("status-grid").textContent = "grid —";
     $("status-backend").innerHTML = `renderer <b>${esc(state.backend)}</b>`;
@@ -1948,6 +1960,7 @@ const PANEL_META = {
   brush: { title: "Brush", icon: "gear", chip: "paint height" },
   views: { title: "Views and maps", icon: "table", chip: "WebGL" },
   export: { title: "Export", icon: "download", chip: "PNG · OBJ · STL · project" },
+  library: { title: "Project library", icon: "book", chip: "folders · tags · slots" },
 };
 
 function rowRange(id, label, value, min, max, step, hint = "", digits = 2) {
@@ -1996,6 +2009,295 @@ function bindRange(id, obj, key, digits = 2) {
   paintSliderFill(range);
   range.addEventListener("input", () => set(range.value));
   num.addEventListener("change", () => set(num.value));
+}
+
+// ---------------------------------------------------------------------------
+// Project library panel: folders and tags over the named local save slots.
+// Built on the shared S2 primitives (Card, TextField, SearchField, Picker,
+// Button, ActionButton, Badge, InlineAlert). All changes go through persist.js
+// so they land in IndexedDB atomically next to the slot names.
+// ---------------------------------------------------------------------------
+function showLibraryError(text) {
+  state.library.error = text || "";
+  const el = $("lib-error");
+  if (!el) return;
+  el.hidden = !text;
+  el.textContent = text ? `Library: ${text}` : "";
+}
+
+function libraryFolderOptions(folders) {
+  return [["all", "All folders"], ["unfiled", "Unfiled"], ...folders.map((f) => [f.id, f.name])];
+}
+
+function renderLibrarySlotCard(s) {
+  const p = state.persist;
+  const folders = state.library.folders;
+  const active = s.slot === p.slot;
+  const opts = [`<option value=""${s.folderId ? "" : " selected"}>Unfiled</option>`, ...folders.map((f) => `<option value="${esc(f.id)}"${s.folderId === f.id ? " selected" : ""}>${esc(f.name)}</option>`)].join("");
+  const tags = s.tags.length
+    ? s.tags.map((t) => `<span class="s2-Badge s2-Badge--info tw-lib-tag">${esc(t)}<button class="s2-ActionButton s2-ActionButton--S" type="button" data-lib-action="tag-remove" data-slot="${s.slot}" data-tag="${esc(t)}" aria-label="Remove tag ${esc(t)}">${icon("x", 12)}</button></span>`).join("")
+    : `<span class="tw-lib-no-tags">No tags</span>`;
+  return `<div class="s2-Card tw-lib-slot${active ? " is-active" : ""}" data-slot-card="${s.slot}" data-folder="${s.folderId || "unfiled"}">
+    <div class="tw-lib-slot-head">
+      <input class="s2-TextField tw-lib-slot-name" type="text" id="lib-slot-name-${s.slot}" maxlength="64" value="${esc(s.name)}" aria-label="Slot name for slot ${s.slot}" autocomplete="off" spellcheck="false">
+      <button class="s2-Button s2-Button--secondary s2-Button--S" type="button" data-lib-action="slot-rename" data-slot="${s.slot}">Rename</button>
+    </div>
+    <div class="tw-lib-slot-meta">${esc(slotSummaryText(s))}${active ? ` · <span class="s2-Badge s2-Badge--accent">active</span>` : ""}</div>
+    <div class="tw-lib-slot-row">
+      <label class="s2-Field-label" for="lib-slot-folder-${s.slot}">Folder</label>
+      <div class="s2-Picker"><select class="s2-Picker-input lib-slot-folder" id="lib-slot-folder-${s.slot}" data-slot="${s.slot}" aria-label="Folder for ${esc(s.name)}">${opts}</select></div>
+    </div>
+    <div class="tw-lib-tags">${tags}</div>
+    <div class="tw-lib-tag-row">
+      <input class="s2-TextField" type="text" id="lib-tag-input-${s.slot}" maxlength="32" placeholder="Add tag" aria-label="Add a tag to ${esc(s.name)}" autocomplete="off" spellcheck="false">
+      <button class="s2-Button s2-Button--secondary s2-Button--S" type="button" data-lib-action="tag-add" data-slot="${s.slot}">Add tag</button>
+    </div>
+    <div class="tw-btn-row">
+      <button class="s2-Button s2-Button--secondary s2-Button--S" type="button" data-lib-action="slot-open" data-slot="${s.slot}"${active ? " disabled" : ""}${s.empty ? " disabled" : ""}>Open slot</button>
+      <button class="s2-Button s2-Button--secondary s2-Button--S" type="button" data-lib-action="slot-delete" data-slot="${s.slot}">${icon("trash", 16)} Delete slot</button>
+    </div>
+  </div>`;
+}
+
+// Update only the dynamic lists and filters, so typing in the search field
+// keeps focus and the caret.
+function renderLibraryLists() {
+  const lib = state.library;
+  const p = state.persist;
+  const folders = lib.folders;
+  const slots = p.slots || [];
+  const f = lib.filter;
+  const tags = allTags(slots);
+  if (f.tag && !tags.some((t) => t.toLowerCase() === f.tag.toLowerCase())) f.tag = "";
+  const folderSel = $("lib-folder-filter");
+  if (folderSel) {
+    const opts = libraryFolderOptions(folders).map(([v, l]) => `<option value="${esc(v)}"${v === f.folder ? " selected" : ""}>${esc(l)}</option>`).join("");
+    if (folderSel.innerHTML !== opts) folderSel.innerHTML = opts;
+    folderSel.value = f.folder;
+  }
+  const tagSel = $("lib-tag-filter");
+  if (tagSel) {
+    const opts = [["", "Any tag"], ...tags.map((t) => [t, t])].map(([v, l]) => `<option value="${esc(v)}"${v === f.tag ? " selected" : ""}>${esc(l)}</option>`).join("");
+    if (tagSel.innerHTML !== opts) tagSel.innerHTML = opts;
+    tagSel.value = f.tag;
+  }
+  const counts = folderCounts(slots);
+  const fl = $("lib-folder-list");
+  if (fl) {
+    if (!p.supported) fl.innerHTML = `<div class="s2-InlineAlert">Local save is unavailable in this browser (no IndexedDB).</div>`;
+    else if (!folders.length) fl.innerHTML = `<div class="s2-InlineAlert">No folders yet. Type a folder name above and choose <strong>Add folder</strong>.</div>`;
+    else {
+      fl.innerHTML = folders.map((x) => {
+        const n = counts.get(x.id) || 0;
+        const editing = lib.editingFolder === x.id;
+        return `<div class="tw-lib-folder" data-folder-row="${esc(x.id)}">
+          <div class="tw-lib-folder-line">
+            <span class="tw-lib-folder-name">${esc(x.name)}</span>
+            <span class="tw-lib-folder-count">${n} slot${n === 1 ? "" : "s"}</span>
+          </div>
+          <div class="tw-lib-folder-actions">
+            <button class="s2-Button s2-Button--secondary s2-Button--S" type="button" data-lib-action="folder-edit" data-id="${esc(x.id)}"${editing ? " disabled" : ""}>Rename</button>
+            <button class="s2-Button s2-Button--secondary s2-Button--S" type="button" data-lib-action="folder-delete" data-id="${esc(x.id)}">${icon("trash", 16)} Delete</button>
+          </div>
+        </div>`;
+      }).join("");
+    }
+  }
+  const sl = $("lib-slot-list");
+  if (sl) {
+    const shown = filterSlots(slots, f);
+    sl.innerHTML = shown.map(renderLibrarySlotCard).join("");
+    const empty = $("lib-slot-empty");
+    if (empty) {
+      empty.hidden = shown.length > 0 || !p.supported;
+      if (!shown.length && p.supported && slots.length) {
+        const bits = [];
+        if (f.query) bits.push(`name or tag “${f.query}”`);
+        if (f.folder === "unfiled") bits.push("Unfiled");
+        else if (f.folder !== "all") { const fo = folders.find((x) => x.id === f.folder); bits.push(`folder “${fo ? fo.name : f.folder}”`); }
+        if (f.tag) bits.push(`tag “${f.tag}”`);
+        empty.textContent = `No saved slot matches ${bits.length ? bits.join(" + ") : "this filter"}.`;
+      } else if (!shown.length && p.supported && !slots.length) {
+        empty.textContent = "No saved slots yet.";
+      }
+    }
+    const countEl = $("lib-count");
+    if (countEl) countEl.textContent = `${shown.length} of ${slots.length} slot${slots.length === 1 ? "" : "s"} shown`;
+  }
+  updateLayerCards();
+}
+
+function renderLibraryPanel() {
+  const body = $("panel-body");
+  const lib = state.library;
+  const folders = lib.folders;
+  const f = lib.filter;
+  const editing = lib.editingFolder ? folders.find((x) => x.id === lib.editingFolder) : null;
+  body.innerHTML = `
+    <div class="tw-section">
+      <div class="s2-Section-header"><span data-icon="book"></span> Project library</div>
+      <p class="s2-Section-note">Folders and tags group the named local save slots stored in this browser profile. Search matches slot names and tags; the tag filter is an exact tag match. Folders and tags add no session bytes: each slot keeps its ${SLOT_BUDGET_BYTES >> 20} MiB budget and old slots load as unfiled with no tags.</p>
+      <div class="s2-Field tw-row">
+        <div class="s2-Field-head"><label class="s2-Field-label" for="lib-search">Search slots</label><span class="s2-Field-hint">name or tag</span></div>
+        <div class="s2-Field-controls s2-Field-controls--single"><input class="s2-SearchField" type="search" id="lib-search" placeholder="Search slots and tags" autocomplete="off" spellcheck="false" value="${esc(f.query)}"></div>
+      </div>
+      ${rowSelect("lib-folder-filter", "Folder filter", f.folder, libraryFolderOptions(folders))}
+      ${rowSelect("lib-tag-filter", "Tag filter", f.tag, [["", "Any tag"]])}
+      <div class="s2-InlineAlert tw-info-box" id="lib-count">—</div>
+    </div>
+    <div class="tw-section">
+      <div class="s2-Section-header"><span data-icon="rows"></span> Folders</div>
+      <div class="s2-Field tw-row">
+        <div class="s2-Field-head"><label class="s2-Field-label" for="lib-folder-name">Folder name</label><span class="s2-Field-hint">1–48 characters, unique</span></div>
+        <div class="s2-Field-controls"><input class="s2-TextField" type="text" id="lib-folder-name" maxlength="48" placeholder="e.g. Alpine studies" value="${editing ? esc(editing.name) : ""}" autocomplete="off" spellcheck="false"><button class="s2-Button s2-Button--primary s2-Button--S" type="button" id="btn-lib-folder-save">${editing ? "Save folder name" : "Add folder"}</button></div>
+      </div>
+      ${editing ? `<div class="tw-btn-row"><button class="s2-Button s2-Button--secondary s2-Button--S" type="button" id="btn-lib-folder-cancel">Cancel rename</button></div>` : ""}
+      <div class="tw-lib-list" id="lib-folder-list"></div>
+      <p class="s2-Section-note">Deleting a folder keeps its slots: they move to Unfiled with their names, data and tags.</p>
+    </div>
+    <div class="tw-section">
+      <div class="s2-Section-header"><span data-icon="table"></span> Saved slots</div>
+      <p class="s2-Section-note">Rename a slot, move it to a folder, add or remove tags (at most 8 tags, 1–32 characters each), open a saved slot, or delete a slot inside its folder. Deleting a slot removes its saved snapshots, tags and folder link; an extra named slot is removed completely and a default slot 1–3 is cleared back to empty.</p>
+      <div class="s2-InlineAlert tw-info-box" id="lib-slot-empty" hidden></div>
+      <div class="s2-InlineAlert tw-info-box tw-lib-error" id="lib-error" hidden></div>
+      <div class="tw-lib-slots" id="lib-slot-list"></div>
+    </div>`;
+
+  const rerender = async () => {
+    await refreshSlots();
+    if (state.panel === "library") renderLibraryPanel();
+  };
+  const fail = (err) => {
+    const msg = String((err && err.message) || err);
+    showLibraryError(msg);
+    setMessage(`Library: ${msg}`, true);
+    if (state.panel === "library") renderLibraryLists();
+  };
+  const act = async (fn, okText) => {
+    try {
+      const res = await fn();
+      showLibraryError("");
+      await rerender();
+      if (typeof okText === "function") setMessage(okText(res)); else if (okText) setMessage(okText);
+      return res;
+    } catch (err) { fail(err); return null; }
+  };
+
+  $("lib-search").addEventListener("input", (ev) => { lib.filter.query = ev.target.value; renderLibraryLists(); });
+  $("lib-folder-filter").addEventListener("change", (ev) => { lib.filter.folder = ev.target.value; renderLibraryLists(); });
+  $("lib-tag-filter").addEventListener("change", (ev) => { lib.filter.tag = ev.target.value; renderLibraryLists(); });
+  const folderInput = $("lib-folder-name");
+  const saveFolder = async () => {
+    const name = folderInput ? folderInput.value : "";
+    if (lib.editingFolder) {
+      const id = lib.editingFolder;
+      await act(async () => { const res = await renameFolder(id, name); lib.editingFolder = null; return res; }, (res) => `Folder renamed to '${res.name}'`);
+    } else {
+      await act(async () => {
+        if (state.persist.timer) { clearTimeout(state.persist.timer); state.persist.timer = null; }
+        try { await state.persist.chain; if (state.ready && !state.busy) await persistNow(); } catch (e) {}
+        return createFolder(name);
+      }, (res) => `Folder '${res.name}' created`);
+    }
+  };
+  $("btn-lib-folder-save").addEventListener("click", () => saveFolder());
+  folderInput.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); saveFolder(); } });
+  if ($("btn-lib-folder-cancel")) $("btn-lib-folder-cancel").addEventListener("click", () => { lib.editingFolder = null; renderLibraryPanel(); });
+
+  $("lib-folder-list").addEventListener("click", (ev) => {
+    const b = ev.target.closest("[data-lib-action]");
+    if (!b) return;
+    const id = b.getAttribute("data-id");
+    if (b.getAttribute("data-lib-action") === "folder-edit") {
+      lib.editingFolder = id;
+      renderLibraryPanel();
+      const inp = $("lib-folder-name");
+      if (inp) { inp.focus(); inp.select(); }
+    } else if (b.getAttribute("data-lib-action") === "folder-delete") {
+      act(async () => { const res = await deleteFolder(id); if (lib.editingFolder === id) lib.editingFolder = null; return res; },
+        (res) => `Folder deleted${res.movedToUnfiled ? `; ${res.movedToUnfiled} slot${res.movedToUnfiled === 1 ? "" : "s"} moved to Unfiled` : ""}`);
+    }
+  });
+
+  $("lib-slot-list").addEventListener("click", (ev) => {
+    const b = ev.target.closest("[data-lib-action]");
+    if (!b) return;
+    const slot = Number(b.getAttribute("data-slot"));
+    const action = b.getAttribute("data-lib-action");
+    if (action === "slot-rename") {
+      const inp = $(`lib-slot-name-${slot}`);
+      act(async () => {
+        const res = await renameSlot(slot, inp ? inp.value : "");
+        if (slot === state.persist.slot) { state.persist.slotName = res.name; if ($("slot-name")) $("slot-name").value = res.name; }
+        return res;
+      }, (res) => `Slot ${slot} renamed to '${res.name}'`);
+    } else if (action === "slot-open") {
+      act(async () => { await switchSlot(slot); return { slot }; }, (res) => `Opened slot ${res.slot}${state.persist.slotName ? ` '${state.persist.slotName}'` : ""}`);
+    } else if (action === "slot-delete") {
+      act(async () => deleteSlotById(slot), (res) => res.removed ? `Slot '${res.name}' deleted inside its folder` : `Slot '${res.name}' cleared; the terrain stays open until reload`);
+    } else if (action === "tag-remove") {
+      act(async () => removeSlotTag(slot, b.getAttribute("data-tag") || ""), "Tag removed");
+    } else if (action === "tag-add") {
+      const inp = $(`lib-tag-input-${slot}`);
+      act(async () => addSlotTag(slot, inp ? inp.value : ""), (res) => `Tag added to slot ${slot}`);
+    }
+  });
+  $("lib-slot-list").addEventListener("keydown", (ev) => {
+    if (ev.key !== "Enter") return;
+    const inp = ev.target;
+    if (!inp || !inp.id || !inp.id.startsWith("lib-tag-input-")) return;
+    ev.preventDefault();
+    const slot = Number(inp.id.slice("lib-tag-input-".length));
+    const b = $("lib-slot-list").querySelector(`[data-lib-action="tag-add"][data-slot="${slot}"]`);
+    if (b) b.click();
+  });
+  $("lib-slot-list").addEventListener("change", (ev) => {
+    const sel = ev.target;
+    if (!sel || !sel.classList || !sel.classList.contains("lib-slot-folder")) return;
+    const slot = Number(sel.getAttribute("data-slot"));
+    act(async () => moveSlotToFolder(slot, sel.value || null), (res) => {
+      if (!res.folderId) return `Slot ${slot} moved to Unfiled`;
+      const fo = state.library.folders.find((x) => x.id === res.folderId);
+      return `Slot ${slot} moved to folder '${fo ? fo.name : res.folderId}'`;
+    });
+  });
+  renderLibraryLists();
+  showLibraryError(lib.error);
+}
+
+// Open or delete any slot (active or not) from the library panel.
+async function deleteSlotById(slot) {
+  const p = state.persist;
+  if (!p.supported) return null;
+  const rec = (p.slots || []).find((x) => x.slot === slot);
+  const name = rec ? rec.name : `Slot ${slot}`;
+  const wasActive = slot === p.slot;
+  if (p.timer) { clearTimeout(p.timer); p.timer = null; }
+  await p.chain;
+  const res = await deleteSlot(slot);
+  if (!wasActive) {
+    await refreshSlots();
+    return { slot, name, removed: res.removed, cleared: true };
+  }
+  p.state = "cleared";
+  p.bytes = 0;
+  p.undo = 0;
+  p.redo = 0;
+  p.droppedUndo = 0;
+  p.droppedRedo = 0;
+  p.savedAt = "";
+  p.error = "";
+  p.encoding = null;
+  p.grid = null;
+  await refreshSlots();
+  if (res.removed) {
+    const nextSlot = (p.slots.find((s) => !s.empty) || p.slots.find((s) => s.slot === 1) || { slot: 1 }).slot;
+    await applySlot(nextSlot, { saveIfEmpty: false });
+    if (state.panel === "library") renderLibraryPanel();
+  } else {
+    updatePersistUi();
+  }
+  return { slot, name, removed: res.removed, cleared: true, active: p.slot };
 }
 
 function renderPanel() {
@@ -2216,6 +2518,11 @@ function renderPanel() {
     return;
   }
 
+  if (panel === "library") {
+    renderLibraryPanel();
+    return;
+  }
+
   if (panel === "export") {
     body.innerHTML = `
       <div class="tw-section">
@@ -2265,7 +2572,7 @@ function renderPanel() {
       </div>
       <div class="tw-section">
         <div class="s2-Section-header"><span data-icon="file-binary"></span> Local save</div>
-        <p class="s2-Section-note">The current terrain and its undo/redo history are saved in this browser's IndexedDB after each edit and restored on reload. Slots have names: pick one by name, rename it, save the current terrain as a new slot, or delete it. Snapshots are stored separately, within a 512 MiB budget per slot (a session above the budget is refused before encoding, keeping the last save).</p>
+        <p class="s2-Section-note">The current terrain and its undo/redo history are saved in this browser's IndexedDB after each edit and restored on reload. Slots have names: pick one by name, rename it, save the current terrain as a new slot, or delete it. Snapshots are stored separately, within a 512 MiB budget per slot (a session above the budget is refused before encoding, keeping the last save). Folders, tags, search and filter over the slots live in the <strong>Project library</strong> panel; folders and tags are kept in this browser profile only.</p>
         <div class="s2-Field tw-row">
           <div class="s2-Field-head"><label class="s2-Field-label" for="persist-slot">Save slot</label><span class="s2-Field-hint">pick by name</span></div>
           <div class="s2-Field-controls s2-Field-controls--single"><div class="s2-Picker"><select class="s2-Picker-input" id="persist-slot"></select></div></div>
@@ -2283,7 +2590,7 @@ function renderPanel() {
           <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-export-session" type="button"><span data-icon="download"></span> Export session</button>
           <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-import-session" type="button"><span data-icon="upload"></span> Import session</button>
         </div>
-        <p class="s2-Section-note">Export session downloads the active slot's terrain and undo history as a part-based <code>.tses</code> file (format version 2: a JSON header plus the current, undo and redo snapshots encoded and written one at a time; same 512 MiB budget as the local slots, priced before encoding, so an over-budget session is refused with a message and nothing is downloaded). A 2048² session with four map-bearing undo snapshots (about 400 MiB) exports and imports. Import session reads both version 2 part-based files (each snapshot staged through the worker validator) and old version 1 single-blob <code>.tses</code> files (128 MiB cap), and restores the result into the active slot; bad or truncated files are refused with the current terrain intact. After a large export or import finishes and the engine is idle, the page recycles the Web Worker: it drops it, starts a new one and re-imports the current terrain and undo/redo stacks through the same part-based path, so idle wasm memory drops back to the live session footprint (the import peak itself is not lowered). Not in the browser build: a full project library or local saves synced between browsers or devices.</p>
+        <p class="s2-Section-note">Export session downloads the active slot's terrain and undo history as a part-based <code>.tses</code> file (format version 2: a JSON header plus the current, undo and redo snapshots encoded and written one at a time; same 512 MiB budget as the local slots, priced before encoding, so an over-budget session is refused with a message and nothing is downloaded). A 2048² session with four map-bearing undo snapshots (about 400 MiB) exports and imports. Import session reads both version 2 part-based files (each snapshot staged through the worker validator) and old version 1 single-blob <code>.tses</code> files (128 MiB cap), and restores the result into the active slot; bad or truncated files are refused with the current terrain intact. After a large export or import finishes and the engine is idle, the page recycles the Web Worker: it drops it, starts a new one and re-imports the current terrain and undo/redo stacks through the same part-based path, so idle wasm memory drops back to the live session footprint (the import peak itself is not lowered). Folders and tags group, search and filter the named slots in the Project library panel and stay in this browser profile; local saves are not synced between browsers or devices.</p>
       </div>`;
     $("btn-rename-slot").addEventListener("click", () => renameActiveSlot());
     $("btn-save-as-slot").addEventListener("click", () => saveAsNewSlot());
@@ -2340,6 +2647,7 @@ const LAYER_META = {
   brush: { title: "Brush", icon: "gear", line1: "Paint height: raise, smooth", line2: "lower, flatten · undoable" },
   views: { title: "Views and maps", icon: "table", line1: "Terrain, Map and Mesh views", line2: "nine map layers · WebGL 2" },
   export: { title: "Export", icon: "download", line1: "PNG, OBJ, STL, .terrane", line2: "local save slots and .tses" },
+  library: { title: "Project library", icon: "book", line1: "Folders, tags, search", line2: "named local slots" },
 };
 function layerDetail(panel) {
   const s = state.stats;
@@ -2349,6 +2657,11 @@ function layerDetail(panel) {
   if (panel === "brush") return state.lastBrush ? `${state.lastBrush.tool} · ${state.lastBrush.changed_cells} cells changed` : LAYER_META.brush.line2;
   if (panel === "views") return `view: ${state.view}${state.view === "map" ? " · " + state.mapKind : ""}`;
   if (panel === "export") return LAYER_META.export.line2;
+  if (panel === "library") {
+    const nf = state.library.folders.length;
+    const ns = state.persist.slots.length;
+    return nf || ns ? `${nf} folder${nf === 1 ? "" : "s"} · ${ns} slot${ns === 1 ? "" : "s"}` : LAYER_META.library.line2;
+  }
   return "";
 }
 function renderLayerCards() {
@@ -2743,6 +3056,7 @@ function buildStatusBody() {
       <li><strong>Views:</strong> lit 3D terrain mesh, 3D wireframe mesh, and 2D map layers (shaded, height, normal, colour, flow, sediment, erosion, deposition, wetness) in WebGL 2, with a WebGL 1 fallback (<code>?gl=1</code>).</li>
       <li><strong>Export:</strong> PNG map from <code>terrane-core</code>, 16-bit grayscale PNG and uncompressed half-float OpenEXR of the height and erosion maps (also flow, deposition, wetness, sediment and shaded; 16-bit PNG and EXR written by <code>terrane-core</code>), PNG viewport snapshot, OBJ and binary STL meshes, <code>.terrane</code> project save (schema v2) and open.</li>
       <li><strong>Import:</strong> heightfield import from a 16-bit or 8-bit grayscale PNG or an uncompressed single-channel OpenEXR (half or float) through the Generate panel; the grid must be 64–4096 per side and the import is priced against the resident memory plan (including the last export buffer) before the terrain is replaced.</li>
+      <li><strong>Project library:</strong> folders and tags over the named local save slots. Create, rename and delete folders; put tags on a slot; search slots by name or tag; filter by folder and by exact tag; rename a slot, move it between folders and delete it inside its folder. Folders and tags are additive meta records in this browser's IndexedDB, so old slot records load with no folder and no tags and the 512 MiB per-slot session budget is unchanged.</li>
       <li><strong>Local save:</strong> the current terrain and its undo/redo stacks are encoded snapshot by snapshot by the worker (<code>tw_session_part</code>) and stored as separate IndexedDB records in a named slot (slots 1–3 exist by default; extra named slots can be created, renamed or deleted). Each slot has a 512 MiB budget, priced by <code>tw_session_plan</code> before encoding; a session over budget is refused with a message and the last saved session is kept. A session can be exported to a part-based <code>.tses</code> file (format version 2: a header plus separate snapshot parts, same 512 MiB budget, part-by-part encode and restore) and imported back; old single-blob version 1 <code>.tses</code> files (128 MiB cap) still import. Quota or read errors are shown, not hidden.</li>
       <li><strong>Memory plan and refusal:</strong> grids are planned from the written memory plan (24 bytes/cell with all maps, current terrain plus undo snapshots, plus a 128 MiB session copy and the last export buffer still resident); a request above the 1,024 MiB resident ceiling is refused before any wasm allocation. 4096×4096 fits with 1 undo step (896 MiB plan, leaving 128 MiB for the last export buffer); 8192×8192 needs about 3,200 MiB and is refused. A session or project import is refused before staging anything when its resident worst case plus the last export buffer is above the ceiling. The Local save panel shows the measured peak wasm memory.</li>
     </ul>
@@ -2753,7 +3067,7 @@ function buildStatusBody() {
       <li>Extended erosion processes (fluvial, coastal, wind, glacial, snow, debris), stratification hardness, erosion protection and WASM plugins.</li>
       <li>TIFF, GeoTIFF, RAW, still-image render and multi-channel EXR export; glTF/GLB scene export; OBJ/STL/glTF import; native file dialogs. Heightfield import covers single-channel grayscale PNG and uncompressed EXR heightmaps only.</li>
       <li>8192 grid: the browser ceiling is 4096×4096 with 1 undo step (memory plan in <code>web/README.md</code>; 8192×8192 needs about 3,200 MiB and is refused by the plan with a clear message under the 1,024 MiB resident ceiling). One Web Worker runs the core, with no shared-memory threads.</li>
-      <li>Full project library or local saves synced between browsers or devices (named slots plus <code>.tses</code> export/import exist; importing a bad file shows an error and keeps the current terrain). Slots stay in one browser profile.</li>
+      <li>Local saves synced between browsers or devices: folders, tags, search and filter work over the named slots in this browser profile, with <code>.tses</code> export/import for moving a session; slots, folders and tags stay in one browser profile. Importing a bad file shows an error and keeps the current terrain.</li>
     </ul>
     <h3>Not tested</h3>
     <ul>

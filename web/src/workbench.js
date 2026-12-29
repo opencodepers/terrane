@@ -189,6 +189,37 @@ function pane(mode, density) {
       </div>
       <div class="s2-SplitPane wb-split"><div class="s2-SplitPane-pane">First pane (layers)</div><div class="s2-SplitPane-divider" role="separator" aria-orientation="vertical"></div><div class="s2-SplitPane-pane">Second pane (inspector)</div></div>
     </div>
+    <div class="wb-sec"><h3 class="wb-sec-title">Project library: folder rows, tag chips, slot cards (active, unfiled with tag error), search and filter, empty state</h3>
+      <div class="wb-grid">
+        <div class="wb-lib-stack">
+          <div class="wb-lib-folder"><span class="wb-lib-folder-name">Alpine</span><span class="wb-lib-folder-count">2 slots</span><button class="s2-Button s2-Button--secondary s2-Button--S" type="button">Rename</button><button class="s2-Button s2-Button--secondary s2-Button--S" type="button">${icon("trash", 16)}Delete</button></div>
+          <div class="wb-lib-folder"><span class="wb-lib-folder-name">Coast</span><span class="wb-lib-folder-count">1 slot</span><button class="s2-Button s2-Button--secondary s2-Button--S" type="button">Rename</button><button class="s2-Button s2-Button--secondary s2-Button--S" type="button">${icon("trash", 16)}Delete</button></div>
+          <div class="wb-lib-row"><input class="s2-SearchField" type="search" placeholder="Search slots and tags" aria-label="Search slots and tags"></div>
+          <div class="wb-lib-row"><div class="s2-Picker"><select class="s2-Picker-input" aria-label="Folder filter"><option>All folders</option><option>Alpine</option><option>Unfiled</option></select></div></div>
+          <div class="wb-lib-row"><input class="s2-TextField is-invalid" type="text" value="Alpine" aria-invalid="true" aria-label="Folder name duplicate"><button class="s2-Button s2-Button--primary s2-Button--S" type="button">Add folder</button></div>
+          <span class="s2-Field-error">A folder named 'Alpine' already exists.</span>
+          <div class="s2-InlineAlert"><strong>No saved slot matches</strong> folder “Coast” + tag “snow”.</div>
+        </div>
+        <div class="wb-lib-stack">
+          <div class="s2-Card wb-lib-slot is-active">
+            <div class="wb-lib-slot-head"><input class="s2-TextField" type="text" value="Alpine ridge" aria-label="Slot name"><button class="s2-Button s2-Button--secondary s2-Button--S" type="button">Rename</button></div>
+            <div class="wb-lib-meta">Alpine ridge (slot 1): 1,310,966 bytes · 256×256 · 1 undo / 0 redo · 01:20:00 UTC · <span class="s2-Badge s2-Badge--accent">active</span></div>
+            <div class="wb-lib-row"><label class="s2-Field-label" for="wb-lib-folder-sel-${id}">Folder</label><div class="s2-Picker"><select class="s2-Picker-input" id="wb-lib-folder-sel-${id}" aria-label="Folder"><option selected>Alpine</option><option>Unfiled</option></select></div></div>
+            <div class="wb-lib-tags"><span class="s2-Badge s2-Badge--info wb-lib-tag">snow<button class="s2-ActionButton s2-ActionButton--S" type="button" aria-label="Remove tag snow">${icon("x", 12)}</button></span><span class="s2-Badge s2-Badge--info wb-lib-tag">alpine<button class="s2-ActionButton s2-ActionButton--S" type="button" aria-label="Remove tag alpine">${icon("x", 12)}</button></span></div>
+            <div class="wb-lib-row"><input class="s2-TextField" type="text" placeholder="Add tag" aria-label="Add tag"><button class="s2-Button s2-Button--secondary s2-Button--S" type="button">Add tag</button></div>
+            <div class="wb-row"><button class="s2-Button s2-Button--secondary s2-Button--S" type="button" disabled>Open slot</button><button class="s2-Button s2-Button--secondary s2-Button--S" type="button">${icon("trash", 16)}Delete slot</button></div>
+          </div>
+          <div class="s2-Card wb-lib-slot">
+            <div class="wb-lib-slot-head"><input class="s2-TextField" type="text" value="Island" aria-label="Slot name"><button class="s2-Button s2-Button--secondary s2-Button--S" type="button">Rename</button></div>
+            <div class="wb-lib-meta">Island (slot 2): 498,240 bytes · 128×128 · 0 undo / 0 redo · 01:21:00 UTC</div>
+            <div class="wb-lib-row"><label class="s2-Field-label" for="wb-lib-folder-sel2-${id}">Folder</label><div class="s2-Picker"><select class="s2-Picker-input" id="wb-lib-folder-sel2-${id}" aria-label="Folder"><option>Alpine</option><option selected>Unfiled</option></select></div></div>
+            <div class="wb-lib-tags"><span class="wb-lib-no-tags">No tags</span></div>
+            <div class="wb-lib-row"><input class="s2-TextField" type="text" placeholder="Add tag" aria-label="Add tag to Island"><button class="s2-Button s2-Button--secondary s2-Button--S" type="button">Add tag</button></div>
+            <div class="wb-row"><button class="s2-Button s2-Button--secondary s2-Button--S" type="button">Open slot</button><button class="s2-Button s2-Button--secondary s2-Button--S" type="button">${icon("trash", 16)}Delete slot</button></div>
+          </div>
+        </div>
+      </div>
+    </div>
   </section>`;
 }
 
