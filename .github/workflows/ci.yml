@@ -173,11 +173,11 @@ jobs:
       - name: Build the WebAssembly core
         run: cargo build --release --locked -p terrane-web --target wasm32-unknown-unknown
 
-      - name: Install web dependencies, Chromium and Firefox
+      - name: Install web dependencies, Chromium, Firefox and WebKit
         working-directory: web
         run: |
           npm ci --no-audit --no-fund
-          npx playwright install --with-deps chromium firefox
+          npx playwright install --with-deps chromium firefox webkit
           # Software OpenGL for the headed Firefox check under Xvfb.
           sudo apt-get install -y libgl1-mesa-dri libegl1 libgl1
 
@@ -209,6 +209,16 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE: "1"
         run: xvfb-run -a -s "-screen 0 1440x900x24" node web/scripts/check-firefox.mjs
 
+      # Linux Playwright WebKit, not Safari on macOS or iOS. If WebKit cannot
+      # start or has no WebGL on the runner, the script records a named
+      # untested case in web/checks/webkit.json and exits 0; if it starts with
+      # WebGL, its checks must pass.
+      - name: WebKit browser check
+        env:
+          TERRANE_WEBKIT_HEADED: "1"
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: xvfb-run -a -s "-screen 0 1440x900x24" node web/scripts/check-webkit.mjs
+
       - name: Upload screenshots and report
         if: always()
         uses: actions/upload-artifact@v4
@@ -224,3 +234,12 @@ jobs:
           path: |
             web/checks/firefox.json
             web/checks/firefox-*.png
+
+      - name: Upload WebKit report and screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: webkit-checks
+          path: |
+            web/checks/webkit.json
+            web/checks/webkit-*.png
