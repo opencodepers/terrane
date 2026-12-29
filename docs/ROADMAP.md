@@ -1,7 +1,12 @@
 # Roadmap
 
-Terrane ships in small, honest releases. Each release is cut only when its list
+Terrane ships in small, honest releases.
+
+The detailed [terrain feature and surface parity ledger](PARITY.md) records desktop/browser/CLI/MCP, tile-worker, project-format and interchange coverage with evidence requirements. Each release is cut only when its list
 is implemented, tested, measured and documented. Dates are not promised.
+
+
+The root [design.md](../design.md) defines the Spectrum 2 visual standard. Root [AGENTS.md](../AGENTS.md) extends the existing workbench and audit gate into a full engineering, testing, data-safety, performance, accessibility and desktop/browser parity contract. No outstanding audit item is marked complete.
 
 ## v0.1.0 - Heightfield core and erosion (shipped 2026-12-18)
 

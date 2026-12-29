@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- Added root `design.md` for the Spectrum 2 visual standard and expanded root `AGENTS.md` into the full engineering contract for terrain correctness, desktop/browser parity, testing, data/security, reliability, performance, accessibility and visual QA.
+
 All notable changes to Terrane are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
