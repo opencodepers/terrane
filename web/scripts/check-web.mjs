@@ -1340,6 +1340,150 @@ try {
     await c4Ctx.close();
   }
 
+  // ------------------------------------------------------ Rivers and roads
+  section("Rivers and roads: path editing, carving, masks, .terrane round trip");
+  {
+    const rpErrors = [];
+    const { context: rpCtx, page: rp } = await boot(browser, base, { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 }, rpErrors);
+    await rp.click('.tw-rail-btn[data-panel="paths"]');
+    await rp.click('.tw-view-tab[data-view="map"]');
+    await rp.waitForTimeout(400);
+    const rpStatus = () => rp.evaluate(() => window.__terrane.status());
+    const rpIdle = async (ms = 250) => { await rp.waitForTimeout(ms); await rp.waitForFunction(() => !window.__terrane.status().busy); };
+    const rpClick = async (u, v) => {
+      const pt = await rp.evaluate(([u, v]) => window.__terrane.viewportPoint(u, v), [u, v]);
+      await rp.mouse.click(pt.x, pt.y);
+      await rpIdle(200);
+    };
+    await rpClick(0.2, 0.2);
+    await rpClick(0.5, 0.5);
+    await rpClick(0.78, 0.72);
+    let rs = await rpStatus();
+    const river3 = rs.paths.rivers[0];
+    ok("river path: three viewport clicks add three points in the active river", river3 && river3.points.length === 3 && river3.name === "River 1",
+      `${river3 ? river3.name + " " + river3.points.map((p) => `${p[0].toFixed(2)},${p[1].toFixed(2)}`).join(" → ") : "no river"}`);
+    // Drag the middle point.
+    const dFrom = await rp.evaluate(() => window.__terrane.viewportPoint(0.5, 0.5));
+    const dTo = await rp.evaluate(() => window.__terrane.viewportPoint(0.62, 0.42));
+    await rp.mouse.move(dFrom.x, dFrom.y);
+    await rp.mouse.down();
+    await rp.mouse.move((dFrom.x + dTo.x) / 2, (dFrom.y + dTo.y) / 2, { steps: 4 });
+    await rp.mouse.move(dTo.x, dTo.y, { steps: 4 });
+    await rp.mouse.up();
+    await rpIdle(300);
+    rs = await rpStatus();
+    const moved = rs.paths.rivers[0].points[1];
+    ok("river path: dragging a point moves it on the shared primitives editor", Math.abs(moved[0] - 0.62) < 0.03 && Math.abs(moved[1] - 0.42) < 0.03 && rs.paths.rivers[0].points.length === 3,
+      `middle point now ${moved[0].toFixed(3)}, ${moved[1].toFixed(3)}`);
+    // Select point 0 with a click, then delete it with the button.
+    const p0 = await rp.evaluate(() => window.__terrane.viewportPoint(0.2, 0.2));
+    await rp.mouse.click(p0.x, p0.y);
+    await rpIdle(200);
+    const selected = (await rpStatus()).paths.selectedPoint;
+    await rp.click("#btn-path-delete-point");
+    await rpIdle(300);
+    rs = await rpStatus();
+    ok("river path: a selected point is deleted and the path keeps its other points", selected === 0 && rs.paths.rivers[0].points.length === 2,
+      `selected point ${selected}, ${rs.paths.rivers[0].points.length} points left, riverCount ${rs.stats.riverCount}`);
+    // River parameters and carve.
+    await rp.evaluate(() => {
+      const set = (id, v) => { const n = document.getElementById(id + "-n"); n.value = String(v); n.dispatchEvent(new Event("change", { bubbles: true })); };
+      set("path-river-width", 90);
+      set("path-river-depth", 16);
+      set("path-river-bedslope", 0.02);
+      set("path-river-meander", 20);
+      set("path-river-bank", 40);
+    });
+    await rpIdle(300);
+    const beforeCarve = await rp.evaluate(() => window.__terrane.heightSum());
+    await rp.click("#btn-carve-rivers");
+    await rp.waitForFunction(() => /Rivers carved/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 30000 });
+    await rpIdle(300);
+    rs = await rpStatus();
+    const afterCarve = await rp.evaluate(() => window.__terrane.heightSum());
+    const reportText = await rp.locator("#path-report").innerText();
+    ok("carving a river changes heights, stores the river-carved mask and keeps every river parameter", Math.abs(afterCarve - beforeCarve) > 0.001 && rs.paths.masks.includes("river-carved")
+      && rs.paths.rivers[0].width === 90 && rs.paths.rivers[0].depth === 16 && Math.abs(rs.paths.rivers[0].bed_slope - 0.02) < 1e-6 && rs.paths.rivers[0].meander === 20 && rs.paths.rivers[0].bank_falloff === 40
+      && rs.stats.undo >= 1 && /cells carved/.test(reportText),
+      `height sum ${beforeCarve.toFixed(2)} → ${afterCarve.toFixed(2)}, undo ${rs.stats.undo}, ${reportText.slice(0, 80)}`);
+    await rp.click("#btn-river-mask");
+    await rpIdle(500);
+    rs = await rpStatus();
+    ok("river mask view renders the stored carved-river mask in the Map view", rs.view === "map" && rs.mapBytes === 256 * 256 * 4 && rs.mapMean > 0.5,
+      `view ${rs.view}, map mean ${rs.mapMean.toFixed(2)}`);
+    // Roads: switch kind, add points, edit parameters, carve, view mask.
+    await rp.selectOption("#path-kind", "road");
+    await rp.click('.tw-view-tab[data-view="map"]');
+    await rpIdle(300);
+    await rpClick(0.15, 0.8);
+    await rpClick(0.5, 0.55);
+    await rpClick(0.85, 0.25);
+    await rp.evaluate(() => {
+      const set = (id, v) => { const n = document.getElementById(id + "-n"); n.value = String(v); n.dispatchEvent(new Event("change", { bubbles: true })); };
+      set("path-road-width", 20);
+      set("path-road-shoulder", 9);
+      set("path-road-maxcut", 1.5);
+      set("path-road-maxfill", 0.7);
+      set("path-road-crown", 0.15);
+    });
+    await rp.selectOption("#path-road-mode", "both");
+    await rpIdle(300);
+    await rp.click("#btn-carve-roads");
+    await rp.waitForFunction(() => /Roads carved/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 30000 });
+    await rpIdle(300);
+    rs = await rpStatus();
+    const road = rs.paths.roads[0];
+    ok("road path: three clicks, parameters and carving store the road-carved mask", road && road.points.length === 3 && road.width === 20 && road.shoulder === 9
+      && Math.abs(road.max_cut_slope - 1.5) < 1e-6 && Math.abs(road.max_fill_slope - 0.7) < 1e-6 && Math.abs(road.crown - 0.15) < 1e-6 && road.mode === "both"
+      && rs.paths.masks.includes("road-carved"),
+      `${road ? road.name + " width " + road.width + " shoulder " + road.shoulder + " mode " + road.mode : "no road"}, masks ${rs.paths.masks.join(", ")}`);
+    await rp.click("#btn-road-mask");
+    await rpIdle(500);
+    rs = await rpStatus();
+    ok("road mask view renders the stored road mask in the Map view", rs.view === "map" && rs.mapBytes === 256 * 256 * 4 && rs.mapMean > 0.5,
+      `view ${rs.view}, map mean ${rs.mapMean.toFixed(2)}`);
+    await rp.screenshot({ path: path.join(CHECKS, "desktop-paths-1440.png") });
+    // Save .terrane, regenerate (clears paths), open it, confirm paths survived.
+    const savedPaths = { river: rs.paths.rivers[0].points.map((p) => [...p]), road: rs.paths.roads[0].points.map((p) => [...p]) };
+    const projDl = await grabDownload(rp, () => rp.click("#tb-save"), 120000);
+    await rp.click('.tw-rail-btn[data-panel="generate"]');
+    await rpIdle(300);
+    await rp.click("#btn-generate");
+    await waitStats(rp, () => /^Generated 256/.test(window.__terrane.status().message) && !window.__terrane.status().busy, 90000);
+    rs = await rpStatus();
+    const cleared = rs.paths.rivers.length === 0 && rs.paths.roads.length === 0;
+    await rp.setInputFiles("#file-open", projDl.path);
+    await waitStats(rp, () => /^Opened /.test(window.__terrane.status().message) && !window.__terrane.status().busy, 60000);
+    await rpIdle(400);
+    rs = await rpStatus();
+    const samePts = (a, b) => a.length === b.length && a.every((p, i) => Math.abs(p[0] - b[i][0]) < 1e-3 && Math.abs(p[1] - b[i][1]) < 1e-3);
+    const rr = rs.paths.rivers[0];
+    const rd = rs.paths.roads[0];
+    ok(".terrane save and open keeps the same river and road paths, parameters and carved masks", cleared && rr && rd && samePts(rr.points, savedPaths.river) && samePts(rd.points, savedPaths.road)
+      && rr.width === 90 && rr.depth === 16 && rd.width === 20 && rd.shoulder === 9 && rs.paths.masks.includes("river-carved") && rs.paths.masks.includes("road-carved"),
+      `cleared on generate ${cleared}; restored ${rr ? rr.name + " (" + rr.points.length + " pts, width " + rr.width + ")" : "no river"} and ${rd ? rd.name + " (" + rd.points.length + " pts, width " + rd.width + ")" : "no road"}, masks ${rs.paths.masks.join(", ")}`);
+    // Close layout at 960 x 640 (dark) and light compact: no clipped text.
+    await rp.click('.tw-rail-btn[data-panel="paths"]');
+    await setTheme(rp, "dark");
+    await rp.setViewportSize({ width: 960, height: 640 });
+    await rp.waitForTimeout(250);
+    const scanR = await layoutScan(rp);
+    await rp.screenshot({ path: path.join(CHECKS, "desktop-paths-960x640.png") });
+    await setTheme(rp, "light");
+    await rp.click("#density-toggle");
+    await rp.waitForTimeout(250);
+    await rp.screenshot({ path: path.join(CHECKS, "desktop-paths-light-compact-960x640.png") });
+    const scanRL = await layoutScan(rp);
+    ok("rivers and roads panel: no sideways scroll and no clipped text at 960 × 640 in dark and light compact", scanR.scrollWidth <= 960 && scanR.bad.length === 0 && scanRL.scrollWidth <= 960 && scanRL.bad.length === 0,
+      `dark issues ${scanR.bad.length ? scanR.bad.join(" ; ") : "none"}; light compact issues ${scanRL.bad.length ? scanRL.bad.join(" ; ") : "none"}`);
+    await rp.click("#density-toggle");
+    await setTheme(rp, "dark");
+    await rp.setViewportSize({ width: 1440, height: 900 });
+    ok("rivers and roads page has no console errors", rpErrors.length === 0, rpErrors.join(" | ").slice(0, 220));
+    numbers.paths = { riverPoints: 2, roadPoints: 3, masks: rs.paths.masks.slice(), saveBytes: projDl.buf.length };
+    await rpCtx.close();
+  }
+
   // ------------------------------------------------------------------ WebGL 1
   section("WebGL 1 fallback (?gl=1)");
   const gErrors = [];
