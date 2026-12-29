@@ -3,7 +3,17 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "design.md"
+      - "LICENSE"
   pull_request:
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "design.md"
+      - "LICENSE"
   workflow_dispatch:
 
 permissions:
@@ -148,6 +158,44 @@ jobs:
             target/window-pixel/
             crates/terrane-app/tests/golden/window-1440x900-dark.png
           if-no-files-found: warn
+
+
+  windows-desktop:
+    name: Windows desktop (build, tests, pixel snapshot format)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust ${{ env.RUST_TOOLCHAIN }}
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      # Build the desktop, CLI and MCP binaries for Windows.
+      - name: Build Windows binaries
+        run: cargo build --locked -p terrane-app -p terrane-cli -p terrane-mcp
+
+      # CPU-only desktop unit tests: layout, flags, panel geometry, font
+      # coverage and Spectrum 2 layout. The one editor render test needs a
+      # wgpu adapter and is skipped here; it runs on the Linux check job.
+      - name: Desktop unit tests
+        run: cargo test -p terrane-app --locked --bin terrane-app -- --skip editor_render_png_writes_a_png_and_is_deterministic
+
+      # Snapshot format check only: the committed window baseline must be a
+      # valid 1440x900 8-bit RGB PNG with correct chunk CRCs. Live window pixel
+      # output is compared on Linux under Xvfb + lavapipe (window-pixel job).
+      - name: Pixel snapshot format check
+        run: cargo test -p terrane-app --locked --test pixel_snapshot_format
+
+      - name: Smoke-test the Windows binaries
+        shell: bash
+        run: |
+          ls -la target/debug/terrane-app.exe target/debug/terrane.exe target/debug/terrane-mcp.exe
+          ./target/debug/terrane.exe --version
+          ./target/debug/terrane-app.exe --version
 
   web:
     name: Web app (WASM core + browser check)
