@@ -1,7 +1,9 @@
 use std::collections::HashMap;
 use std::fs;
 use tempfile::tempdir;
-use terrane_core::interchange::{f16_to_f32, f32_to_f16, write_raster, GeoRef, RasterFormat};
+use terrane_core::interchange::{
+    f16_to_f32, f32_to_f16, raster_bytes, write_raster, GeoRef, RasterFormat,
+};
 use terrane_core::maps::{self, MapKind};
 use terrane_core::{Heightfield, Maps, Meta, TerraneError};
 
@@ -555,4 +557,70 @@ fn raster_errors_are_clear() {
     flat.maps = Maps::default();
     let err = write_raster(&p, &flat, RasterFormat::Tiff32, MapKind::Erosion, None).unwrap_err();
     assert!(matches!(err, TerraneError::MissingMaps(_)));
+}
+
+#[test]
+fn raster_bytes_matches_write_raster_for_height_and_erosion() {
+    // Even width keeps the test-side EXR parser's row-end alignment check valid.
+    let hf = test_hf(24, 19);
+    let dir = tempdir().unwrap();
+    for (format, file) in [
+        (RasterFormat::Exr16, "h16.exr"),
+        (RasterFormat::Exr32, "h32.exr"),
+    ] {
+        let bytes = raster_bytes(&hf, format, MapKind::Height).unwrap();
+        assert_eq!(&bytes[0..4], &[0x76, 0x2f, 0x31, 0x01], "EXR magic");
+        let path = dir.path().join(file);
+        let info = write_raster(&path, &hf, format, MapKind::Height, None).unwrap();
+        let on_disk = fs::read(&path).unwrap();
+        assert_eq!(bytes, on_disk, "in-memory and file EXR must be identical");
+        assert_eq!(info.bytes, bytes.len() as u64);
+        let exr = parse_exr(&bytes);
+        assert_eq!((exr.width, exr.height), (24, 19));
+        assert_eq!(exr.planes["Y"].len(), 24 * 19);
+        let mut lo = f32::MAX;
+        let mut hi = f32::MIN;
+        for v in &exr.planes["Y"] {
+            assert!(v.is_finite());
+            lo = lo.min(*v);
+            hi = hi.max(*v);
+        }
+        assert!(lo >= 0.0 && hi <= 1.0, "height range {lo}..{hi}");
+        assert!(hi - lo > 0.1, "height spans a real range");
+        for (a, b) in exr.planes["Y"].iter().zip(hf.data.iter()) {
+            if format == RasterFormat::Exr16 {
+                assert_eq!(f32_to_f16(*a), f32_to_f16(*b));
+            } else {
+                assert_eq!(a.to_bits(), b.to_bits());
+            }
+        }
+    }
+    for format in [RasterFormat::Exr16, RasterFormat::Exr32] {
+        let bytes = raster_bytes(&hf, format, MapKind::Erosion).unwrap();
+        let exr = parse_exr(&bytes);
+        let y = &exr.planes["Y"];
+        assert_eq!(y.len(), 24 * 19);
+        let lo = y.iter().cloned().fold(f32::MAX, f32::min);
+        let hi = y.iter().cloned().fold(f32::MIN, f32::max);
+        assert!(lo >= 0.0, "erosion samples must be non-negative");
+        assert!(hi > 0.0, "erosion must contain non-zero samples");
+    }
+    // TIFF without georeferencing works in memory as well and matches the file.
+    let bytes = raster_bytes(&hf, RasterFormat::Tiff16, MapKind::Height).unwrap();
+    let path = dir.path().join("h.tif");
+    write_raster(&path, &hf, RasterFormat::Tiff16, MapKind::Height, None).unwrap();
+    assert_eq!(bytes, fs::read(&path).unwrap());
+}
+
+#[test]
+fn raster_bytes_refuses_geotiff_and_tiff16_derivatives() {
+    let hf = test_hf(16, 16);
+    let err = raster_bytes(&hf, RasterFormat::GeoTiff16, MapKind::Height).unwrap_err();
+    assert!(matches!(err, TerraneError::Invalid(_)), "{err}");
+    let err = raster_bytes(&hf, RasterFormat::Tiff16, MapKind::Erosion).unwrap_err();
+    assert!(matches!(err, TerraneError::Invalid(_)), "{err}");
+    let mut flat = Heightfield::new(16, 16, 0.4, hf.meta.clone()).unwrap();
+    flat.maps = Maps::default();
+    let err = raster_bytes(&flat, RasterFormat::Exr16, MapKind::Erosion).unwrap_err();
+    assert!(matches!(err, TerraneError::MissingMaps(_)), "{err}");
 }

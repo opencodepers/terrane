@@ -5673,3 +5673,235 @@ fn gltf_and_glb_scene_export_and_object_import() {
     assert!(!bad.status.success());
     assert!(String::from_utf8_lossy(&bad.stderr).contains("--gltf"));
 }
+
+#[test]
+fn export_png16_and_exr16_height_and_erosion_files_read_back() {
+    let dir = tempdir().unwrap();
+    let base = dir.path().join("base.terrane");
+    run_ok(&[
+        "gen",
+        "--out",
+        &s(&base),
+        "--generator",
+        "fbm",
+        "--size",
+        "48",
+        "--seed",
+        "5",
+    ]);
+    let eroded = dir.path().join("eroded.terrane");
+    run_ok(&[
+        "erode",
+        "--in",
+        &s(&base),
+        "--out",
+        &s(&eroded),
+        "--droplets",
+        "3000",
+    ]);
+    for map in ["height", "erosion"] {
+        let png_path = dir.path().join(format!("{map}-16.png"));
+        let v = run_json(&[
+            "export",
+            "--in",
+            &s(&eroded),
+            "--out",
+            &s(&png_path),
+            "--format",
+            "png16",
+            "--map",
+            map,
+            "--json",
+        ]);
+        assert_eq!(v["map"], map);
+        assert_eq!(v["format"], "png16");
+        let mut decoder =
+            png::Decoder::new(std::io::BufReader::new(fs::File::open(&png_path).unwrap()));
+        decoder.set_transformations(png::Transformations::EXPAND);
+        let mut reader = decoder.read_info().unwrap();
+        assert_eq!(reader.info().bit_depth, png::BitDepth::Sixteen, "{map}");
+        assert_eq!(reader.info().color_type, png::ColorType::Grayscale, "{map}");
+        assert_eq!((reader.info().width, reader.info().height), (48, 48));
+        let mut buf = vec![0u8; reader.output_buffer_size()];
+        let out = reader.next_frame(&mut buf).unwrap();
+        let samples: Vec<u16> = buf[..out.buffer_size()]
+            .chunks_exact(2)
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
+        assert_eq!(samples.len(), 48 * 48);
+        let lo = *samples.iter().min().unwrap();
+        let hi = *samples.iter().max().unwrap();
+        assert!(lo <= hi, "{map}: {lo}..{hi}");
+        if map == "height" {
+            assert!(hi > lo, "height must span a range");
+        } else {
+            assert!(hi > 0, "erosion must contain non-zero samples");
+        }
+
+        let exr_path = dir.path().join(format!("{map}-16.exr"));
+        let v = run_json(&[
+            "export",
+            "--in",
+            &s(&eroded),
+            "--out",
+            &s(&exr_path),
+            "--format",
+            "exr16",
+            "--map",
+            map,
+            "--json",
+        ]);
+        assert_eq!(v["map"], map);
+        assert_eq!(v["channels"], 1);
+        assert_eq!(v["sample"], "float16");
+        let bytes = fs::read(&exr_path).unwrap();
+        assert_eq!(&bytes[0..4], &[0x76, 0x2f, 0x31, 0x01], "EXR magic ({map})");
+        assert!(bytes.len() > 48 * 48 * 2, "EXR too small ({map})");
+    }
+}
+
+fn png16_samples(path: &std::path::Path) -> Vec<u16> {
+    let mut decoder = png::Decoder::new(std::io::BufReader::new(fs::File::open(path).unwrap()));
+    decoder.set_transformations(png::Transformations::EXPAND);
+    let mut reader = decoder.read_info().unwrap();
+    assert_eq!(reader.info().bit_depth, png::BitDepth::Sixteen);
+    assert_eq!(reader.info().color_type, png::ColorType::Grayscale);
+    let mut buf = vec![0u8; reader.output_buffer_size()];
+    let out = reader.next_frame(&mut buf).unwrap();
+    buf[..out.buffer_size()]
+        .chunks_exact(2)
+        .map(|c| u16::from_be_bytes([c[0], c[1]]))
+        .collect()
+}
+
+#[test]
+fn heightmap_import_roundtrips_height_export_png16_and_exr16() {
+    let dir = tempdir().unwrap();
+    let base = dir.path().join("base.terrane");
+    run_ok(&[
+        "gen",
+        "--out",
+        &s(&base),
+        "--generator",
+        "fbm",
+        "--size",
+        "48",
+        "--seed",
+        "5",
+    ]);
+    let h_png = dir.path().join("height.png");
+    // Export the height surface as 16-bit PNG and as 16-bit EXR.
+    for (fmt, out, name) in [
+        ("png16", &h_png, "height-16"),
+        ("exr16", &dir.path().join("height.exr"), "height-exr"),
+    ] {
+        run_ok(&[
+            "export",
+            "--in",
+            &s(&base),
+            "--out",
+            &s(out),
+            "--format",
+            fmt,
+            "--map",
+            "height",
+        ]);
+        let _ = name;
+    }
+    let h_exr = dir.path().join("height.exr");
+
+    // Import the PNG16 heightmap back into a project.
+    let from_png = dir.path().join("from-png.terrane");
+    let v = run_json(&[
+        "heightmap-import",
+        "--file",
+        &s(&h_png),
+        "--out",
+        &s(&from_png),
+        "--name",
+        "roundtrip",
+        "--json",
+    ]);
+    assert_eq!(v["format"], "png");
+    assert_eq!(v["width"], 48);
+    assert_eq!(v["height"], 48);
+    assert_eq!(v["meta"]["name"], "roundtrip");
+
+    // Exporting the imported project again gives the same PNG16 bytes.
+    let again = dir.path().join("height-again.png");
+    run_ok(&[
+        "export",
+        "--in",
+        &s(&from_png),
+        "--out",
+        &s(&again),
+        "--format",
+        "png16",
+        "--map",
+        "height",
+    ]);
+    assert_eq!(fs::read(&h_png).unwrap(), fs::read(&again).unwrap());
+
+    // EXR16 import: same dimensions and samples within half-float rounding.
+    let from_exr = dir.path().join("from-exr.terrane");
+    let v = run_json(&[
+        "heightmap-import",
+        "--file",
+        &s(&h_exr),
+        "--out",
+        &s(&from_exr),
+        "--json",
+    ]);
+    assert_eq!(v["format"], "exr");
+    assert_eq!(
+        (v["width"].as_u64(), v["height"].as_u64()),
+        (Some(48), Some(48))
+    );
+    let exr_png = dir.path().join("height-from-exr.png");
+    run_ok(&[
+        "export",
+        "--in",
+        &s(&from_exr),
+        "--out",
+        &s(&exr_png),
+        "--format",
+        "png16",
+        "--map",
+        "height",
+    ]);
+    let a = png16_samples(&h_png);
+    let b = png16_samples(&exr_png);
+    assert_eq!(a.len(), 48 * 48);
+    let max_diff = a
+        .iter()
+        .zip(b.iter())
+        .map(|(x, y)| (*x as i32 - *y as i32).abs())
+        .max()
+        .unwrap();
+    // Half-float rounding: one half step near 1.0 is 32 16-bit PNG steps.
+    assert!(max_diff <= 64, "EXR16->PNG16 sample difference {max_diff}");
+
+    // Non-heightfield input is refused with a non-zero exit and a message.
+    let junk = dir.path().join("junk.png");
+    fs::write(&junk, b"not a heightfield").unwrap();
+    let out = terrane()
+        .args([
+            "heightmap-import",
+            "--file",
+            &s(&junk),
+            "--out",
+            &s(&dir.path().join("x.terrane")),
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let msg = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        msg.contains("unrecognized heightfield"),
+        "unexpected message: {msg}"
+    );
+}

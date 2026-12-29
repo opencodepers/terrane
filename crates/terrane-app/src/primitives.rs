@@ -1865,6 +1865,475 @@ fn wb_caption(
     y + h + m.gap_s
 }
 
+/// Shared content inset for a docked sidebar panel: below the PanelHeader
+/// row. Returns `(x, y, w, h)` in logical units for a panel at `(l)`.
+pub fn sidebar_content(lx: f32, ly: f32, lw: f32, lh: f32, m: &Metrics) -> (f32, f32, f32, f32) {
+    let pad = m.pad_panel;
+    let head = m.control_height;
+    let x = lx + pad;
+    let y = ly + pad + head + m.gap_m;
+    let w = (lw - 2.0 * pad).max(1.0);
+    let h = (lh - (pad + head + m.gap_m) - pad).max(1.0);
+    (x, y, w, h)
+}
+
+/// S2 docked sidebar frame (materials, objects): base surface, hairline right
+/// edge and the shared PanelHeader (icon, title, right-hand note). Returns the
+/// content rect `(x, y, w, h)` in logical units.
+#[allow(clippy::too_many_arguments)]
+pub fn sidebar_frame(
+    ui: &mut UiRenderer,
+    t: &Theme,
+    m: &Metrics,
+    s: f32,
+    lx: f32,
+    ly: f32,
+    lw: f32,
+    lh: f32,
+    icon: &str,
+    title: &str,
+    note: &str,
+) -> (f32, f32, f32, f32) {
+    ui.rect(
+        lx * s,
+        ly * s,
+        lw * s,
+        lh * s,
+        tc(t, st::T2_SURFACE_BASE_LIGHT, st::T2_SURFACE_BASE_DARK),
+    );
+    ui.rect(
+        (lx + lw) * s - m.border_hairline * s,
+        ly * s,
+        m.border_hairline * s,
+        lh * s,
+        tc(t, st::T2_BORDER_SUBTLE_LIGHT, st::T2_BORDER_SUBTLE_DARK),
+    );
+    let (cx, _cy, cw, _ch) = sidebar_content(lx, ly, lw, lh, m);
+    let _ = panel_header(
+        ui,
+        t,
+        m,
+        s,
+        cx,
+        ly + m.pad_panel,
+        cw,
+        m.control_height,
+        Some(icon),
+        title,
+        note,
+    );
+    sidebar_content(lx, ly, lw, lh, m)
+}
+
+/// S2 floating panel frame (map viewer, masks, colour): elevated surface,
+/// shadow, hairline outline, shared PanelHeader and a reserved content rect
+/// `(x, y, w, h)` in logical units.
+#[allow(clippy::too_many_arguments)]
+pub fn floating_frame(
+    ui: &mut UiRenderer,
+    t: &Theme,
+    m: &Metrics,
+    s: f32,
+    lx: f32,
+    ly: f32,
+    lw: f32,
+    lh: f32,
+    icon: &str,
+    title: &str,
+    note: &str,
+) -> (f32, f32, f32, f32) {
+    let (x, y, w, h) = (lx * s, ly * s, lw * s, lh * s);
+    let radius = m.radius_large * s;
+    ui.rounded_rect(x, y + m.gap_s * s, w, h, radius, col4(t.shadow));
+    ui.rounded_rect(
+        x,
+        y,
+        w,
+        h,
+        radius,
+        tc(
+            t,
+            st::T2_SURFACE_ELEVATED_LIGHT,
+            st::T2_SURFACE_ELEVATED_DARK,
+        ),
+    );
+    ui.rounded_rect_outline(
+        x,
+        y,
+        w,
+        h,
+        radius,
+        m.border_hairline * s,
+        tc(t, st::T2_BORDER_SUBTLE_LIGHT, st::T2_BORDER_SUBTLE_DARK),
+    );
+    let pad = m.pad_panel;
+    let head_y = ly + pad;
+    let _ = panel_header(
+        ui,
+        t,
+        m,
+        s,
+        lx + pad,
+        head_y,
+        lw - 2.0 * pad,
+        m.control_height,
+        Some(icon),
+        title,
+        note,
+    );
+    ui.rect(
+        (lx + pad) * s,
+        (head_y + m.control_height + m.gap_m) * s,
+        (lw - 2.0 * pad) * s,
+        m.border_hairline * s,
+        tc(t, st::T2_BORDER_SUBTLE_LIGHT, st::T2_BORDER_SUBTLE_DARK),
+    );
+    let cy = head_y + m.control_height + m.gap_m + m.gap_m;
+    (
+        lx + pad,
+        cy,
+        (lw - 2.0 * pad).max(1.0),
+        (ly + lh - pad - cy).max(1.0),
+    )
+}
+
+/// S2 ListItem: single-line selectable row with reserved height, selected and
+/// hover fills and measured single-line label. Returns true when truncated.
+#[allow(clippy::too_many_arguments)]
+pub fn list_item(
+    ui: &mut UiRenderer,
+    t: &Theme,
+    m: &Metrics,
+    s: f32,
+    lx: f32,
+    ly: f32,
+    lw: f32,
+    lh: f32,
+    text: &str,
+    selected: bool,
+    hovered: bool,
+) -> bool {
+    let (x, y, w, h) = (lx * s, ly * s, lw * s, lh * s);
+    let radius = m.radius_small * s;
+    let fill = if selected {
+        Some(tc(
+            t,
+            st::T2_SURFACE_SELECTED_LIGHT,
+            st::T2_SURFACE_SELECTED_DARK,
+        ))
+    } else if hovered {
+        Some(tc(t, st::T2_SURFACE_HOVER_LIGHT, st::T2_SURFACE_HOVER_DARK))
+    } else {
+        None
+    };
+    if let Some(fill) = fill {
+        ui.rounded_rect(x, y, w, h, radius, fill);
+    }
+    if selected {
+        ui.rounded_rect_outline(
+            x,
+            y,
+            w,
+            h,
+            radius,
+            m.border_thick * s,
+            tc(t, st::T2_BORDER_ACCENT_LIGHT, st::T2_BORDER_ACCENT_DARK),
+        );
+    }
+    let pad = m.gap_m * s;
+    let fg = if selected {
+        tc(t, st::T2_INK_ACCENT_LIGHT, st::T2_INK_ACCENT_DARK)
+    } else {
+        tc(t, st::T2_INK_DEFAULT_LIGHT, st::T2_INK_DEFAULT_DARK)
+    };
+    let (shown, cut) = fit_label(
+        text,
+        (w - 2.0 * pad).max(0.0),
+        m.font_small * s,
+        if selected {
+            WEIGHT_SEMIBOLD
+        } else {
+            WEIGHT_REGULAR
+        },
+    );
+    ui.text_left_in(
+        x + pad,
+        y,
+        h,
+        &shown,
+        m.font_small * s,
+        if selected {
+            WEIGHT_SEMIBOLD
+        } else {
+            WEIGHT_REGULAR
+        },
+        fg,
+    );
+    cut
+}
+
+/// S2 list card with a live thumbnail quad (material weights) or an icon:
+/// rounded surface, reserved three-line text block, selected/hover/focus
+/// states and measured ellipsis. Returns true when any line was truncated.
+#[allow(clippy::too_many_arguments)]
+pub fn thumb_card(
+    ui: &mut UiRenderer,
+    t: &Theme,
+    m: &Metrics,
+    s: f32,
+    lx: f32,
+    ly: f32,
+    lw: f32,
+    lh: f32,
+    thumb_uv: Option<(f32, f32, f32, f32)>,
+    icon: &str,
+    title: &str,
+    detail1: &str,
+    detail2: &str,
+    ctl: Ctl,
+) -> bool {
+    let (x, y, w, h) = (lx * s, ly * s, lw * s, lh * s);
+    let radius = m.radius_control * s;
+    let fill = if ctl.selected {
+        tc(
+            t,
+            st::T2_SURFACE_SELECTED_LIGHT,
+            st::T2_SURFACE_SELECTED_DARK,
+        )
+    } else if ctl.hovered {
+        tc(t, st::T2_SURFACE_HOVER_LIGHT, st::T2_SURFACE_HOVER_DARK)
+    } else {
+        tc(t, st::T2_SURFACE_LAYER_2_LIGHT, st::T2_SURFACE_LAYER_2_DARK)
+    };
+    ui.rounded_rect(x, y, w, h, radius, fill);
+    ui.rounded_rect_outline(
+        x,
+        y,
+        w,
+        h,
+        radius,
+        if ctl.selected {
+            m.border_thick
+        } else {
+            m.border_hairline
+        } * s,
+        if ctl.selected {
+            tc(t, st::T2_BORDER_ACCENT_LIGHT, st::T2_BORDER_ACCENT_DARK)
+        } else {
+            tc(t, st::T2_BORDER_SUBTLE_LIGHT, st::T2_BORDER_SUBTLE_DARK)
+        },
+    );
+    let pad = m.pad_card * s;
+    let thumb = m.control_height * s;
+    let tx = x + pad;
+    let ty = y + (h - thumb) * 0.5;
+    ui.rounded_rect(
+        tx,
+        ty,
+        thumb,
+        thumb,
+        m.radius_small * s,
+        tc(t, st::T2_SURFACE_INSET_LIGHT, st::T2_SURFACE_INSET_DARK),
+    );
+    if let Some((u0, v0, u1, v1)) = thumb_uv {
+        ui.thumb_quad(tx, ty, thumb, thumb, u0, v0, u1, v1);
+    } else {
+        ui.icon_centered(
+            icon,
+            tx + thumb * 0.5,
+            ty + thumb * 0.5,
+            m.icon_size * s,
+            tc(t, st::T2_INK_DEFAULT_LIGHT, st::T2_INK_DEFAULT_DARK),
+        );
+    }
+    ui.rect_outline(
+        tx,
+        ty,
+        thumb,
+        thumb,
+        m.border_hairline * s,
+        tc(t, st::T2_BORDER_SUBTLE_LIGHT, st::T2_BORDER_SUBTLE_DARK),
+    );
+    let bx = tx + thumb + m.gap_l * s;
+    let bw = (x + w - pad - bx).max(0.0);
+    let row = m.font_small * m.line_ui * s;
+    let mut cut = false;
+    let lines = [
+        (
+            title,
+            m.font_label * s,
+            WEIGHT_SEMIBOLD,
+            st::T2_INK_DEFAULT_LIGHT,
+            st::T2_INK_DEFAULT_DARK,
+        ),
+        (
+            detail1,
+            m.font_small * s,
+            WEIGHT_REGULAR,
+            st::T2_INK_SUBDUED_LIGHT,
+            st::T2_INK_SUBDUED_DARK,
+        ),
+        (
+            detail2,
+            m.font_small * s,
+            WEIGHT_REGULAR,
+            st::T2_INK_SUBDUED_LIGHT,
+            st::T2_INK_SUBDUED_DARK,
+        ),
+    ];
+    let total = row * 3.0;
+    let mut cy = y + ((h - total) * 0.5).max(0.0);
+    for (text, size, weight, l, d) in lines {
+        let (shown, c) = fit_label(text, bw, size, weight);
+        cut |= c;
+        ui.text_left_in(bx, cy, row, &shown, size, weight, tc(t, l, d));
+        cy += row;
+    }
+    if ctl.focused && ctl.enabled {
+        focus_ring(ui, t, m, s, x, y, w, h, radius);
+    }
+    cut
+}
+
+/// S2 EmptyState: dashed hairline well with a centred, measured message.
+#[allow(clippy::too_many_arguments)]
+pub fn empty_state(
+    ui: &mut UiRenderer,
+    t: &Theme,
+    m: &Metrics,
+    s: f32,
+    lx: f32,
+    ly: f32,
+    lw: f32,
+    lh: f32,
+    text: &str,
+) -> bool {
+    let (x, y, w, h) = (lx * s, ly * s, lw * s, lh * s);
+    let radius = m.radius_control * s;
+    ui.rounded_rect(
+        x,
+        y,
+        w,
+        h,
+        radius,
+        tc(t, st::T2_SURFACE_LAYER_1_LIGHT, st::T2_SURFACE_LAYER_1_DARK),
+    );
+    ui.rounded_rect_outline(
+        x,
+        y,
+        w,
+        h,
+        radius,
+        m.border_hairline * s,
+        tc(t, st::T2_BORDER_SUBTLE_LIGHT, st::T2_BORDER_SUBTLE_DARK),
+    );
+    let pad = m.pad_card * s;
+    let (shown, cut) = fit_label(
+        text,
+        (w - 2.0 * pad).max(0.0),
+        m.font_small * s,
+        WEIGHT_REGULAR,
+    );
+    ui.text_in(
+        x + pad,
+        y,
+        w - 2.0 * pad,
+        h,
+        &shown,
+        m.font_small * s,
+        WEIGHT_REGULAR,
+        tc(t, st::T2_INK_SUBDUED_LIGHT, st::T2_INK_SUBDUED_DARK),
+    );
+    cut
+}
+
+/// S2 field label row: small subdued label above a control. Returns the label
+/// row height in logical units (`font-small * line-ui`).
+pub fn field_label(
+    ui: &mut UiRenderer,
+    t: &Theme,
+    m: &Metrics,
+    s: f32,
+    lx: f32,
+    ly: f32,
+    lw: f32,
+    text: &str,
+) -> f32 {
+    let row = m.font_small * m.line_ui;
+    let (shown, _) = fit_label(text, lw * s, m.font_small * s, WEIGHT_SEMIBOLD);
+    ui.text_left_in(
+        lx * s,
+        ly * s,
+        row * s,
+        &shown,
+        m.font_small * s,
+        WEIGHT_SEMIBOLD,
+        tc(t, st::T2_INK_SUBDUED_LIGHT, st::T2_INK_SUBDUED_DARK),
+    );
+    row
+}
+
+/// S2 path dialog (export dialogs and text fallback): backdrop, shared
+/// DialogFrame, a field label, the focused TextField and a keyboard hint.
+/// Returns the input field rect `(x, y, w, h)` in logical units.
+#[allow(clippy::too_many_arguments)]
+pub fn path_dialog(
+    ui: &mut UiRenderer,
+    t: &Theme,
+    m: &Metrics,
+    s: f32,
+    lw: f32,
+    lh: f32,
+    title: &str,
+    text: &str,
+) -> (f32, f32, f32, f32) {
+    ui.rect(
+        0.0,
+        0.0,
+        lw * s,
+        lh * s,
+        tc(
+            t,
+            st::T2_OVERLAY_BACKDROP_LIGHT,
+            st::T2_OVERLAY_BACKDROP_DARK,
+        ),
+    );
+    let bw = 560.0_f32.min(lw - 80.0);
+    let row = m.font_small * m.line_ui;
+    let head = m.control_height;
+    let body_h = row + m.gap_xs + m.control_height + m.gap_m + row;
+    let bh = head + m.gap_m + body_h + m.gap_m;
+    let bx = (lw - bw) * 0.5;
+    let by = (lh - bh) * 0.5;
+    let (ix, iy, iw, _ih) = dialog_frame(ui, t, m, s, bx, by, bw, bh, title);
+    let _ = field_label(ui, t, m, s, ix, iy, iw, "File path");
+    let fy = iy + row + m.gap_xs;
+    let value = format!("{text}_");
+    let _ = text_field(
+        ui,
+        t,
+        m,
+        s,
+        ix,
+        fy,
+        iw,
+        m.control_height,
+        &value,
+        Ctl::on().focus(),
+        false,
+    );
+    ui.text_left_in(
+        ix * s,
+        (fy + m.control_height + m.gap_m) * s,
+        row * s,
+        "Enter: confirm   Esc: cancel",
+        m.font_small * s,
+        WEIGHT_REGULAR,
+        tc(t, st::T2_INK_SUBDUED_LIGHT, st::T2_INK_SUBDUED_DARK),
+    );
+    (ix, fy, iw, m.control_height)
+}
+
 /// The desktop Spectrum 2 workbench: every primitive in every state, for the
 /// active theme and density. Used by `terrane-app --workbench OUT.png`.
 pub fn workbench(ui: &mut UiRenderer, t: &Theme, m: &Metrics, s: f32, lw: f32, lh: f32) {
@@ -2678,7 +3147,7 @@ pub fn workbench(ui: &mut UiRenderer, t: &Theme, m: &Metrics, s: f32, lw: f32, l
         220.0,
         m.control_height,
         "untitled.terrane",
-        "512x512 | v1.3.2 | undo 0",
+        "512x512 | v1.4.0 | undo 0",
     );
     toast(
         ui,
@@ -2695,7 +3164,7 @@ pub fn workbench(ui: &mut UiRenderer, t: &Theme, m: &Metrics, s: f32, lw: f32, l
     toolbar(ui, t, m, s, pad, sb_y, bar_w, m.control_height);
     let mut sx = pad + m.gap_l;
     for text in [
-        "Terrane core 1.3.2",
+        "Terrane core 1.4.0",
         "grid 512x512",
         "backend WebGL 2",
         "local save | slot 1",
@@ -2837,6 +3306,119 @@ pub fn workbench(ui: &mut UiRenderer, t: &Theme, m: &Metrics, s: f32, lw: f32, l
             Ctl::off(),
         );
     }
+
+    // Panels and dialogs: the shared pieces the rewritten Materials, Objects,
+    // Maps, Masks and export dialog panels are built from.
+    let py = lh - 272.0;
+    wb_caption(
+        ui,
+        t,
+        m,
+        s,
+        pad,
+        py,
+        lw - 2.0 * pad,
+        "Panels and dialogs - sidebar_frame, PanelHeader, ListItem, thumb_card, EmptyState, field_label",
+    );
+    let py2 = py + m.label_row + m.gap_s;
+    let fw = 300.0;
+    let (sx, sy, sw, _sh) = sidebar_frame(
+        ui,
+        t,
+        m,
+        s,
+        pad,
+        py2,
+        fw,
+        240.0,
+        "package",
+        "Objects panel",
+        "2 items",
+    );
+    list_item(
+        ui,
+        t,
+        m,
+        s,
+        sx,
+        sy,
+        sw,
+        m.control_height,
+        "box1 | box | 0.50, 0.50",
+        true,
+        false,
+    );
+    list_item(
+        ui,
+        t,
+        m,
+        s,
+        sx,
+        sy + m.control_height + m.gap_xs,
+        sw,
+        m.control_height,
+        "cyl1 | cylinder | 0.25, 0.75",
+        false,
+        true,
+    );
+    let card_h = 3.0 * (m.font_small * m.line_ui) + 2.0 * m.gap_m;
+    let ty = sy + 2.0 * (m.control_height + m.gap_xs) + m.gap_s;
+    let _ = thumb_card(
+        ui,
+        t,
+        m,
+        s,
+        sx,
+        ty,
+        sw,
+        card_h,
+        None,
+        "image",
+        "grass",
+        "rough 0.80 | colour grass | roughness flat",
+        "slope 0..30 deg | height 0..0.58",
+        Ctl::on(),
+    );
+    let ey = ty + card_h + m.gap_m;
+    let _ = empty_state(
+        ui,
+        t,
+        m,
+        s,
+        sx,
+        ey,
+        sw,
+        m.control_height,
+        "EmptyState: no objects yet. Add a box or import a mesh.",
+    );
+    let fx = pad + fw + pad;
+    let label_row = field_label(ui, t, m, s, fx, py2, fw, "Field label above a TextField");
+    let _ = text_field(
+        ui,
+        t,
+        m,
+        s,
+        fx,
+        py2 + label_row + m.gap_xs,
+        240.0,
+        m.control_height,
+        "Select an object",
+        Ctl::off(),
+        false,
+    );
+    let _ = list_item(
+        ui,
+        t,
+        m,
+        s,
+        fx,
+        py2 + label_row + m.gap_xs + m.control_height + m.gap_m,
+        240.0,
+        m.control_height,
+        "ListItem default",
+        false,
+        false,
+    );
     let _ = lh;
 }
 

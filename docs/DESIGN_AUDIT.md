@@ -165,3 +165,30 @@ small buttons.
 - **Adobe Clean**: not licensed here, so every screenshot shows Source Sans 3,
   not Adobe Clean. The "Adobe Clean first" branch of the stack was checked by
   the checker reading the declared stack, not visually.
+
+## Interface and export turn, v1.4.0 (2026-12-29)
+
+Audit pass on the desktop panels that were still on immediate-mode drawing,
+run before and after the rewrite with `terrane-app --snapshot` (lavapipe
+Vulkan, 1440×900, dark; plus light and compact variants) and checked against
+the workbench and snapshot goldens. Web was re-checked at 1440×900 and
+390×844, dark and light, by `web/scripts/check-web.mjs`.
+
+### Defects found and fixed this turn
+
+| # | Defect (screen) | Cause | Fix | Evidence |
+|---|---|---|---|---|
+| 1 | Material layers rows overlapped (selected row collided with the next row) | Row height/pitch used ad-hoc constants smaller than the content | Measured `thumb_card` rows with pitch from `Metrics` (gap + row height); list scroll clamp kept | `panel-before-materials-dark.png` → `panel-materials-dark.png` |
+| 2 | Material stats showed cryptic abbreviations ("c flat r flat rough 0.80") | Single compressed line | Two detail lines with plain words (`rough 0.80 · colour flat · roughness flat`, `slope 0..30 deg · height 0..0.58`), measured ellipsis, full text in tooltip | `panel-materials-dark.png` |
+| 3 | Materials, Objects, Masks/Colour and Map panels used hand-drawn headers and frames instead of the shared panel header/dialog/docked surfaces | Immediate-mode drawing | `sidebar_frame` / `floating_frame` with shared `panel_header`; Objects rows are `list_item`; empty states use `empty_state`; fields use `field_label` + `text_field`; buttons use the shared button primitive | `panel-{materials,map,objects,mask}-dark.png` |
+| 4 | Map viewer preview was a square-ish ad-hoc frame with no rounded token edge; export row lacked EXR and import entries | Old draw code | Rounded preview frame from tokens; export row PNG / PNG16 / EXR / Import in the shared grid; missing-maps notice is a token pill | `panel-map-dark.png`, `panel-map-compact.png` |
+| 5 | Export dialogs drew their own rounded rectangles and a bare text field with no label | Old modal drawing | `path_dialog` on `dialog_frame` with "File path" `field_label`, focused `text_field` and keyboard hint | `panel-export-dialog-dark.png` |
+| 6 | Desktop strings with "·", "×", "—" rendered as "?" (ASCII-only atlas) | Atlas built codes 32..126 only; `glyph()` substituted "?" | Non-ASCII glyph set in `font.rs` (middle dot, multiplication sign, em/en dash, ellipsis, arrows, bullet, degree, quotes, math marks), hollow-box placeholder only for truly missing glyphs, test walks every UI string literal | `cargo test -p terrane-app --locked --bin terrane-app font::tests` |
+| 7 | Web graph nodes truncated with fixed 12 px metrics and a 122 px card, so compact and comfortable matched neither the desktop card nor each other when density changed spacing | `fitSvgText` fixed font string; no token read | Node card uses the desktop geometry (156×52, pad `--t2-gap-l`, gap `--t2-gap-s`) and reads `--t3-node-title-font` / `--t3-node-sub-font` at draw time; graph redraws on density toggle | `check-web.mjs` layout scan + `web/src/app.js` `graphMetrics()` |
+| 8 | Objects panel squeezed its action grid at the 960×640 minimum height | Comfortable control heights only | `panel_metrics` switches to compact control metrics below 720 px window height; layout test `panels_fit_without_overlap_at_min_and_default_sizes` | `panel-objects-min-960x640.png` |
+
+Still open on desktop, listed plainly: the top bar, tools/palette column,
+sliders, Prompt panel and graph node/edge drawing still use their existing
+token-based drawing rather than the shared primitives; the path-dialog close
+icon is drawn but not clickable (modals are keyboard-only); an interactive
+winit window pixel baseline under Xvfb is still open (see `docs/ROADMAP.md`).

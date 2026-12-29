@@ -116,8 +116,8 @@ pub fn write_gray8(path: &Path, width: usize, height: usize, data: &[u8]) -> Res
     )
 }
 
-/// Write a 16-bit grayscale PNG from big-endian sample bytes.
-pub fn write_gray16_be(path: &Path, width: usize, height: usize, data: &[u8]) -> Result<()> {
+/// Encode a 16-bit grayscale PNG from big-endian sample bytes into memory.
+pub fn encode_gray16_be_png(width: usize, height: usize, data: &[u8]) -> Result<Vec<u8>> {
     if data.len() != width * height * 2 {
         return Err(TerraneError::Invalid(format!(
             "16-bit buffer has {} bytes, expected {}",
@@ -125,14 +125,30 @@ pub fn write_gray16_be(path: &Path, width: usize, height: usize, data: &[u8]) ->
             width * height * 2
         )));
     }
-    write_png(
-        path,
-        width as u32,
-        height as u32,
-        png::ColorType::Grayscale,
-        png::BitDepth::Sixteen,
-        data,
-    )
+    let mut out = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut out, width as u32, height as u32);
+        encoder.set_color(png::ColorType::Grayscale);
+        encoder.set_depth(png::BitDepth::Sixteen);
+        encoder.set_compression(png::Compression::Default);
+        let mut writer = encoder
+            .write_header()
+            .map_err(|e| TerraneError::Png(format!("{e}")))?;
+        writer
+            .write_image_data(data)
+            .map_err(|e| TerraneError::Png(format!("{e}")))?;
+        writer
+            .finish()
+            .map_err(|e| TerraneError::Png(format!("{e}")))?;
+    }
+    Ok(out)
+}
+
+/// Write a 16-bit grayscale PNG from big-endian sample bytes.
+pub fn write_gray16_be(path: &Path, width: usize, height: usize, data: &[u8]) -> Result<()> {
+    let bytes = encode_gray16_be_png(width, height, data)?;
+    std::fs::write(path, bytes)?;
+    Ok(())
 }
 
 /// Write an 8-bit RGBA PNG.

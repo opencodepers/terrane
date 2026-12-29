@@ -23,6 +23,8 @@ pub enum DialogKind {
     ImportRiver,
     ExportMap,
     ExportMap16,
+    ExportMapExr,
+    ImportHeight,
 }
 
 impl DialogKind {
@@ -37,6 +39,7 @@ impl DialogKind {
                 | DialogKind::ExportGlb
                 | DialogKind::ExportMap
                 | DialogKind::ExportMap16
+                | DialogKind::ExportMapExr
         )
     }
 
@@ -55,6 +58,8 @@ impl DialogKind {
             DialogKind::ImportRiver => "Import river path",
             DialogKind::ExportMap => "Export map to PNG",
             DialogKind::ExportMap16 => "Export map to 16-bit PNG",
+            DialogKind::ExportMapExr => "Export map to OpenEXR",
+            DialogKind::ImportHeight => "Import heightfield",
         }
     }
 
@@ -69,6 +74,8 @@ impl DialogKind {
             DialogKind::ExportGlb => "Binary glTF",
             DialogKind::ImportRiver => "River path",
             DialogKind::ExportMap | DialogKind::ExportMap16 => "PNG image",
+            DialogKind::ExportMapExr => "OpenEXR image",
+            DialogKind::ImportHeight => "Heightfield (PNG or EXR)",
         }
     }
 
@@ -84,6 +91,8 @@ impl DialogKind {
             DialogKind::ExportGlb => &["glb"],
             DialogKind::ImportRiver => &["json", "geojson", "csv", "txt"],
             DialogKind::ExportMap | DialogKind::ExportMap16 => &["png"],
+            DialogKind::ExportMapExr => &["exr"],
+            DialogKind::ImportHeight => &["png", "exr"],
         }
     }
 
@@ -101,6 +110,8 @@ impl DialogKind {
             DialogKind::ImportRiver => "river.json",
             DialogKind::ExportMap => "map.png",
             DialogKind::ExportMap16 => "map16.png",
+            DialogKind::ExportMapExr => "map.exr",
+            DialogKind::ImportHeight => "heightmap.png",
         }
     }
 }
@@ -189,11 +200,15 @@ pub fn suggested_name(kind: DialogKind, current_file: Option<&Path>) -> String {
         DialogKind::ExportMap16 => stem
             .map(|s| format!("{s}-map16.png"))
             .unwrap_or_else(|| kind.default_name().to_string()),
+        DialogKind::ExportMapExr => stem
+            .map(|s| format!("{s}-map.exr"))
+            .unwrap_or_else(|| kind.default_name().to_string()),
         DialogKind::OpenProject
         | DialogKind::ImportObj
         | DialogKind::ImportStl
         | DialogKind::ImportGltf
-        | DialogKind::ImportRiver => kind.default_name().to_string(),
+        | DialogKind::ImportRiver
+        | DialogKind::ImportHeight => kind.default_name().to_string(),
     }
 }
 
@@ -300,8 +315,10 @@ mod tests {
         assert!(DialogKind::ExportGlb.is_save());
         assert!(!DialogKind::ImportGltf.is_save());
         assert!(!DialogKind::ImportRiver.is_save());
+        assert!(!DialogKind::ImportHeight.is_save());
         assert!(DialogKind::ExportMap.is_save());
         assert!(DialogKind::ExportMap16.is_save());
+        assert!(DialogKind::ExportMapExr.is_save());
         for kind in [
             DialogKind::OpenProject,
             DialogKind::SaveProject,
@@ -315,6 +332,8 @@ mod tests {
             DialogKind::ImportRiver,
             DialogKind::ExportMap,
             DialogKind::ExportMap16,
+            DialogKind::ExportMapExr,
+            DialogKind::ImportHeight,
         ] {
             assert!(!kind.title().is_empty());
             assert!(!kind.extensions().is_empty());

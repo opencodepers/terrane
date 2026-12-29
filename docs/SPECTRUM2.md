@@ -258,3 +258,19 @@ with the same names (`s2-Button`, `s2-ActionButton`, `s2-Tab`,
 - `docs/measurements/gallery-desktop-1440.png`,
   `docs/measurements/gallery-mobile-390.png`.
 - `docs/DESIGN_AUDIT.md` — audit findings, fixes and before/after images.
+
+## v1.4.0 additions
+
+Desktop primitives added in `crates/terrane-app/src/primitives.rs` for the
+converted panels: `sidebar_frame` (docked panel surface + shared
+`panel_header`), `floating_frame` (elevated rounded panel + shared header),
+`list_item` (single-line measured row with selected/hover fills), `thumb_card`
+(thumbnail + reserved measured text lines), `empty_state` (dashed well with
+centred measured text), `field_label` (label row shared by text/number fields)
+and `path_dialog` (backdrop + `dialog_frame` + label + focused `text_field` +
+keyboard hint). The workbench has a new "Panels and dialogs" specimen and the
+snapshot suite covers the converted panels (`panel-materials-dark`,
+`panel-map-dark`, `panel-objects-dark`, `panel-mask-dark`,
+`panel-export-dialog-dark`). Web keeps the `s2-*` classes already listed above;
+the graph node card now reads its type sizes from the Tier 3 tokens at draw
+time.

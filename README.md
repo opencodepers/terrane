@@ -12,7 +12,7 @@
 ## Try it in your browser
 
 **Live web app:** <https://opencodepers.github.io/terrane/> — free, no account,
-no install. It runs this repository's own `terrane-core` 1.3.2 compiled to
+no install. It runs this repository's own `terrane-core` 1.4.0 compiled to
 WebAssembly and draws with WebGL 2 (WebGL 1 fallback with
 `?gl=1`): the real generators, hydraulic and thermal erosion, brush edits with
 undo/redo, map layers, mesh views, PNG/OBJ/STL export and `.terrane` project

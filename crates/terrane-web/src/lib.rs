@@ -15,8 +15,52 @@ use terrane_core::heightfield::{Heightfield, Meta};
 use terrane_core::{erosion, maps, presets, Project};
 
 const MIN_GRID: usize = 64;
-const MAX_GRID: usize = 2048;
+/// Raised from 2048 to 4096 in v1.4.0 under the written memory plan: 4096x4096
+/// keeps one undo snapshot (768 MiB raw) plus a 128 MiB session encode copy
+/// (896 MiB), leaving 128 MiB of the 1 GiB budget for the last export buffer.
+const MAX_GRID: usize = 4096;
 const MAX_UNDO: usize = 8;
+/// Resident browser budget for terrain + undo + session copy + last export.
+const GRID_BUDGET_BYTES: usize = 1024 << 20;
+/// Session encode copy allowance in the written memory plan.
+const SESSION_COPY_BYTES: usize = 128 << 20;
+
+/// Undo snapshots kept per stack for a grid: 8 up to 256x256, 4 up to
+/// 2048x2048, 1 above that (4096x4096).
+fn undo_limit_for_cells(cells: usize) -> usize {
+    if cells <= 256 * 256 {
+        MAX_UNDO
+    } else if cells <= 2048 * 2048 {
+        MAX_UNDO / 2
+    } else {
+        1
+    }
+}
+
+/// Written memory plan (24 bytes/cell with all maps): current + undo
+/// snapshots, the 128 MiB session encode copy and the last export buffer that
+/// is still resident in wasm memory.
+fn resident_peak_for_grid(cells: usize, last_export_bytes: usize) -> usize {
+    cells * 24 * (1 + undo_limit_for_cells(cells)) + SESSION_COPY_BYTES + last_export_bytes
+}
+
+/// Pure guard used by every import path: refuse before the terrain is replaced
+/// when the resident peak (including the last export buffer) exceeds the 1 GiB
+/// budget.
+fn guard_import_cells(cells: usize, last_export_bytes: usize) -> Result<(), String> {
+    let peak = resident_peak_for_grid(cells, last_export_bytes);
+    if peak > GRID_BUDGET_BYTES {
+        return Err(format!(
+            "import refused: about {} MiB resident ({} MiB terrain + undo at {cells} cells, {} MiB session copy, {} MiB last export buffer still in memory), above the {} MiB browser budget. The current terrain is unchanged.",
+            peak >> 20,
+            (cells * 24 * (1 + undo_limit_for_cells(cells))) >> 20,
+            SESSION_COPY_BYTES >> 20,
+            last_export_bytes >> 20,
+            GRID_BUDGET_BYTES >> 20
+        ));
+    }
+    Ok(())
+}
 /// Largest old version-1 single-blob `.tses` file (header + project
 /// snapshots). Version 2 is part-based and uses `SESSION_BUDGET_BYTES`.
 const MAX_SESSION_BYTES: usize = 128 << 20;
@@ -58,6 +102,9 @@ struct State {
     erosion_reports: serde_json::Map<String, Value>,
     stage: Option<SessionStage>,
     stage_target: Option<(String, usize)>,
+    /// Byte length of the last export buffer still resident in `output` (or
+    /// held by the page). Counted by the import guard.
+    last_export_bytes: usize,
 }
 
 impl State {
@@ -80,6 +127,7 @@ impl State {
             erosion_reports: serde_json::Map::new(),
             stage: None,
             stage_target: None,
+            last_export_bytes: 0,
         }
     }
 
@@ -88,11 +136,7 @@ impl State {
     }
 
     fn undo_limit(&self) -> usize {
-        if self.height().cells() > 256 * 256 {
-            MAX_UNDO / 2
-        } else {
-            MAX_UNDO
-        }
+        undo_limit_for_cells(self.height().cells())
     }
 
     fn snapshot(&mut self) {
@@ -154,6 +198,8 @@ impl State {
             "redo": self.redo.len(),
             "gridLimit": [MIN_GRID, MAX_GRID],
             "undoLimit": self.undo_limit(),
+            "lastExportBytes": self.last_export_bytes,
+            "memoryBudgetBytes": GRID_BUDGET_BYTES,
             "message": self.message,
         })
     }
@@ -323,6 +369,7 @@ fn apply_new(state: &mut State, input: &Value) -> Result<Value, String> {
         size,
         terrane_core::VERSION
     );
+    state.last_export_bytes = 0;
     Ok(state.stats())
 }
 
@@ -581,8 +628,73 @@ fn export_png(state: &mut State, kind_name: &str) -> Result<(), String> {
     }
     let png = maps::encode_rgba8_png(w, h, &rgba).map_err(|e| format!("PNG error: {e}"))?;
     state.output = png;
+    state.last_export_bytes = state.output.len();
     state.message = format!("PNG {} exported ({}x{})", kind.name(), w, h);
     Ok(())
+}
+
+/// Export a 16-bit PNG or 16-bit half-float OpenEXR of one scalar map (height,
+/// shaded, flow, erosion, deposition, wetness or sediment). Input JSON:
+/// `{"format":"png16"|"exr16","map":"<name>"}`. Bytes go to `output`.
+fn export_raster(state: &mut State, input: &Value) -> Result<(), String> {
+    if !state.ready {
+        return Err("no terrain yet: generate one first".to_string());
+    }
+    let format = input
+        .get("format")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let map_name = input.get("map").and_then(Value::as_str).unwrap_or("height");
+    let kind = maps::MapKind::parse(map_name).map_err(|e| format!("map error: {e}"))?;
+    if matches!(kind, maps::MapKind::Colour | maps::MapKind::Normal) {
+        return Err(format!(
+            "map '{}' has no 16-bit grayscale form (choose height, shaded, flow, erosion, deposition, wetness or sediment)",
+            kind.name()
+        ));
+    }
+    let hf = state.height();
+    let (w, h) = (hf.width, hf.height);
+    let bytes = match format.as_str() {
+        "png16" => {
+            let data = maps::map_gray16(hf, kind).map_err(|e| format!("map error: {e}"))?;
+            maps::encode_gray16_be_png(w, h, &data).map_err(|e| format!("PNG error: {e}"))?
+        }
+        "exr16" => terrane_core::interchange::raster_bytes(
+            hf,
+            terrane_core::interchange::RasterFormat::Exr16,
+            kind,
+        )
+        .map_err(|e| format!("EXR error: {e}"))?,
+        other => {
+            return Err(format!(
+                "unknown raster format '{other}' (choose png16 or exr16)"
+            ))
+        }
+    };
+    state.output = bytes;
+    state.last_export_bytes = state.output.len();
+    state.message = format!(
+        "{} {} exported ({}x{}, {} bytes)",
+        format.to_ascii_uppercase(),
+        kind.name(),
+        w,
+        h,
+        state.output.len()
+    );
+    Ok(())
+}
+
+#[no_mangle]
+pub extern "C" fn tw_export_raster() -> u32 {
+    let r = with_state(|s| {
+        let input = read_input(s)?;
+        export_raster(s, &input)
+    });
+    match r {
+        Some(()) => 0,
+        None => 1,
+    }
 }
 
 fn export_mesh_bytes(state: &mut State, input: &Value) -> Result<(), String> {
@@ -612,6 +724,7 @@ fn export_mesh_bytes(state: &mut State, input: &Value) -> Result<(), String> {
         }
         other => return Err(format!("unknown mesh format '{other}' (use obj or stl)")),
     }
+    state.last_export_bytes = state.output.len();
     Ok(())
 }
 
@@ -807,6 +920,7 @@ pub extern "C" fn tw_save_project() -> u32 {
             return Err("no terrain yet: generate one first".to_string());
         }
         let bytes = encode_project(&s.project).map_err(|e| format!("project save failed: {e}"))?;
+        s.last_export_bytes = bytes.len();
         s.output = bytes;
         s.message = format!("Project saved ({} bytes)", s.output.len());
         Ok(())
@@ -822,10 +936,12 @@ pub extern "C" fn tw_load_project() -> u32 {
         let bytes = s.input.clone();
         let project = terrane_core::format::parse_project(&bytes)
             .map_err(|e| format!("project load failed: {e}"))?;
+        guard_import_cells(project.heightfield.cells(), s.last_export_bytes)?;
         s.project = project;
         s.undo.clear();
         s.redo.clear();
         s.ready = true;
+        s.last_export_bytes = 0;
         s.message = format!(
             "Project loaded: {}x{}, schema v2",
             s.height().width,
@@ -833,6 +949,55 @@ pub extern "C" fn tw_load_project() -> u32 {
         );
         Ok(s.stats())
     });
+    finish_json(r)
+}
+
+/// Browser grid range check for imported heightfields (64..=4096 per side).
+fn check_web_heightmap_size(w: usize, h: usize) -> Result<(), String> {
+    if w < MIN_GRID || h < MIN_GRID || w > MAX_GRID || h > MAX_GRID {
+        return Err(format!(
+            "heightfield import refused: {w}x{h} is outside the supported {MIN_GRID}..={MAX_GRID} grid size. The current terrain is unchanged."
+        ));
+    }
+    Ok(())
+}
+
+/// Import a heightfield from raw PNG (16-bit or 8-bit grayscale) or
+/// uncompressed OpenEXR bytes in the input buffer. Checks the browser grid
+/// range (64..=4096 per side) and the resident guard (including the last
+/// export buffer) before the terrain is replaced.
+fn import_heightmap(state: &mut State) -> Result<Value, String> {
+    let bytes = state.input.clone();
+    let kind = if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        "PNG"
+    } else if bytes.starts_with(&[0x76, 0x2F, 0x31, 0x01]) {
+        "EXR"
+    } else {
+        return Err(
+            "heightfield import failed: choose a grayscale PNG (16-bit or 8-bit) or an uncompressed OpenEXR heightmap"
+                .to_string(),
+        );
+    };
+    let hf = terrane_core::interchange::import_heightfield_bytes(&bytes)
+        .map_err(|e| format!("heightfield import failed: {e}"))?;
+    let (w, h) = (hf.width, hf.height);
+    check_web_heightmap_size(w, h)?;
+    guard_import_cells(w * h, state.last_export_bytes)?;
+    let name = hf.meta.name.clone();
+    let cells = hf.cells();
+    state.project = Project::new(hf);
+    state.undo.clear();
+    state.redo.clear();
+    state.stage = None;
+    state.ready = true;
+    state.last_export_bytes = 0;
+    state.message = format!("Heightfield imported from {kind}: {name} ({w}x{h}, {cells} cells)");
+    Ok(state.stats())
+}
+
+#[no_mangle]
+pub extern "C" fn tw_import_heightmap() -> u32 {
+    let r = with_state(import_heightmap);
     finish_json(r)
 }
 
@@ -1126,11 +1291,7 @@ fn decode_session(
     if version == SESSION_VERSION {
         // Part-based files never drop snapshots: refuse a file that holds
         // more than this grid's undo limit instead of trimming it silently.
-        let limit = if w * h > 256 * 256 {
-            MAX_UNDO / 2
-        } else {
-            MAX_UNDO
-        };
+        let limit = undo_limit_for_cells(w * h);
         if undo_lens.len() > limit || redo_lens.len() > limit {
             return Err(format!(
                 "saved session has {} undo and {} redo snapshots, above the limit of {limit} per stack for a {w}x{h} grid",
@@ -1274,6 +1435,7 @@ pub extern "C" fn tw_session_part() -> u32 {
         };
         let bytes = encode_project(project).map_err(|e| format!("session save failed: {e}"))?;
         s.message = format!("Session part {kind}[{index}] ({} bytes)", bytes.len());
+        s.last_export_bytes = bytes.len();
         s.output = bytes;
         Ok(())
     });
@@ -1325,6 +1487,7 @@ pub extern "C" fn tw_session_container_header() -> u32 {
         let grid = (s.height().width, s.height().height);
         let (bytes, _) = build_session_container_header(grid, cur, &undo, &redo, limit)?;
         s.message = format!("Session export header ({} bytes)", bytes.len());
+        s.last_export_bytes = bytes.len();
         s.output = bytes;
         Ok(())
     });
@@ -1503,11 +1666,8 @@ pub extern "C" fn tw_session_commit() -> u32 {
                 ));
             }
         }
-        let limit = if project.heightfield.cells() > 256 * 256 {
-            MAX_UNDO / 2
-        } else {
-            MAX_UNDO
-        };
+        let limit = undo_limit_for_cells(project.heightfield.cells());
+        guard_import_cells(w * h, s.last_export_bytes)?;
         let undo = stage.undo;
         let redo = stage.redo;
         if undo.len() > limit || redo.len() > limit {
@@ -1522,6 +1682,7 @@ pub extern "C" fn tw_session_commit() -> u32 {
         s.project = project;
         s.undo = undo;
         s.redo = redo;
+        s.last_export_bytes = 0;
         for p in std::iter::once(&mut s.project)
             .chain(s.undo.iter_mut())
             .chain(s.redo.iter_mut())
@@ -1607,11 +1768,8 @@ pub extern "C" fn tw_session_load() -> u32 {
         // Decode accepts up to MAX_UNDO steps per stack; trim below to the
         // undo limit of the restored grid.
         let (project, mut undo, mut redo, mut restored) = decode_session(&bytes, MAX_UNDO)?;
-        let limit = if project.heightfield.cells() > 256 * 256 {
-            MAX_UNDO / 2
-        } else {
-            MAX_UNDO
-        };
+        guard_import_cells(project.heightfield.cells(), s.last_export_bytes)?;
+        let limit = undo_limit_for_cells(project.heightfield.cells());
         if undo.len() > limit {
             undo.drain(..undo.len() - limit);
         }
@@ -1625,6 +1783,7 @@ pub extern "C" fn tw_session_load() -> u32 {
         s.project = project;
         s.undo = undo;
         s.redo = redo;
+        s.last_export_bytes = 0;
         s.erosion_run = None;
         s.erosion_thermal = None;
         s.erosion_reports = serde_json::Map::new();
@@ -1988,13 +2147,247 @@ mod tests {
     }
 
     #[test]
-    fn grid_limit_is_2048_and_larger_is_rejected() {
+    fn grid_limit_is_4096_and_larger_is_rejected() {
         let _guard = lock_tests();
         send(r#"{"preset":"alpine","size":2050,"seed":7}"#);
+        assert_eq!(
+            tw_new(),
+            0,
+            "2048-class and above are inside the 4096 limit"
+        );
+        assert_eq!(undo_limit_for_cells(2048 * 2048), 4);
+        assert_eq!(undo_limit_for_cells(4096 * 4096), 1);
+        send(r#"{"preset":"alpine","size":4097,"seed":7}"#);
         assert_eq!(tw_new(), 1);
         assert!(with_state(|s| Ok(s.message.clone()))
             .unwrap()
-            .contains("64..=2048"));
+            .contains("64..=4096"));
+        send(r#"{"preset":"alpine","size":8192,"seed":7}"#);
+        assert_eq!(tw_new(), 1);
+        send(r#"{"preset":"alpine","size":64,"seed":7}"#);
+        assert_eq!(tw_new(), 0);
+        assert_eq!(out()["gridLimit"], json!([64, 4096]));
+        assert_eq!(out()["memoryBudgetBytes"].as_u64().unwrap(), 1024u64 << 20);
+    }
+
+    #[test]
+    fn memory_plan_and_import_guard_count_the_last_export_buffer() {
+        let _guard = lock_tests();
+        // 2048x2048: 480 MiB terrain + undo, 128 MiB copy = 608 MiB. A 300 MiB
+        // export buffer still fits; a 450 MiB buffer (a large session export)
+        // pushes the resident peak over 1 GiB and must be refused.
+        assert_eq!(
+            resident_peak_for_grid(2048 * 2048, 300 << 20),
+            (480 + 128 + 300) << 20
+        );
+        assert!(guard_import_cells(2048 * 2048, 300 << 20).is_ok());
+        let err = guard_import_cells(2048 * 2048, 450 << 20).unwrap_err();
+        assert!(err.contains("import refused"), "{err}");
+        assert!(err.contains("450 MiB last export buffer"), "{err}");
+        // 4096x4096: 768 MiB terrain + 1 undo, 128 MiB copy = 896 MiB; a 64 MiB
+        // EXR buffer fits (960 MiB), a 200 MiB buffer is refused.
+        assert_eq!(
+            resident_peak_for_grid(4096 * 4096, 64 << 20),
+            (768 + 128 + 64) << 20
+        );
+        assert!(guard_import_cells(4096 * 4096, 64 << 20).is_ok());
+        assert!(guard_import_cells(4096 * 4096, 128 << 20).is_ok());
+        assert!(guard_import_cells(4096 * 4096, 200 << 20).is_err());
+        // 8192x8192 can never fit: 1536 MiB for one snapshot alone.
+        assert!(guard_import_cells(8192 * 8192, 0).is_err());
+
+        // End to end through the wasm entry points: a saved 64x64 project is
+        // imported normally, but refused when a full 1 GiB export buffer is
+        // still counted as resident.
+        send(r#"{"preset":"alpine","size":64,"seed":7,"name":"Guard"}"#);
+        assert_eq!(tw_new(), 0);
+        let stats_before = with_state(|s| Ok(s.stats())).unwrap();
+        assert_eq!(stats_before["lastExportBytes"], 0);
+        assert_eq!(tw_save_project(), 0);
+        let project = with_state(|s| Ok(s.output.clone())).unwrap();
+        let stats_after = with_state(|s| Ok(s.stats())).unwrap();
+        assert_eq!(
+            stats_after["lastExportBytes"].as_u64().unwrap() as usize,
+            project.len()
+        );
+        with_state(|s| {
+            s.input = project.clone();
+            Ok(())
+        });
+        assert_eq!(tw_load_project(), 0);
+        with_state(|s| {
+            s.input = project.clone();
+            s.last_export_bytes = GRID_BUDGET_BYTES;
+            Ok(())
+        });
+        assert_eq!(tw_load_project(), 1);
+        let msg = with_state(|s| Ok(s.message.clone())).unwrap();
+        assert!(msg.contains("import refused"), "{msg}");
+        // The current terrain is unchanged after the refusal.
+        assert_eq!(with_state(|s| Ok(s.height().width)).unwrap(), 64);
+    }
+
+    #[test]
+    fn export_raster_writes_png16_and_exr16_for_height_and_erosion() {
+        let _guard = lock_tests();
+        send(r#"{"preset":"alpine","size":64,"seed":7,"name":"Raster"}"#);
+        assert_eq!(tw_new(), 0);
+        // 16-bit height needs no erosion; erosion export before erosion fails.
+        send(r#"{"format":"png16","map":"height"}"#);
+        assert_eq!(tw_export_raster(), 0);
+        let png = with_state(|s| Ok(s.output.clone())).unwrap();
+        assert_eq!(
+            &png[0..8],
+            &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]
+        );
+        // IHDR: width, height, bit depth 16, colour type 0 (grayscale).
+        assert_eq!(u32::from_be_bytes(png[16..20].try_into().unwrap()), 64);
+        assert_eq!(u32::from_be_bytes(png[16..20].try_into().unwrap()), 64);
+        assert_eq!(png[24], 16, "bit depth");
+        assert_eq!(png[25], 0, "grayscale");
+        let msg = with_state(|s| Ok(s.message.clone())).unwrap();
+        assert!(msg.contains("PNG16 height exported"), "{msg}");
+        assert_eq!(
+            with_state(|s| Ok(s.stats())).unwrap()["lastExportBytes"]
+                .as_u64()
+                .unwrap() as usize,
+            png.len()
+        );
+
+        send(r#"{"format":"exr16","map":"height"}"#);
+        assert_eq!(tw_export_raster(), 0);
+        let exr = with_state(|s| Ok(s.output.clone())).unwrap();
+        assert_eq!(&exr[0..4], &[0x76, 0x2f, 0x31, 0x01], "EXR magic");
+        assert_eq!(
+            with_state(|s| Ok(s.stats())).unwrap()["lastExportBytes"]
+                .as_u64()
+                .unwrap() as usize,
+            exr.len()
+        );
+
+        // Erosion maps are refused before erosion, then work after it.
+        send(r#"{"format":"png16","map":"erosion"}"#);
+        assert_eq!(tw_export_raster(), 1);
+        assert!(with_state(|s| Ok(s.message.clone()))
+            .unwrap()
+            .to_lowercase()
+            .contains("erosion"));
+        send(r#"{"hydraulic":{"droplets":3000}}"#);
+        assert_eq!(
+            tw_erode(),
+            0,
+            "{}",
+            with_state(|s| Ok(s.message.clone())).unwrap()
+        );
+        for format in ["png16", "exr16"] {
+            send(&format!(r#"{{"format":"{format}","map":"erosion"}}"#));
+            assert_eq!(
+                tw_export_raster(),
+                0,
+                "{}",
+                with_state(|s| Ok(s.message.clone())).unwrap()
+            );
+            let bytes = with_state(|s| Ok(s.output.clone())).unwrap();
+            if format == "png16" {
+                assert_eq!(bytes[24], 16);
+                assert_eq!(bytes[25], 0);
+            } else {
+                assert_eq!(&bytes[0..4], &[0x76, 0x2f, 0x31, 0x01]);
+            }
+            let msg = with_state(|s| Ok(s.message.clone())).unwrap();
+            assert!(msg.contains("erosion"), "{msg}");
+        }
+        // Colour has no 16-bit grayscale form; unknown formats are refused.
+        send(r#"{"format":"png16","map":"colour"}"#);
+        assert_eq!(tw_export_raster(), 1);
+        send(r#"{"format":"tiff32","map":"height"}"#);
+        assert_eq!(tw_export_raster(), 1);
+    }
+
+    #[test]
+    fn heightmap_import_roundtrips_png16_exr16_and_refuses_bad_inputs() {
+        let _guard = lock_tests();
+        send(r#"{"preset":"alpine","size":64,"seed":7,"name":"Source"}"#);
+        assert_eq!(tw_new(), 0);
+        let src = with_state(|s| Ok(s.height().data.clone())).unwrap();
+        for format in ["png16", "exr16"] {
+            send(&format!(r#"{{"format":"{format}","map":"height"}}"#));
+            assert_eq!(tw_export_raster(), 0, "{format}: {}", message());
+            let bytes = with_state(|s| Ok(s.output.clone())).unwrap();
+            with_state(|s| {
+                s.input = bytes;
+                Ok(())
+            });
+            assert_eq!(tw_import_heightmap(), 0, "{format}: {}", message());
+            let st = out();
+            assert_eq!(
+                (st["width"].as_u64(), st["height"].as_u64()),
+                (Some(64), Some(64))
+            );
+            assert_eq!(st["undo"], 0);
+            assert_eq!(st["lastExportBytes"], 0);
+            let data = with_state(|s| Ok(s.height().data.clone())).unwrap();
+            assert_eq!(data.len(), src.len());
+            if format == "png16" {
+                // PNG16 stores clamp(h)*65535: within one 16-bit step.
+                for (a, b) in data.iter().zip(src.iter()) {
+                    let expected = (b.clamp(0.0, 1.0) * 65535.0).round() / 65535.0;
+                    assert!(
+                        (a - expected).abs() <= 1.0 / 65535.0 + 1e-6,
+                        "{a} vs {expected}"
+                    );
+                }
+            } else {
+                // Half float: relative error stays within 1e-3.
+                let max_rel = data
+                    .iter()
+                    .zip(src.iter())
+                    .map(|(a, b)| (a - b).abs() / b.abs().max(1.0))
+                    .fold(0.0f32, f32::max);
+                assert!(max_rel < 2e-3, "EXR16 import relative error {max_rel}");
+            }
+            let msg = with_state(|s| Ok(s.message.clone())).unwrap();
+            assert!(msg.contains("Heightfield imported"), "{msg}");
+        }
+
+        // Grid range: 32x32 is below and 8192x8192 above the browser range.
+        let err = check_web_heightmap_size(32, 32).unwrap_err();
+        assert!(err.contains("64..=4096"), "{err}");
+        let err = check_web_heightmap_size(8192, 8192).unwrap_err();
+        assert!(err.contains("refused"), "{err}");
+        assert!(check_web_heightmap_size(4096, 4096).is_ok());
+
+        // Garbage bytes are refused and the terrain is unchanged.
+        let before = with_state(|s| Ok(s.height().data.clone())).unwrap();
+        with_state(|s| {
+            s.input = b"not a heightmap".to_vec();
+            Ok(())
+        });
+        assert_eq!(tw_import_heightmap(), 1);
+        assert!(
+            message().contains("heightfield import failed"),
+            "{}",
+            message()
+        );
+        assert_eq!(before, with_state(|s| Ok(s.height().data.clone())).unwrap());
+
+        // The resident guard counts the last export buffer: with a 1 GiB
+        // export buffer resident, an import is refused before staging.
+        send(r#"{"format":"png16","map":"height"}"#);
+        assert_eq!(tw_export_raster(), 0);
+        let bytes = with_state(|s| Ok(s.output.clone())).unwrap();
+        with_state(|s| {
+            s.input = bytes;
+            s.last_export_bytes = GRID_BUDGET_BYTES;
+            Ok(())
+        });
+        assert_eq!(tw_import_heightmap(), 1);
+        let msg = message();
+        assert!(
+            msg.contains("import refused") && msg.contains("last export buffer"),
+            "{msg}"
+        );
+        let _ = before;
     }
 
     fn container_header(sizes: &Value) -> Vec<u8> {

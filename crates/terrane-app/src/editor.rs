@@ -2823,6 +2823,40 @@ impl Editor {
         .map_err(|e| e.to_string())
     }
 
+    /// Import a heightfield from a 16-bit/8-bit grayscale PNG or an
+    /// uncompressed single-channel OpenEXR file, replacing the terrain with a
+    /// fresh project on the imported grid. Returns the new size.
+    pub fn import_heightfield_file(&mut self, path: &Path) -> Result<(usize, usize), String> {
+        let hf = terrane_core::interchange::import_heightfield(path).map_err(|e| e.to_string())?;
+        let (w, h) = (hf.width, hf.height);
+        if !(64..=8192).contains(&w) || !(64..=8192).contains(&h) {
+            return Err(format!(
+                "heightfield {w}x{h} is outside the supported 64..=8192 desktop grid"
+            ));
+        }
+        let project = Project {
+            heightfield: hf,
+            graph: None,
+            masks: Vec::new(),
+            splat: None,
+            textures: Vec::new(),
+            albedo: Default::default(),
+            rivers: Vec::new(),
+            roads: Vec::new(),
+            objects: Vec::new(),
+            materials: Vec::new(),
+            pads: Vec::new(),
+            extra_header: Default::default(),
+        };
+        let mut next = Editor::from_project(project, None);
+        next.next_id = self.next_id;
+        next.theme = self.theme;
+        next.density = self.density;
+        next.status = format!("Imported heightfield {w}x{h} from {}", path.display());
+        *self = next;
+        Ok((w, h))
+    }
+
     /// Export the selected material or map as an 8-bit or 16-bit PNG.
     pub fn export_map_png(&self, path: &Path, bits16: bool) -> Result<(), String> {
         let kind = self.map_view.map_kind();
@@ -2831,6 +2865,31 @@ impl Editor {
         } else {
             maps::save_map_png(&self.heightfield, kind, path, false).map_err(|e| e.to_string())
         }
+    }
+
+    /// Export the selected material or map as an uncompressed 16-bit half
+    /// float OpenEXR (`Exr16`). The same map plane the PNG export uses is
+    /// written, so height and erosion maps export the same data in both
+    /// formats. Returns a short status summary.
+    pub fn export_map_exr(&self, path: &Path) -> Result<String, String> {
+        let kind = self.map_view.map_kind();
+        let info = terrane_core::interchange::write_raster(
+            path,
+            &self.heightfield,
+            terrane_core::interchange::RasterFormat::Exr16,
+            kind,
+            None,
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(format!(
+            "Exported {} map to {} as EXR16 ({} bytes, {} channel{}, {})",
+            kind.name(),
+            path.display(),
+            info.bytes,
+            info.channels,
+            if info.channels == 1 { "" } else { "s" },
+            info.sample
+        ))
     }
 
     /// Render the selected map viewer image as 8-bit RGB or grayscale bytes
@@ -5582,6 +5641,27 @@ mod tests {
         ed.set_map_view(MapView::Height);
         ed.export_map_png(&h16, true).unwrap();
         assert_eq!(std::fs::read(&h16).unwrap()[24], 16);
+
+        // EXR16 export for the height and erosion maps: real file, magic bytes
+        // and nonzero size; a missing erosion map is refused with a message.
+        let hexr = dir.path().join("height.exr");
+        let msg = ed.export_map_exr(&hexr).unwrap();
+        assert!(msg.contains("EXR16"), "{msg}");
+        let bytes = std::fs::read(&hexr).unwrap();
+        assert_eq!(&bytes[..4], &[0x76, 0x2f, 0x31, 0x01], "EXR magic");
+        assert!(bytes.len() > 64, "EXR too small: {}", bytes.len());
+        ed.set_map_view(MapView::Erosion);
+        let eexr = dir.path().join("erosion.exr");
+        ed.export_map_exr(&eexr).unwrap();
+        let ebytes = std::fs::read(&eexr).unwrap();
+        assert_eq!(&ebytes[..4], &[0x76, 0x2f, 0x31, 0x01], "erosion EXR magic");
+        let empty = Editor::new_default();
+        let mut no_maps = empty;
+        no_maps.heightfield.maps = terrane_core::Maps::default();
+        no_maps.set_map_view(MapView::Erosion);
+        assert!(no_maps
+            .export_map_exr(&dir.path().join("missing.exr"))
+            .is_err());
     }
 
     #[test]
@@ -5655,5 +5735,52 @@ mod tests {
             }
             _ => panic!("expected gltf object"),
         }
+    }
+    #[test]
+    fn import_heightfield_roundtrips_png16_and_exr_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ed = Editor::new_default_for_test();
+        // A 64x64 non-flat terrain so the round-trip checks real values.
+        ed.heightfield =
+            terrane_core::heightfield::Heightfield::new(64, 64, 0.5, ed.heightfield.meta.clone())
+                .unwrap();
+        for (i, v) in ed.heightfield.data.iter_mut().enumerate() {
+            *v = (i as f32 / 4096.0).clamp(0.0, 1.0);
+        }
+        let png = dir.path().join("height16.png");
+        let exr = dir.path().join("height16.exr");
+        terrane_core::maps::save_map_png16(
+            &ed.heightfield,
+            terrane_core::maps::MapKind::Height,
+            &png,
+        )
+        .unwrap();
+        terrane_core::interchange::write_raster(
+            &exr,
+            &ed.heightfield,
+            terrane_core::interchange::RasterFormat::Exr16,
+            terrane_core::maps::MapKind::Height,
+            None,
+        )
+        .unwrap();
+        let want = ed.heightfield.data.clone();
+        for (path, tol) in [(png, 1.0 / 65535.0), (exr, 1e-3)] {
+            let (w, h) = ed.import_heightfield_file(&path).unwrap();
+            assert_eq!((w, h), (64, 64));
+            assert_eq!(ed.heightfield.data.len(), want.len());
+            let diff = ed
+                .heightfield
+                .data
+                .iter()
+                .zip(want.iter())
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0f32, f32::max);
+            assert!(diff <= tol, "{}: max diff {diff} > {tol}", path.display());
+            assert!(ed.heightfield.maps.erosion.is_empty());
+            assert!(ed.status.contains("Imported heightfield 64x64"));
+        }
+        let bad = dir.path().join("junk.png");
+        std::fs::write(&bad, b"not a png").unwrap();
+        assert!(ed.import_heightfield_file(&bad).is_err());
     }
 }

@@ -44,12 +44,13 @@ No install, no account, no server: a static site that runs the repository's own
   node-graph panel, thin status bar; on phones the columns stack. See
   [docs/SPECTRUM2.md](../docs/SPECTRUM2.md). `window.__terrane` is the test
   hook the browser check uses.
-- **Grid:** 64×64 to 2048×2048 cells (default 256×256 using 65,536 cells). The
-  core supports up to 8192×8192; the browser caps the grid at 2048×2048 and
-  refuses any request above the 1,024 MiB browser budget from the written
-  memory plan before allocating (4096×4096 needs about 2,048 MiB planned and is
-  refused with a message; `?grid=4096` shows it). Every core call runs in a Web
-  Worker so the page stays responsive.
+- **Grid:** 64×64 to 4096×4096 cells (default 256×256 using 65,536 cells). The
+  core supports up to 8192×8192; the browser ceiling is 4096×4096 with 1 undo
+  step (written plan 896 MiB, leaving 128 MiB for the last export buffer under
+  the 1,024 MiB resident ceiling) and refuses any request above that from the
+  written memory plan before allocating (8192×8192 needs about 3,200 MiB
+  resident and is refused with a message; `?grid=8192` shows it). Every core
+  call runs in a Web Worker so the page stays responsive.
 
 ## What works
 
@@ -68,9 +69,19 @@ No install, no account, no server: a static site that runs the repository's own
   relief, height, normal, colour, flow, sediment, erosion, deposition,
   wetness) in the Map view.
 - **Export:** PNG map (encoded by `terrane-core` from the current grid), PNG
-  viewport snapshot, OBJ and binary STL with a vertex-budget stride, and the
-  `.terrane` project save (schema v2) and open through the core's own project
+  viewport snapshot, 16-bit grayscale PNG and uncompressed half-float OpenEXR
+  of the height and erosion maps (also flow, deposition, wetness, sediment and
+  shaded), OBJ and binary STL with a vertex-budget stride, and the `.terrane`
+  project save (schema v2) and open through the core's own project
   reader/writer.
+- **Import heightmap:** the Generate panel imports a heightfield from a 16-bit
+  or 8-bit grayscale PNG (samples 0–65535 map to 0–1) or an uncompressed
+  single-channel OpenEXR (half or float) through `tw_import_heightmap`. The
+  core reader checks the grid (64–4096 per side) and prices the import against
+  the resident plan, including the last export buffer, before the terrain is
+  replaced; undo/redo are cleared. A height PNG16 or EXR exported here imports
+  back; the browser check round-trips the exported 16-bit height PNG through
+  the file input.
 - **Worker and busy label:** while a core call runs, the busy label shows real
   elapsed time and "running in Web Worker". For erosion it also shows real
   progress from the core: `hydraulic 2,048 / 20,000 droplets (10%)` while waves
@@ -98,11 +109,15 @@ The layers and bytes are read from `crates/terrane-core/src/heightfield.rs`:
   with all five maps**.
 - Each undo/redo step in `terrane-web` is a full `Project` clone (one
   `Heightfield`, with whatever maps it held when the snapshot was taken). The
-  undo limit is 8 steps at 256×256 and below, and 4 steps above 256×256. Undo
-  moves a snapshot to redo and a new edit clears redo, so the stacks hold at
-  most `undoLimit` snapshots in total (4 above 256×256), not 8. (The earlier
-  1.3.0-web.4 plan counted 9 snapshots at 2048² = 864 MiB; that was
-  conservative and is corrected here.)
+  undo limit is 8 steps at 256×256 and below, 4 steps above 256×256 up to
+  2048×2048, and 1 step at 4096×4096. Undo moves a snapshot to redo and a new
+  edit clears redo, so the stacks hold at most `undoLimit` snapshots in total,
+  not 8. (The earlier 1.3.0-web.4 plan counted 9 snapshots at 2048² = 864 MiB;
+  that was conservative and is corrected here.)
+- The last export buffer: the bytes of the last downloaded export (PNG map,
+  viewport PNG, 16-bit PNG/EXR, OBJ/STL, `.terrane` project or `.tses` session)
+  stay resident on the page until the next export replaces them, so they count
+  toward the same ceiling and toward any import that follows.
 - Main-thread copies: the height `Float32Array` (4 bytes/cell), the RGBA map
   raster (4 bytes/cell), and a stride-limited WebGL mesh (160×160 vertices
   solid, 96×96 wireframe, about 2 MB together, independent of grid size).
@@ -119,13 +134,15 @@ Part-based `.tses` files use the **512 MiB** per-slot budget
 (`SESSION_BUDGET_BYTES`).
 
 **Planned worst case** = current project with all five maps + `undoLimit`
-map-bearing snapshots (raw arrays) + the 128 MiB working allowance:
+map-bearing snapshots (raw arrays) + the 128 MiB working allowance + the last
+export buffer still resident:
 
 | Grid | Cells | One project with maps (24 B/cell) | Projects in the worst case | Raw snapshots | + 128 MiB encode copy = planned worst case | Measured wasm peak |
 | --- | --- | --- | --- | --- | --- | --- |
 | 1024×1024 | 1,048,576 | 24 MiB | 5 (undo limit 4) | 120 MiB | 248 MiB | not measured |
 | 2048×2048 | 4,194,304 | 96 MiB | 5 (undo limit 4) | 480 MiB | 608 MiB | **610.8 MiB** (640,483,328 bytes) stored-slot run in 1.3.0-web.10 (also 610.8 MiB in 1.3.0-web.8 and 1.3.0-web.9); 675.1 MiB (707,854,336 bytes) in 1.3.0-web.6 and 1.3.0-web.7; 674.6 MiB in 1.3.0-web.5. `.tses` in 1.3.0-web.10: export 594.8 MiB; fresh-worker import (quoted import figure) **579.6 MiB** (607,715,328 bytes); honest same-session import after recycle 996.3 MiB (1,044,709,376 bytes); idle memory after a recycle 514.7 MiB (539,688,960 bytes). 1.3.0-web.9 had the same three `.tses` figures without recycle; 1.3.0-web.7 export 723.3 MiB and same-worker import 1,044.5 MiB |
-| 4096×4096 | 16,777,216 | 384 MiB | 5 (undo limit 4) | 1,920 MiB | 2,048 MiB | refused before allocation |
+| 4096×4096 | 16,777,216 | 384 MiB | 2 (undo limit 1) | 768 MiB | 896 MiB + last export buffer (≤ 128 MiB) | **65.9 MiB** fresh 4096² generate, **130.0 MiB** after a second 4096² generate, 130.0 MiB peak across a 4096² height PNG16 export (13.1 MiB buffer) — see `docs/MEASUREMENTS.md`; the full 768 MiB all-maps worst case was not exercised |
+| 8192×8192 | 67,108,864 | 1,536 MiB | 2 (undo limit 1) | 3,072 MiB | 3,200 MiB | refused before allocation |
 
 (MiB = 1,048,576 bytes.) These are raw array bytes; the wasm allocator and
 temporary encode/decode copies add overhead.
@@ -242,21 +259,37 @@ of cloning it. In the page, every snapshot part is handed to the worker by
 transfer (`sessionStagePart`) instead of being cloned, and the page drops
 its reference as soon as the part is staged.
 
-**Browser budget and clean refusal:** a grid request is priced with the same
+**Resident ceiling and clean refusal:** a grid request is priced with the same
 formula before any core call (24 bytes/cell × cells × (1 + undoLimit) + 128
-MiB). If the planned worst case is above **1,024 MiB**, the page refuses with a
-visible message, allocates nothing and keeps the current terrain. 2048×2048
-plans 608 MiB and fits; 4096×4096 plans 2,048 MiB and is refused. The core's
-own `MAX_GRID` also stays at 2048. In the check, 4096² is refused in the normal
-browser and under a capped JS heap (`--js-flags=--max-old-space-size=96`,
-reported `jsHeapSizeLimit` 192 MiB): `?grid=4096` shows the refusal, the page
-stays alive and then generates a 128² grid. 4096² was not allocated to see it
-die; the refusal is a pre-flight plan check.
+MiB + last export buffer). If the resident worst case is above **1,024 MiB**,
+the page refuses with a visible message, allocates nothing and keeps the
+current terrain. 2048×2048 plans 608 MiB and fits; 4096×4096 plans 896 MiB
+and fits while the last export buffer is at most 128 MiB (a 4096² 16-bit
+PNG/EXR is 32–64 MiB, and a 4096² `.tses` export is refused by the 512 MiB
+session budget); 8192×8192 plans 3,200 MiB and is refused. The core's own
+`MAX_GRID` is 4096. In the check, `?grid=8192` shows the refusal in the normal
+browser and under a capped JS heap (`--js-flags=--max-old-space-size=96`), and
+the page stays alive and then generates a 128² grid. 8192² is not allocated to
+see it die; the refusal is a pre-flight plan check.
 
-Decision: the browser ceiling is **2048×2048**, and 4096×4096 is refused by
-the plan rather than attempted; 8192×8192 stays closed too. Local slots use a
-512 MiB budget and store snapshots separately; a session over budget is
-refused before encoding and keeps the last saved session (see below).
+**Import guard:** before a `.tses` session import (part-based version 2, grid
+from the header; old version 1, grid from its header when readable) or a
+`.terrane` project open (grid from the project header), the page prices the
+resident worst case for that grid — current terrain and the snapshots the
+import holds, plus the 128 MiB session copy — plus the last export buffer
+still resident. If that is above 1,024 MiB, the import is refused with a clear
+message before anything is staged or decoded, and the current terrain is
+unchanged. Example: importing a 4096² session (768 MiB raw plan + 128 MiB
+session copy = 896 MiB) while a 384 MiB `.tses` export buffer is still resident
+needs 1,280 MiB and is refused; after a small 16-bit PNG export (about 32 MiB)
+the same import needs 928 MiB and fits. The guard uses the same arithmetic as
+the grid plan (`residentImportGuard` in `app.js`). Local slots use a 512 MiB
+budget and store snapshots separately; a session over budget is refused before
+encoding and keeps the last saved session (see below).
+
+Decision: the browser ceiling is **4096×4096 with 1 undo step**, priced by the
+plan with the last export buffer counted toward the 1,024 MiB resident
+ceiling; 8192×8192 stays closed.
 
 ## Local persistence (IndexedDB): named save slots and `.tses` files
 
@@ -363,7 +396,7 @@ Plainly: this browser build does not do the desktop's wgpu offscreen renderer
 and tile farm, node graph editor, masks/splat/material layers, rivers/roads/
 pads/protect masks, mesh objects with CSG, extended erosion processes,
 plugins, EXR/TIFF/GeoTIFF/RAW/glTF export, OBJ/STL/glTF import, native file
-dialogs, prompt plans, CLI or MCP server, grids above 2048×2048 (4096×4096 is
+dialogs, prompt plans, CLI or MCP server, grids above 4096×4096 (8192×8192 is
 refused by the memory plan), wasm threads, a full project library beyond the
 named browser-local slots, or local saves synced between browsers or devices
 (named slots and `.tses` export/import files exist).
@@ -374,13 +407,20 @@ named browser-local slots, or local saves synced between browsers or devices
   stack, textures, rivers, roads, pads, protect masks and mesh objects with CSG.
 - Extended erosion processes (fluvial, coastal, wind, glacial, snow, debris),
   stratification hardness, erosion protection and WASM plugins.
-- EXR, TIFF, GeoTIFF, RAW and glTF/GLB scene export; OBJ/STL/glTF import;
-  native file dialogs; the prompt-to-heightmap plans; the CLI and MCP server.
-- Grids larger than 2048×2048 (the desktop app handles 8192×8192). The memory
-  plan above prices 4096×4096 at 2,048 MiB planned (above the 1,024 MiB
-  budget) and refuses it before allocation; the measured 2048×2048 peak with
-  four map-bearing undo snapshots was 610.8 MiB wasm linear memory (675.1 MiB
-  in 1.3.0-web.6 and 1.3.0-web.7). The quoted `.tses` import peak is the
+- TIFF, GeoTIFF, RAW, still-image and multi-channel EXR export, glTF/GLB
+  scene export; OBJ/STL/glTF import; native file dialogs; the
+  prompt-to-heightmap plans; the CLI and MCP server. The browser does write
+  16-bit grayscale PNG and uncompressed half-float OpenEXR of the height and
+  erosion maps (also flow, deposition, wetness, sediment and shaded) from the
+  Export and Views panels, and imports heightfields from a single-channel
+  grayscale PNG (8/16-bit) or uncompressed EXR heightmap through the Generate
+  panel (not general EXR files with several channels or compression).
+- Grids larger than 4096×4096 (the desktop app handles 8192×8192). The memory
+  plan above prices 8192×8192 at 3,200 MiB resident (above the 1,024 MiB
+  ceiling) and refuses it before allocation; 4096×4096 fits with 1 undo step
+  at 896 MiB planned. The measured 2048×2048 peak with four map-bearing undo
+  snapshots was 610.8 MiB wasm linear memory (675.1 MiB in 1.3.0-web.6 and
+  1.3.0-web.7). The quoted `.tses` import peak is the
   fresh-worker figure, 579.6 MiB (607,715,328 bytes) in 1.3.0-web.9; the
   same-worker export-then-import stress case is 996.3 MiB (1,044,709,376
   bytes), 27.7 MiB under the 1,024 MiB budget (996.3 MiB in 1.3.0-web.8,
@@ -638,12 +678,13 @@ Not tested: a hardware GPU, Firefox, Safari, iOS or a physical phone.
 
 ## Limits stated in the app
 
-- Grid 64–2048; 4096×4096 is refused by the written memory plan (2,048 MiB
-  planned > 1,024 MiB budget) before any allocation. One Web Worker runs the
-  single-threaded wasm core (the worker result: the freeze is gone, wall time
-  unchanged), so the page stays responsive. Erosion progress comes from the
-  core (hydraulic droplets and waves, then the thermal phase); no wasm threads
-  and no grids above 2048.
+- Grid 64–4096. 4096×4096 fits the written memory plan with 1 undo step
+  (896 MiB resident plus the last export buffer, ≤ 128 MiB, under the
+  1,024 MiB ceiling); 8192×8192 is refused by the plan (about 3,200 MiB)
+  before any allocation. One Web Worker runs the single-threaded wasm core
+  (the worker result: the freeze is gone, wall time unchanged), so the page
+  stays responsive. Erosion progress comes from the core (hydraulic droplets
+  and waves, then the thermal phase); no wasm threads and no grids above 4096.
 - Hydraulic and thermal erosion only; no extended processes, stratification,
   protection masks or plugins.
 - No node graph, mask/splat/material editing, rivers, roads, objects or CSG.
@@ -652,8 +693,9 @@ Not tested: a hardware GPU, Firefox, Safari, iOS or a physical phone.
   refused and the last save kept; snapshots stored separately), active slot
   kept, plus part-based `.tses` session export/import (format version 2,
   512 MiB budget; old single-blob version 1 files still import); undo keeps
-  8 steps (4 above 256×256). No full project library with folders/tags
-  and no shared/synced saves between browsers or devices.
+  8 steps at 256×256 and below, 4 up to 2048×2048 and 1 at 4096×4096. No full
+  project library with folders/tags and no shared/synced saves between
+  browsers or devices.
 - Project files hold the heightfield and erosion maps; materials, masks,
   splat, graph, rivers, roads and objects are desktop only.
 

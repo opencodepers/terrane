@@ -48,6 +48,8 @@ enum Command {
     New(NewArgs),
     /// Generate a heightfield from a generator and operations
     Gen(GenArgs),
+    /// Import a heightfield from a 16-bit or 8-bit grayscale PNG or an uncompressed OpenEXR heightmap
+    HeightmapImport(HeightmapImportArgs),
     /// Run hydraulic erosion on a .terrane file
     Erode(ErodeArgs),
     /// Run thermal erosion (talus relaxation)
@@ -2553,6 +2555,34 @@ fn resolve_mask(project: &format::Project, arg: &str) -> Result<Vec<f32>> {
     }
 }
 
+#[derive(Args, Debug)]
+struct HeightmapImportArgs {
+    /// Heightfield file: 16-bit or 8-bit grayscale PNG, or uncompressed OpenEXR heightmap (EXR half or float)
+    #[arg(long)]
+    file: PathBuf,
+    /// Output .terrane file
+    #[arg(long)]
+    out: PathBuf,
+    /// Terrain name (default: output file stem)
+    #[arg(long)]
+    name: Option<String>,
+    /// World size in metres (default 4096)
+    #[arg(long)]
+    world_size: Option<f32>,
+    /// Height scale in metres (default 800)
+    #[arg(long)]
+    height_scale: Option<f32>,
+    /// Sea level in metres (default 0)
+    #[arg(long)]
+    sea_level: Option<f32>,
+    /// Seed stored in project metadata (default 1)
+    #[arg(long)]
+    seed: Option<u64>,
+    /// Print JSON
+    #[arg(long)]
+    json: bool,
+}
+
 fn cmd_new(args: NewArgs) -> Result<Value> {
     let (w, h) = size_of(args.size, args.width, args.height);
     let started = Instant::now();
@@ -2607,6 +2637,52 @@ fn cmd_new(args: NewArgs) -> Result<Value> {
                 .as_ref()
                 .map(|p| format!(", preset {p}"))
                 .unwrap_or_default()
+        );
+    }
+    Ok(value)
+}
+
+fn cmd_heightmap_import(args: HeightmapImportArgs) -> Result<Value> {
+    let started = Instant::now();
+    let bytes = std::fs::read(&args.file)
+        .with_context(|| format!("cannot read heightfield {}", args.file.display()))?;
+    let format_name = if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        "png"
+    } else {
+        "exr"
+    };
+    let mut hf = interchange::import_heightfield(&args.file).map_err(|e| anyhow!("{e}"))?;
+    hf.meta.name = args.name.clone().unwrap_or_else(|| file_stem(&args.out));
+    hf.meta.world_size_m = args.world_size.unwrap_or(4096.0);
+    hf.meta.height_scale_m = args.height_scale.unwrap_or(800.0);
+    hf.meta.sea_level_m = args.sea_level.unwrap_or(0.0);
+    hf.meta.seed = args.seed.unwrap_or(1);
+    hf.meta.validate().map_err(|e| anyhow!("{e}"))?;
+    let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+    let value = save_report(
+        &hf,
+        &args.out,
+        json!({
+            "source": args.file.display().to_string(),
+            "format": format_name,
+            "elapsed_ms": elapsed,
+        }),
+    )?;
+    if !print_enabled() {
+        return Ok(value);
+    }
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&value)?);
+    } else {
+        println!(
+            "Imported {} heightfield {} -> {} ({}x{}, {} bytes) in {:.0} ms",
+            format_name.to_ascii_uppercase(),
+            args.file.display(),
+            args.out.display(),
+            hf.width,
+            hf.height,
+            value["size_bytes"],
+            elapsed
         );
     }
     Ok(value)
@@ -7535,6 +7611,7 @@ fn cmd_tile_render(args: TileRenderArgs) -> Result<Value> {
 fn run(cli: Cli) -> Result<Option<Value>> {
     match cli.command {
         Command::New(a) => Ok(Some(cmd_new(a)?)),
+        Command::HeightmapImport(a) => Ok(Some(cmd_heightmap_import(a)?)),
         Command::Gen(a) => Ok(Some(cmd_gen(a)?)),
         Command::Erode(a) => Ok(Some(cmd_erode(a)?)),
         Command::Thermal(a) => Ok(Some(cmd_thermal(a)?)),
