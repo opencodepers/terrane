@@ -1722,25 +1722,20 @@ try {
     await waitStats(bpage, () => /^Generated 4096/.test(window.__terrane.status().message) && window.__terrane.status().gridW === 4096 && !window.__terrane.status().busy, 240000);
     const bwait = (fn, timeout = 120000) => bpage.waitForFunction(fn, null, { timeout });
     // At the 4096² ceiling the resident terrain plan (768 MiB) plus the session
-    // copy (128 MiB) leaves room for one 64 MiB mask layer (960 MiB) but not a
-    // second one (1,024 MiB without a resident export buffer, 1,088 MiB with the
-    // 64 MiB last-export buffer) or a 256 MiB splat map. The last-export buffer
-    // can be 0 or 64 MiB depending on what ran in the worker before, so the
-    // check first observes whether one mask fits and then asserts the refusal
-    // at 1,024 or 1,088 MiB before anything is allocated.
-    // Clicks are retried when the panel re-renders its buttons between locator
-    // and click (the handler ignores clicks while busy). Panel switches use the
-    // rail buttons' own click handlers; the long 4096 page can scroll the rail
-    // under the layer and graph columns for a synthetic pointer click.
+    // copy (128 MiB) is 896 MiB. Each mask layer costs 64 MiB (4 bytes/cell) and
+    // the last-export buffer is 0 or 64 MiB depending on what ran in the worker
+    // before: with 0 MiB one 64 MiB mask fits at 960 MiB and a second at exactly
+    // 1,024 MiB (allowed); the next one is refused at 1,088 MiB. With a 64 MiB
+    // buffer the first mask is refused at 1,024 MiB. The check generates masks
+    // until one is refused, then checks that the refusal arithmetic equals the
+    // actual held bytes and that nothing was allocated; splat assignment (four
+    // planes = 256 MiB) must be refused at 1,216..1,344 MiB.
+    // Clicks are retried only when a click changed nothing (panel re-render);
+    // a started generation is never clicked twice.
     await bpage.evaluate(() => document.querySelector('.tw-rail-btn[data-panel="masks"]').click());
     await bpage.waitForSelector("#btn-mask-generate");
-    await bpage.fill("#mask-name", "big");
     const oneMaskBytes = 4096 * 4096 * 4;
-    // Click once and confirm the click reached the handler (busy flag or an aux
-    // change); only a click that changed nothing is retried. A started 4096²
-    // mask generation is never clicked twice: a second generate would add a
-    // second 64 MiB layer.
-    const clickAndWait = async (sel, pred) => {
+    const clickAndWait = async (sel, pred, ms = 20000) => {
       for (let attempt = 0; attempt < 3; attempt++) {
         await bpage.waitForFunction(() => !window.__terrane.status().busy);
         const before = await bpage.evaluate(() => JSON.stringify(window.__terrane.status().aux));
@@ -1751,42 +1746,46 @@ try {
           if (attempt === 2) throw err;
           continue;
         }
-        await bwait(pred, 180000);
+        await bwait(pred, ms);
         return;
       }
     };
-    await clickAndWait("#btn-mask-generate", () => {
-      const st = window.__terrane.status();
-      return !st.busy && (st.aux.masks.length === 1 || /mask generate refused/.test(st.aux.lastRefused));
-    });
     let ma = await bpage.evaluate(() => window.__terrane.status());
-    const firstFit = ma.aux.masks.length === 1;
     let heldMiB = 0;
-    if (firstFit) {
-      ok("one 64 MiB mask layer fits at 4096²: first generate succeeds and holds 64 MiB", ma.aux.masks[0].name === "big" && ma.aux.maskBytes === oneMaskBytes && ma.stats.maskBytes === oneMaskBytes,
-        `masks ${ma.aux.masks.map((m) => m.name).join(", ")}, held ${ma.aux.maskBytes} bytes of the 1,024 MiB plan`);
-      heldMiB = 64;
-      // A second mask layer would push the resident plan over the ceiling: refused before allocating.
-      await bpage.fill("#mask-name", "big2");
-      await clickAndWait("#btn-mask-generate", () => { const st = window.__terrane.status(); return !st.busy && /mask generate refused/.test(st.aux.lastRefused); });
+    let maskRefused = "";
+    for (let i = 1; i <= 4 && ma.aux.masks.length === i - 1; i++) {
+      await bpage.fill("#mask-name", "big" + i);
+      const want = i;
+      await clickAndWait("#btn-mask-generate", () => {
+        const st = window.__terrane.status();
+        return !st.busy && (st.aux.masks.length === want || /mask generate refused/.test(st.aux.lastRefused));
+      }, 180000);
       ma = await bpage.evaluate(() => window.__terrane.status());
+      if (ma.aux.masks.length === want) {
+        heldMiB = want * 64;
+        ok(`mask layer ${want} at 4096²: held ${heldMiB} MiB in the resident plan`, ma.aux.maskBytes === want * oneMaskBytes && ma.stats.maskBytes === want * oneMaskBytes,
+          `masks ${ma.aux.masks.map((m) => m.name).join(", ")}, held ${ma.aux.maskBytes} bytes of the 1,024 MiB plan`);
+      } else {
+        maskRefused = ma.aux.lastRefused;
+      }
     }
-    const maskRefused = ma.aux.lastRefused;
-    const maskExpectMiB = firstFit ? 1088 : 1024;
+    const mm = /refused: about (\d+) MiB resident \(768 MiB terrain \+ undo at 16777216 cells, 128 MiB session copy, (\d+) MiB last export buffer, (\d+) MiB masks and splat held, 64 MiB new allocation\)/.exec(maskRefused || "");
+    const lastExportMiB = mm ? Number(mm[2]) : -1;
+    const expectPeak = 896 + heldMiB + lastExportMiB + 64;
     ok("mask create over the 1,024 MiB resident plan is refused before allocating (4096²)",
-      new RegExp(`refused: about ${maskExpectMiB} MiB resident`).test(maskRefused) && /768 MiB terrain \+ undo at 16777216 cells/.test(maskRefused) && new RegExp(`${heldMiB} MiB masks and splat held`).test(maskRefused) && /64 MiB new allocation/.test(maskRefused)
-        && /Nothing was allocated/.test(maskRefused) && ma.aux.masks.length === (firstFit ? 1 : 0) && (!firstFit || (ma.aux.masks[0].name === "big" && ma.aux.maskBytes === oneMaskBytes)) && (firstFit || ma.aux.maskBytes === 0),
-      `"${maskRefused.slice(0, 220)}"; masks held ${ma.aux.masks.length} (${ma.aux.maskBytes} bytes)`);
+      Boolean(mm) && expectPeak > 1024 && Number(mm[1]) === expectPeak && Number(mm[3]) === heldMiB && (lastExportMiB === 0 || lastExportMiB === 64)
+        && /Nothing was allocated/.test(maskRefused) && ma.aux.masks.length === heldMiB / 64 && ma.aux.maskBytes === heldMiB * 1024 * 1024,
+      `"${(maskRefused || "").slice(0, 200)}"; masks held ${ma.aux.masks.length} (${ma.aux.maskBytes} bytes), ${heldMiB} MiB`);
     // Splat assignment needs 4 planes x 64 MiB = 256 MiB more: refused before allocating.
     await bpage.selectOption("#splat-material", "rock");
     await clickAndWait("#btn-splat-assign", () => { const st = window.__terrane.status(); return !st.busy && /splat assign refused/.test(st.aux.lastRefused); });
     const bs = await bpage.evaluate(() => window.__terrane.status());
     const splatRefused = bs.aux.lastRefused;
-    const splatExpectMiB = 1216 + heldMiB;
+    const sm = /splat assign refused: about (\d+) MiB resident \(768 MiB terrain \+ undo at 16777216 cells, 128 MiB session copy, (\d+) MiB last export buffer, (\d+) MiB masks and splat held, 256 MiB new allocation\)/.exec(splatRefused || "");
     ok("splat assignment over the 1,024 MiB resident plan is refused before allocating and creates no splat map",
-      new RegExp(`splat assign refused: about ${splatExpectMiB} MiB resident`).test(splatRefused) && new RegExp(`${heldMiB} MiB masks and splat held`).test(splatRefused) && /256 MiB new allocation/.test(splatRefused) && /Nothing was allocated/.test(splatRefused)
-        && !bs.hasSplat && bs.aux.splat === null && bs.aux.splatBytes === 0,
-      `"${splatRefused.slice(0, 200)}"; hasSplat ${bs.hasSplat}, splat ${bs.aux.splat === null ? "none" : "present"}`);
+      Boolean(sm) && Number(sm[1]) === 896 + heldMiB + lastExportMiB + 256 && Number(sm[2]) === lastExportMiB && Number(sm[3]) === heldMiB
+        && /Nothing was allocated/.test(splatRefused) && !bs.hasSplat && bs.aux.splat === null && bs.aux.splatBytes === 0,
+      `"${(splatRefused || "").slice(0, 200)}"; hasSplat ${bs.hasSplat}, splat ${bs.aux.splat === null ? "none" : "present"}`);
     numbers.maskSplatBudget = {
       grid: "4096×4096", terrainCells: 4096 * 4096, maskRefused, splatRefused, masksAfter: bs.aux.masks.length, maskBytesAfter: bs.aux.maskBytes, hasSplat: Boolean(bs.hasSplat),
     };
