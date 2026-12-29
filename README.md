@@ -12,7 +12,7 @@
 ## Try it in your browser
 
 **Live web app:** <https://opencodepers.github.io/terrane/> — free, no account,
-no install. It runs this repository's own `terrane-core` 1.4.0 compiled to
+no install. It runs this repository's own `terrane-core` 1.5.0 compiled to
 WebAssembly and draws with WebGL 2 (WebGL 1 fallback with
 `?gl=1`): the real generators, hydraulic and thermal erosion, brush edits with
 undo/redo, map layers, mesh views, PNG/OBJ/STL export and `.terrane` project
@@ -25,7 +25,11 @@ save/open. Build steps and the honest missing list: [web/README.md](web/README.m
 `node web/scripts/check-web.mjs` drives headless Chromium with real pointer,
 keyboard and download events at 1440 and 390 px, dark and light, plus WebGL 1.
 `node web/scripts/check-firefox.mjs` runs a separate Playwright Firefox check
-whose result is recorded apart from Chromium in `web/checks/firefox.json`.
+whose result is recorded apart from Chromium in `web/checks/firefox.json`, and
+`node web/scripts/check-webkit.mjs` runs Playwright WebKit (Linux, not Safari)
+into `web/checks/webkit.json`. Platform coverage and untested cases are in
+[docs/PLATFORMS.md](docs/PLATFORMS.md); the local-VM winit/Xvfb limit and the CI
+substitute are in [docs/LOCAL_DEVELOPMENT.md](docs/LOCAL_DEVELOPMENT.md).
 The Spectrum 2 workbench (every primitive, every state, dark and light,
 comfortable and compact) is `web/workbench.html` on web and
 `terrane-app --workbench OUT.png` on desktop; screenshots are in
@@ -40,7 +44,7 @@ OBJ/STL/glTF import, native file dialogs, CLI and MCP server are missing and
 listed in the app's Status dialog. The browser build has masks and splat maps
 (session state), rivers and roads with carved masks saved in `.terrane`,
 folders and tags over its named slots, and a separate Firefox check in CI;
-hardware GPU, Safari, iOS and a physical phone are not tested.
+hardware GPU, Safari on macOS, iOS and a physical phone are not tested; CI runs a Linux Playwright WebKit check (not Safari) whose report is `web/checks/webkit.json`, and `docs/PLATFORMS.md` lists what each CI job proves.
 
 
 ## What it is
@@ -48,6 +52,10 @@ hardware GPU, Safari, iOS and a physical phone are not tested.
 Terrane is a terrain tool in the class of World Machine, Gaea and World Creator,
 built as a native desktop editor, a command line program and a stdio MCP server
 in one Rust workspace of five crates.
+
+Version 1.5.0 is **Browser persistence and platform evidence**: `.terrane` envelope 7 and `.tses` version 3 save masks and splat weights; Terrain-view pointer path editing with snapping, drafts and undo; Windows desktop CI; Playwright WebKit check; desktop and web release 1.5.0.
+
+Version 1.4.0 was **Heightfield and erosion export, larger grids, desktop window tests**.
 
 Version 1.3.0 is **Material layers, protection and glTF scenes**:
 
@@ -287,8 +295,8 @@ Prebuilt archives are on the [Releases page](https://github.com/opencodepers/ter
 | Platform | Asset | Contents |
 | --- | --- | --- |
 | Linux x86_64 | `terrane-v1.3.0-linux-x86_64.tar.gz` | CLI, MCP server, editor |
-| macOS arm64 (Apple silicon) | `terrane-v1.3.0-macos-arm64.tar.gz` | CLI, MCP server, editor |
-| Windows x86_64 | `terrane-v1.3.0-windows-x86_64.zip` | CLI, MCP server, editor |
+| macOS arm64 (Apple silicon) | `terrane-v1.5.0-macos-arm64.tar.gz` | CLI, MCP server, editor |
+| Windows x86_64 | `terrane-v1.5.0-windows-x86_64.zip` | CLI, MCP server, editor |
 | Source | `terrane-v1.3.0-source.tar.gz` | full Rust workspace |
 
 Each archive has a `.sha256` file, and `terrane-v1.3.0-SHA256SUMS.txt` lists all

@@ -299,3 +299,15 @@ web surfaces use the existing S2 primitives and tokens only:
   `docs/measurements/workbench-web-library-{dark,light}-{comfortable,compact}.png`.
 - `check-spectrum2.mjs` scans both new JS files and still requires the 11
   desktop goldens.
+
+## v1.5.0 additions
+
+- Rivers and roads panel (panel id `paths`): new S2 `s2-Switch` "Snap points
+  to the 1/64 grid", draft text ("draft (needs 2 points to carve)") and
+  Carve disabled under 2 points; workbench case "Rivers and roads path editor"
+  refreshed in all four panes (`docs/measurements/workbench-paths-{dark,light}-{comfortable,compact}.png`)
+  and recorded in `docs/DESIGN_AUDIT.md` row 4.
+- Status dialog "Not tested" line names Linux Playwright WebKit as reported
+  separately in `web/checks/webkit.json` and keeps hardware GPU, macOS Safari,
+  iOS and a physical phone as untested. `node web/scripts/check-spectrum2.mjs`
+  passes on the final release branch; generated token files were not edited.
