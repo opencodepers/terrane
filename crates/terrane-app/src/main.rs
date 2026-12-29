@@ -4890,6 +4890,15 @@ fn create_offscreen_target(
     width: u32,
     height: u32,
 ) -> (wgpu::Texture, wgpu::TextureView) {
+    create_offscreen_target_with_format(device, width, height, wgpu::TextureFormat::Rgba8UnormSrgb)
+}
+
+fn create_offscreen_target_with_format(
+    device: &wgpu::Device,
+    width: u32,
+    height: u32,
+    format: wgpu::TextureFormat,
+) -> (wgpu::Texture, wgpu::TextureView) {
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("offscreen target"),
         size: wgpu::Extent3d {
@@ -4900,7 +4909,7 @@ fn create_offscreen_target(
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     });
@@ -7055,7 +7064,7 @@ impl WindowState {
 
     /// Window pixel baseline: after the real winit surface presented a frame,
     /// render the same UI frame (same editor, layout, theme and window size)
-    /// into an offscreen Rgba8UnormSrgb target and read it back, because the
+    /// into an offscreen target in the surface format and read it back, because the
     /// wgpu 0.20 swapchain texture is present-only and cannot be copied.
     fn capture_window_frame(&mut self) {
         let Some(pixel) = &mut self.pixel else {
@@ -7071,7 +7080,11 @@ impl WindowState {
         let result = (|| -> Result<serde_json::Value, String> {
             let width = self.config.width;
             let height = self.config.height;
-            let (target_tex, target_view) = create_offscreen_target(&self.device, width, height);
+            // The UI pipeline is built for the window surface format (Bgra8UnormSrgb
+            // on X11/Vulkan), so the offscreen target must use that same format.
+            let format = self.config.format;
+            let (target_tex, target_view) =
+                create_offscreen_target_with_format(&self.device, width, height, format);
             let mut encoder = self
                 .device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -7099,10 +7112,19 @@ impl WindowState {
                 height,
             );
             self.queue.submit(Some(encoder.finish()));
-            let rgba = read_texture_rgba(&self.device, &self.queue, &target_tex, width, height)?;
+            let mut rgba =
+                read_texture_rgba(&self.device, &self.queue, &target_tex, width, height)?;
+            if format == wgpu::TextureFormat::Bgra8UnormSrgb
+                || format == wgpu::TextureFormat::Bgra8Unorm
+            {
+                for px in rgba.chunks_exact_mut(4) {
+                    px.swap(0, 2);
+                }
+            }
             save_png_rgb(&path, width, height, &rgba)?;
             Ok(json!({
                 "mode": "window-pixel",
+                "format": format!("{:?}", format),
                 "frames": frames,
                 "output": path.display().to_string(),
                 "width": width,
