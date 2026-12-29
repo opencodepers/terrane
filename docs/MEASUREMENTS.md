@@ -31,7 +31,7 @@ The `.terrane` files written were 1,048,777 / 4,194,508 / 16,777,420 /
 the CLI without touching the browser budget because the CLI has no undo stack,
 session copy or wasm copy in memory.
 
-## Web: generation (terrane-core 1.4.0 in a fresh page, custom generator)
+## Web: generation (terrane-core 1.5.0 in a fresh page, custom generator)
 
 | Grid | Peak wasm | Wasm time | Wall time | Notes |
 |---|---:|---:|---:|---|
@@ -101,6 +101,12 @@ Measured in this turn's runs only.
   1024 MiB browser budget. Nothing was allocated." Held masks stayed at one
   layer and no splat map was created by any refused call. The full Web app
   job passed on `82411d4` (123/123 Chromium checks).
+- **Final v1.5.0 web job (CI, GitHub ubuntu-24.04 runner, PR #20 head
+  `4ef5dc0`, headless Chromium with SwiftShader software GL):** passed
+  133/133 checks (`web/checks/report.json` in the `web-checks` artifact), plus
+  Chromium path-edit checks, the 4096² local-save refusal with a mask layer
+  (`session_plan` now prices aux bytes and the encode working copy), Firefox
+  15/15 and WebKit 12/12 in the same job.
 - **Splat PNG export at 256×256 (same run):** RGB8 preview 71,636 bytes
   (IHDR 256×256, depth 8, colour 2); grayscale8 rock plane 42,527 bytes
   (IHDR 256×256, depth 8, colour 0).
@@ -118,3 +124,28 @@ Measured in this turn's runs only.
   is 1440×900 RGB PNG of 558,232 bytes, captured by the first CI run and
   then matched by the compare job on commit `c0c973b`. The local build VM
   cannot run winit under Xvfb (no `/usr/share/X11/xkb`, no root).
+
+## v1.5.0 evidence (CI, 2026-12-29)
+
+- **CI ubuntu-24.04 / ubuntu-latest, software rendering:** the Web app job on
+  PR #19 ran Chromium (SwiftShader software GL), Firefox 162.0.1 headed under
+  Xvfb with llvmpipe (15/15 checks, `web/checks/firefox.json`) and Playwright
+  WebKit 27.2 headed under Xvfb on Linux (not Safari; WebGL 2.0 reported as
+  "Apple GPU", 12/12 checks, `web/checks/webkit.json`). The Linux window pixel
+  job compares the real winit window on lavapipe/llvmpipe. Exact Chromium
+  count for the final release commit is recorded in `docs/releases/v1.5.0.md`
+  and `web/checks/report.json` in the web-checks artifact.
+- **Windows desktop job (`windows-latest`):** builds `terrane-app`,
+  `terrane-cli`, `terrane-mcp`, runs the CPU-only `terrane-app` unit tests
+  (the one GPU offscreen render test is skipped and stays in the Linux job),
+  validates the committed window snapshot PNG format with
+  `crates/terrane-app/tests/pixel_snapshot_format.rs` (1440×900 RGB8, CRCs,
+  full decode) and prints `--version`. It does not compare window pixels on
+  Windows; no GUI interaction or hardware GPU was run there.
+- **Platform cases not tested:** macOS app/tests, iOS, a real phone, a
+  hardware GPU, Safari on macOS/iOS, and real Windows GUI interaction. See
+  `docs/PLATFORMS.md`.
+- **Local VM winit/Xvfb:** the unprivileged chat VM has no
+  `/usr/share/X11/xkb` and no root to install `xkb-data`, so libxkbcommon
+  cannot start a winit window under Xvfb; the CI `Window pixel baseline
+  (Xvfb)` job is the substitute (details in `docs/LOCAL_DEVELOPMENT.md`).

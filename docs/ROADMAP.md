@@ -273,8 +273,13 @@ No feature work on any UI surface until the component workbench exists for that 
 - [x] Browser evidence: separate Playwright Firefox check (`web/scripts/check-firefox.mjs`, report `web/checks/firefox.json`, CI step + `firefox-checks` artifact) recorded apart from Chromium; CI run on `6e4162f`: Firefox 162.0.1 headed under Xvfb with llvmpipe software GL, 15/15 checks passed. Not tested: hardware GPU, Safari, iOS, a physical phone (named in the Status dialog, `web/README.md` and release notes)
 - [x] Batch docs: README, `web/README.md`, ROADMAP, CHANGELOG, MEASUREMENTS, SPECTRUM2, DESIGN_AUDIT, release notes, workbench cases and screenshots for every new UI state
 - [x] Final main `c5203a6` CI: Chromium 123/123, Firefox 15/15 (llvmpipe under Xvfb), window pixel baseline passed; live Pages build `1.3.0-web.14` (core 1.4.0), wasm 1,794,741 bytes, sha256 `e365dfcc4d062926b4a091da278e6e74e7b7016e397bd1d9d798ca61ddbf13fa`
+- [x] Masks and splat maps survive `.terrane` (envelope 7, schema v2) and `.tses` (version 3) with old-record migration, header budget pre-check before allocation, and round-trip tests per format (PR #17)
+- [x] Terrain-view pointer path editing: add/move/delete points, 1/64 snap switch, drafts under 2 points, point-edit undo, real Chromium Terrain-view check asserting carved heights/mask and saved `.terrane` paths (PR #20)
+- [x] Windows desktop CI job on `windows-latest` (build, CPU desktop tests, pixel snapshot PNG format check, `--version`), `docs/PLATFORMS.md` untested platform list, CI triggers ignore docs-only changes (PR #18)
+- [x] Playwright WebKit check beside Chromium and Firefox with named-untested fallback (`web/checks/webkit.json`; CI WebKit 27.2 Linux, WebGL 2, 12/12) and local-VM winit limitation + CI substitute in `docs/LOCAL_DEVELOPMENT.md` (PR #19)
+- [x] Release alignment: desktop/crates/web/Pages at 1.5.0 (core 1.5.0), release notes `docs/releases/v1.5.0.md`, tag `v1.5.0`
 
-## Browser application (shipped web build 1.3.0-web.14; see evidence below)
+## Browser application (shipped web build 1.5.0; see evidence below)
 
 The native desktop application remains the primary full-capability product. A continuously updated browser version is also a product goal, not merely a marketing page or static demo.
 

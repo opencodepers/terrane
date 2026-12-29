@@ -700,7 +700,7 @@ buffer, so WebGL rejected the map draw call. `draw()` now disables attribute
 arrays it does not use before each draw.
 
 Browser evidence: Chromium is checked by `web/scripts/check-web.mjs`
-(123/123 checks passed on final main `c5203a6` in CI, headless Chromium with
+(133/133 checks passed on PR #20 head `4ef5dc0` in CI, headless Chromium with
 SwiftShader software GL; report `web/checks/report.json` in the `web-checks`
 CI artifact).
 Firefox is checked separately by `web/scripts/check-firefox.mjs`; its report is
@@ -762,3 +762,16 @@ Not tested: a hardware GPU, Safari on macOS, iOS or a physical phone.
   Sans 3 / Inter fonts with their OFL files. Primer and Noto were removed.
 - `scripts/build-web.mjs`, `scripts/serve-web.mjs`, `scripts/check-web.mjs`.
 - `checks/` — screenshots and `report.json` from the browser check.
+
+## v1.5.0 web notes
+
+- Build version shown on the site and in `build.json` is `1.5.0` with core
+  `1.5.0`, matching the desktop release and the repository.
+- `.terrane` save/open writes envelope 7 (schema v2) with mask layers and splat
+  weights; `.tses` session export writes container version 3 and reads old v1
+  and v2 files. Both round-trip mask and splat data.
+- Terrain-view pointer path editing adds snapping (1/64 grid), draft state
+  under 2 points and undoable point edits; draft paths stay session-only.
+- Browser evidence: Chromium (SwiftShader), Firefox 162.0.1 (Xvfb + llvmpipe)
+  and Linux Playwright WebKit 27.2 (not Safari) have separate reports under
+  `web/checks/`. See `docs/PLATFORMS.md`.

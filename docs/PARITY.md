@@ -1,6 +1,6 @@
 # Parity checklist
 
-This is the honest feature checklist for Terrane 1.3.0 against the big terrain
+This is the honest feature checklist for Terrane 1.5.0 against the big terrain
 tools (World Machine, Gaea, World Creator) and the EmberGen-style simulation
 expectations users bring to terrain tools. **Yes** means implemented, tested and
 documented in this repository; **No** means not built or not measured, and is
@@ -93,9 +93,7 @@ listed as a known gap. It is not a marketing comparison.
   BIN chunk (`.glb`). It is a static scene export (no animation, skins, cameras
   or lights); import bakes node transforms and ignores materials on imported
   meshes.
-- Project schema v2 and envelope 6 stay unchanged; new metadata lives in
-  additive top-level `materials` and `pads` header fields, piggybacks on
-  existing `splat:<name>` weight planes, and derives the sediment map on load.
+- Project schema v2 is unchanged; envelope 7 (v1.5.0) writes the same schema and makes browser mask layers and splat weights durable in `.terrane` and `.tses` version 3, with old envelopes 1–6 and old `.tses` v1/v2 still read. New metadata lives in additive top-level `materials` and `pads` header fields, uses existing `mask:<name>`/`splat:<name>` planes, and derives the sediment map on load. WebKit is reported from Linux Playwright WebKit, not Safari on macOS or iOS; see `docs/PLATFORMS.md`.
 
 ## Full workflow and surface parity ledger
 

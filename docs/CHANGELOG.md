@@ -2,15 +2,28 @@
 
 ## [Unreleased]
 
-### Added (2026-12-29, web 1.3.0-web.14 line)
+## [1.5.0] and [1.5.0-web] - 2026-12-29
+
+**v1.5.0 release:** desktop and web share version 1.5.0 and core 1.5.0.
+`.terrane` envelope 7 and `.tses` container version 3 persist browser masks
+and splat maps; Terrain-view pointer path editing with snapping and drafts;
+Windows desktop CI; Playwright WebKit evidence; local-VM winit notes.
+
+### Added (2026-12-29, v1.5.0)
 
 - Desktop real-window pixel baseline under Xvfb: `terrane-app --pixel-snapshot PATH` and `crates/terrane-app/tests/window_pixel.rs` compare one frame of the real winit window at 1440×900 with `crates/terrane-app/tests/golden/window-1440x900-dark.png` (tolerance compare; actual/golden/diff artifacts); CI job `Window pixel baseline (Xvfb)` with Xvfb + xkb-data and lavapipe software Vulkan; existing `--smoke` kept. Proven in CI; local VM cannot run winit under Xvfb.
-- Web masks and splat maps: wasm `tw_mask`, `tw_splat`, `tw_export_splat` over terrane-core generators (slope, height, curvature, flow, wetness, noise, painted), ops (invert, blur, erode, dilate, levels, combine), painted dabs, splat weights per material and 8-bit PNG splat export; over-budget operations refused before allocation against the 1,024 MiB resident plan; new Masks and splat panel, workbench case and checks. Masks and splat are browser session state and are not saved in `.terrane`/`.tses`.
+- Web masks and splat maps: wasm `tw_mask`, `tw_splat`, `tw_export_splat` over terrane-core generators (slope, height, curvature, flow, wetness, noise, painted), ops (invert, blur, erode, dilate, levels, combine), painted dabs, splat weights per material and 8-bit PNG splat export; over-budget operations refused before allocation against the 1,024 MiB resident plan; new Masks and splat panel, workbench case and checks. Masks and splat are saved in `.terrane` envelope 7 and `.tses` version 3 since item 1 of v1.5.0 (below).
 - Web rivers and roads: wasm `tw_paths` over `carve_rivers`/`carve_roads`, polyline editing on the viewport (click add, drag move, delete point/path), river and road parameters, carve as one undoable edit, carved-river and road masks, `.terrane` save/open round-trip of paths; new Rivers and roads panel, workbench case and checks.
 - Web project library: folders and tags over named IndexedDB slots, search and filter by name and tag, rename, move between folders, delete inside a folder; old records load unfiled with no tags; 512 MiB per-slot budget unchanged; `web/src/library.js`, `web/scripts/check-library.mjs`, new Project library panel, workbench case and checks.
 - Browser evidence: `web/scripts/check-firefox.mjs` runs Playwright Firefox with its own report `web/checks/firefox.json` and screenshots; CI step in the web job headed under Xvfb with software GL and a separate `firefox-checks` artifact. CI result: Firefox 162.0.1, 15/15 checks, llvmpipe software GL. Status dialog untested list names hardware GPU, Safari, iOS and a physical phone.
 - Docs: README, `web/README.md`, ROADMAP, CHANGELOG, MEASUREMENTS, SPECTRUM2, DESIGN_AUDIT, `docs/releases/web-1.3.0-web.14.md`, `docs/releases/v1.4.0.md` post-tag note.
 
+
+- **Mask and splat persistence (v1.5.0):** browser mask layers and splat weights moved into the shared `Project`; `.terrane` envelope bumped 6 → 7 (schema v2 unchanged), `.tses` container bumped 2 → 3; old envelope 1–6 files and old `.tses` v1/v2 files still open and migrate; header pre-check keeps the 1 GiB budget guard before any allocation on load; mask/splat `.terrane` and `.tses` round-trip tests in core, wasm and browser checks; path edits snapshot for undo; session planning counts mask/splat bytes and refuses a 4096² local slot save with masks before encoding inside the 1,024 MiB memory budget.
+- **Terrain-view pointer paths (v1.5.0):** rivers and roads add/move/delete points with the real pointer on the Terrain view, S2 switch snapping to the 1/64 grid, fewer-than-2-point drafts stay client-only with Carve disabled, point edits are undoable; real Chromium check on the Terrain view asserts carved heights, undo, carved mask and `.terrane` save/reopen paths; workbench paths specimen refreshed.
+- **Version alignment and release (v1.5.0):** desktop and crates at 1.5.0, web build and Pages version 1.5.0, core 1.5.0; release notes for every item since v1.4.0 in `docs/releases/v1.5.0.md`; tag `v1.5.0`.
+- **Windows desktop CI (v1.5.0):** `windows-latest` job builds the desktop binaries, runs CPU desktop tests, validates the window snapshot PNG format (`crates/terrane-app/tests/pixel_snapshot_format.rs`) and runs `--version` checks; `docs/PLATFORMS.md` names the untested platform cases (macOS, iOS, a real phone, hardware GPU, Windows GUI interaction); CI triggers ignore docs-only changes.
+- **WebKit evidence and local-VM notes (v1.5.0):** `web/scripts/check-webkit.mjs` runs Playwright WebKit beside Chromium and Firefox and records `web/checks/webkit.json`; on CI it launched WebKit 27.2 on Linux (not Safari) with WebGL 2 and passed 12/12 checks; if WebKit cannot start or has no WebGL it writes a named untested case instead of a pass. `docs/LOCAL_DEVELOPMENT.md` records the exact local-VM winit/Xvfb failure and the CI substitute.
 
 - Added root `design.md` for the Spectrum 2 visual standard and expanded root `AGENTS.md` into the full engineering contract for terrain correctness, desktop/browser parity, testing, data/security, reliability, performance, accessibility and visual QA.
 
