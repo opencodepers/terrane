@@ -340,6 +340,388 @@ pub fn write_raster_with_normal_strength(
     }
 }
 
+/// Assemble a raster interchange file in memory (no filesystem, used by the
+/// wasm build and other in-memory callers). Supports OpenEXR (16-bit half or
+/// 32-bit float scanlines) and classic TIFF (16-bit unsigned or 32-bit float)
+/// for the maps that [`map_planes`] supports. GeoTIFF-style georeferenced
+/// formats need a file path and are refused here.
+pub fn raster_bytes(hf: &Heightfield, format: RasterFormat, kind: MapKind) -> Result<Vec<u8>> {
+    hf.validate()?;
+    if format.is_georeferenced() {
+        return Err(TerraneError::Invalid(format!(
+            "{} needs georeferencing and a file path; use write_raster instead",
+            format.name()
+        )));
+    }
+    if matches!(format, RasterFormat::Tiff16)
+        && kind != MapKind::Height
+        && kind != MapKind::Shaded
+        && kind != MapKind::Colour
+        && kind != MapKind::Normal
+    {
+        return Err(TerraneError::Invalid(format!(
+            "16-bit TIFF supports height, shaded, colour and normal maps; map '{}' needs tiff32 or exr16/exr32",
+            kind.name()
+        )));
+    }
+    let (channels, planes) = map_planes(hf, kind)?;
+    match format {
+        RasterFormat::Exr16 | RasterFormat::Exr32 => Ok(exr_bytes(
+            hf,
+            kind,
+            &channels,
+            &planes,
+            format == RasterFormat::Exr16,
+            None,
+        )),
+        RasterFormat::Tiff16 | RasterFormat::Tiff32 => tiff_bytes(
+            hf,
+            &channels,
+            &planes,
+            format == RasterFormat::Tiff32,
+            None,
+            kind,
+        ),
+        RasterFormat::GeoTiff16 | RasterFormat::GeoTiff32 => unreachable!(),
+    }
+}
+
+/// Import a heightfield from a 16-bit (or 8-bit) grayscale PNG or from an
+/// uncompressed scanline OpenEXR written by this module.
+///
+/// PNG samples `v` become `v / 65535` (16-bit) or `v / 255` (8-bit). EXR
+/// samples keep their stored value (normalized grid heights; half and float
+/// scanlines are both accepted). Compressed or tiled OpenEXR files are refused
+/// with a clear error: this is a reader for the format Terrane writes, not a
+/// general OpenEXR decoder.
+pub fn import_heightfield(path: &Path) -> Result<Heightfield> {
+    let bytes = std::fs::read(path)?;
+    import_heightfield_bytes(&bytes)
+}
+
+/// Import a heightfield from in-memory PNG or OpenEXR bytes (see
+/// [`import_heightfield`]).
+pub fn import_heightfield_bytes(bytes: &[u8]) -> Result<Heightfield> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return import_png_heightfield(bytes);
+    }
+    if bytes.starts_with(&[0x76, 0x2F, 0x31, 0x01]) {
+        return import_exr_heightfield(bytes);
+    }
+    Err(TerraneError::Invalid(
+        "unrecognized heightfield file: expected a PNG (16-bit or 8-bit grayscale) or an uncompressed OpenEXR written by Terrane".to_string(),
+    ))
+}
+
+fn import_png_heightfield(bytes: &[u8]) -> Result<Heightfield> {
+    let cursor = std::io::Cursor::new(bytes);
+    let mut decoder = png::Decoder::new(cursor);
+    decoder.set_transformations(png::Transformations::IDENTITY);
+    let mut reader = decoder
+        .read_info()
+        .map_err(|e| TerraneError::Invalid(format!("PNG heightfield: {e}")))?;
+    let (width, height, color, depth) = {
+        let info = reader.info();
+        (
+            info.width as usize,
+            info.height as usize,
+            info.color_type,
+            info.bit_depth,
+        )
+    };
+    if color != png::ColorType::Grayscale {
+        return Err(TerraneError::Invalid(format!(
+            "PNG heightfield must be grayscale (colour type 0), found {}",
+            png_color_name(color)
+        )));
+    }
+    if depth != png::BitDepth::Sixteen && depth != png::BitDepth::Eight {
+        return Err(TerraneError::Invalid(format!(
+            "PNG heightfield must be 16-bit or 8-bit grayscale, found {depth:?}"
+        )));
+    }
+    let mut buf = vec![0u8; reader.output_buffer_size()];
+    let out = reader
+        .next_frame(&mut buf)
+        .map_err(|e| TerraneError::Invalid(format!("PNG heightfield: {e}")))?;
+    let data = &buf[..out.buffer_size()];
+    let cells = width
+        .checked_mul(height)
+        .ok_or_else(|| TerraneError::Invalid("grid size overflow".to_string()))?;
+    let mut values = Vec::with_capacity(cells);
+    if depth == png::BitDepth::Sixteen {
+        if data.len() != cells * 2 {
+            return Err(TerraneError::Invalid(format!(
+                "PNG heightfield has {} sample bytes, expected {} for {width}x{height}",
+                data.len(),
+                cells * 2
+            )));
+        }
+        for c in data.chunks_exact(2) {
+            values.push(u16::from_be_bytes([c[0], c[1]]) as f32 / 65535.0);
+        }
+    } else {
+        if data.len() != cells {
+            return Err(TerraneError::Invalid(format!(
+                "PNG heightfield has {} sample bytes, expected {cells} for {width}x{height}",
+                data.len()
+            )));
+        }
+        for &b in data {
+            values.push(b as f32 / 255.0);
+        }
+    }
+    Heightfield::from_data(width, height, values, import_meta(width, height))
+}
+
+fn png_color_name(c: png::ColorType) -> &'static str {
+    match c {
+        png::ColorType::Grayscale => "grayscale",
+        png::ColorType::Rgb => "RGB",
+        png::ColorType::Indexed => "indexed",
+        png::ColorType::GrayscaleAlpha => "grayscale+alpha",
+        png::ColorType::Rgba => "RGBA",
+    }
+}
+
+fn import_meta(width: usize, height: usize) -> crate::Meta {
+    crate::Meta {
+        name: format!("Imported {width}x{height}"),
+        ..crate::Meta::default()
+    }
+}
+
+fn read_cstr<'a>(bytes: &'a [u8], p: &mut usize, what: &str) -> Result<&'a str> {
+    let start = *p;
+    while *p < bytes.len() && bytes[*p] != 0 {
+        *p += 1;
+    }
+    if *p >= bytes.len() {
+        return Err(TerraneError::Invalid(format!(
+            "EXR heightfield is truncated in {what}"
+        )));
+    }
+    let s = std::str::from_utf8(&bytes[start..*p])
+        .map_err(|_| TerraneError::Invalid(format!("EXR heightfield: {what} is not UTF-8")))?;
+    *p += 1;
+    Ok(s)
+}
+
+fn read_i32_at(bytes: &[u8], p: usize, what: &str) -> Result<i32> {
+    bytes
+        .get(p..p + 4)
+        .map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        .ok_or_else(|| TerraneError::Invalid(format!("EXR heightfield is truncated in {what}")))
+}
+
+fn import_exr_heightfield(bytes: &[u8]) -> Result<Heightfield> {
+    if bytes.len() < 8 {
+        return Err(TerraneError::Invalid(
+            "EXR heightfield is truncated".to_string(),
+        ));
+    }
+    let version = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+    if version != 2 {
+        // Byte 0..1: version 2; flags (tiled / long names / multipart /
+        // deep) are refused: Terrane only reads single-part scanline files.
+        return Err(TerraneError::Invalid(format!(
+            "EXR heightfield: unsupported OpenEXR flags/version {version} (only single-part scanline OpenEXR is supported)"
+        )));
+    }
+    let mut p = 8usize;
+    struct Channel {
+        name: String,
+        pixel_type: i32,
+    }
+    let mut channels: Vec<Channel> = Vec::new();
+    let mut compression: Option<u8> = None;
+    let mut window: Option<[i32; 4]> = None;
+    loop {
+        let name = read_cstr(bytes, &mut p, "the header")?.to_string();
+        if name.is_empty() {
+            break;
+        }
+        let ty = read_cstr(bytes, &mut p, "an attribute type")?.to_string();
+        let size = read_i32_at(bytes, p, "an attribute size")?;
+        p += 4;
+        if size < 0 {
+            return Err(TerraneError::Invalid(
+                "EXR heightfield: negative attribute size".to_string(),
+            ));
+        }
+        let end = p
+            .checked_add(size as usize)
+            .filter(|&e| e <= bytes.len())
+            .ok_or_else(|| TerraneError::Invalid("EXR heightfield is truncated".to_string()))?;
+        let value = &bytes[p..end];
+        match (name.as_str(), ty.as_str()) {
+            ("channels", "chlist") => {
+                let mut q = 0usize;
+                loop {
+                    let cname = read_cstr(value, &mut q, "the channel list")?.to_string();
+                    if cname.is_empty() {
+                        break;
+                    }
+                    if q + 16 > value.len() {
+                        return Err(TerraneError::Invalid(
+                            "EXR heightfield is truncated in the channel list".to_string(),
+                        ));
+                    }
+                    let pixel_type =
+                        i32::from_le_bytes([value[q], value[q + 1], value[q + 2], value[q + 3]]);
+                    let xs = i32::from_le_bytes([
+                        value[q + 8],
+                        value[q + 9],
+                        value[q + 10],
+                        value[q + 11],
+                    ]);
+                    let ys = i32::from_le_bytes([
+                        value[q + 12],
+                        value[q + 13],
+                        value[q + 14],
+                        value[q + 15],
+                    ]);
+                    if xs != 1 || ys != 1 {
+                        return Err(TerraneError::Invalid(
+                            "EXR heightfield: subsampled channels are not supported".to_string(),
+                        ));
+                    }
+                    if pixel_type != 0 && pixel_type != 1 && pixel_type != 2 {
+                        return Err(TerraneError::Invalid(format!(
+                            "EXR heightfield: unknown channel pixel type {pixel_type}"
+                        )));
+                    }
+                    channels.push(Channel {
+                        name: cname,
+                        pixel_type,
+                    });
+                    q += 16;
+                }
+                if channels.is_empty() {
+                    return Err(TerraneError::Invalid(
+                        "EXR heightfield has no channels".to_string(),
+                    ));
+                }
+            }
+            ("compression", "compression") => {
+                if value.is_empty() {
+                    return Err(TerraneError::Invalid(
+                        "EXR heightfield: empty compression attribute".to_string(),
+                    ));
+                }
+                compression = Some(value[0]);
+            }
+            ("dataWindow", "box2i") => {
+                if value.len() != 16 {
+                    return Err(TerraneError::Invalid(
+                        "EXR heightfield: bad dataWindow".to_string(),
+                    ));
+                }
+                window = Some([
+                    read_i32_at(value, 0, "dataWindow")?,
+                    read_i32_at(value, 4, "dataWindow")?,
+                    read_i32_at(value, 8, "dataWindow")?,
+                    read_i32_at(value, 12, "dataWindow")?,
+                ]);
+            }
+            _ => {}
+        }
+        p = end;
+    }
+    if compression != Some(0) {
+        return Err(TerraneError::Invalid(format!(
+            "EXR heightfield: compression {compression:?} is not supported (only uncompressed scanlines are read)"
+        )));
+    }
+    let [x_min, y_min, x_max, y_max] = window
+        .ok_or_else(|| TerraneError::Invalid("EXR heightfield: missing dataWindow".to_string()))?;
+    if x_max < x_min || y_max < y_min {
+        return Err(TerraneError::Invalid(
+            "EXR heightfield: empty dataWindow".to_string(),
+        ));
+    }
+    let width = (x_max - x_min + 1) as usize;
+    let height = (y_max - y_min + 1) as usize;
+    // The height channel is "Y" when present, otherwise the only channel.
+    let target = if channels.len() == 1 {
+        0
+    } else {
+        channels.iter().position(|c| c.name == "Y").ok_or_else(|| {
+            TerraneError::Invalid(
+                "EXR heightfield: multi-channel file has no Y height channel".to_string(),
+            )
+        })?
+    };
+    let sample_bytes: Vec<usize> = channels
+        .iter()
+        .map(|c| match c.pixel_type {
+            1 => 2,
+            2 => 4,
+            _ => 4,
+        })
+        .collect();
+    let row_bytes: usize = sample_bytes.iter().sum::<usize>() * width;
+    let mut data = vec![f32::INFINITY; width * height];
+    for row in 0..height {
+        let off_pos = p + row * 8;
+        let off = bytes
+            .get(off_pos..off_pos + 8)
+            .map(|b| u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]))
+            .ok_or_else(|| {
+                TerraneError::Invalid(
+                    "EXR heightfield is truncated in the scanline offset table".to_string(),
+                )
+            })? as usize;
+        if off + 8 > bytes.len() {
+            return Err(TerraneError::Invalid(
+                "EXR heightfield: scanline offset out of range".to_string(),
+            ));
+        }
+        let y = read_i32_at(bytes, off, "a scanline header")?;
+        let data_size = read_i32_at(bytes, off + 4, "a scanline header")?;
+        if data_size < 0 || data_size as usize != row_bytes {
+            return Err(TerraneError::Invalid(format!(
+                "EXR heightfield: scanline {row} has {data_size} data bytes, expected {row_bytes}"
+            )));
+        }
+        let mut q = off + 8;
+        if q + row_bytes > bytes.len() {
+            return Err(TerraneError::Invalid(
+                "EXR heightfield is truncated in scanline data".to_string(),
+            ));
+        }
+        let out_row = (y - y_min) as isize;
+        if out_row < 0 || out_row as usize >= height {
+            return Err(TerraneError::Invalid(format!(
+                "EXR heightfield: scanline y={y} is outside dataWindow"
+            )));
+        }
+        let out_row = out_row as usize;
+        for (ci, ch) in channels.iter().enumerate() {
+            let sb = sample_bytes[ci];
+            if ci == target {
+                for x in 0..width {
+                    let at = q + x * sb;
+                    let v = if ch.pixel_type == 1 {
+                        let bits = u16::from_le_bytes([bytes[at], bytes[at + 1]]);
+                        f16_to_f32(bits)
+                    } else {
+                        f32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+                    };
+                    data[out_row * width + x] = v;
+                }
+            }
+            q += sb * width;
+        }
+    }
+    if let Some((i, v)) = data.iter().enumerate().find(|(_, v)| !v.is_finite()) {
+        return Err(TerraneError::Invalid(format!(
+            "EXR heightfield: height at index {i} is not finite ({v})"
+        )));
+    }
+    Heightfield::from_data(width, height, data, import_meta(width, height))
+}
+
 /// Convert an IEEE 754 f32 to IEEE 754 binary16 (half) bits, round to nearest
 /// even.
 pub fn f32_to_f16(v: f32) -> u16 {
@@ -501,6 +883,23 @@ fn write_exr(
     half: bool,
     georef: Option<&GeoRef>,
 ) -> Result<u64> {
+    let out = exr_bytes(hf, kind, channels, planes, half, georef);
+    let file = File::create(path)?;
+    let mut w = BufWriter::with_capacity(1 << 20, file);
+    w.write_all(&out)?;
+    w.flush()?;
+    Ok(out.len() as u64)
+}
+
+/// Assemble an uncompressed scanline OpenEXR file in memory.
+fn exr_bytes(
+    hf: &Heightfield,
+    kind: MapKind,
+    channels: &[&'static str],
+    planes: &[Vec<f32>],
+    half: bool,
+    georef: Option<&GeoRef>,
+) -> Vec<u8> {
     let header = exr_header(hf, channels, half, kind, georef);
     let samples = if half { 2usize } else { 4 };
     let row_bytes = hf.width * channels.len() * samples;
@@ -542,11 +941,7 @@ fn write_exr(
             out.push(0);
         }
     }
-    let file = File::create(path)?;
-    let mut w = BufWriter::with_capacity(1 << 20, file);
-    w.write_all(&out)?;
-    w.flush()?;
-    Ok(out.len() as u64)
+    out
 }
 
 const TIFF_SHORT: u16 = 3;
@@ -593,6 +988,23 @@ fn write_tiff(
     georef: Option<&GeoRef>,
     kind: MapKind,
 ) -> Result<u64> {
+    let out = tiff_bytes(hf, channels, planes, float, georef, kind)?;
+    let file = File::create(path)?;
+    let mut wtr = BufWriter::with_capacity(1 << 20, file);
+    wtr.write_all(&out)?;
+    wtr.flush()?;
+    Ok(out.len() as u64)
+}
+
+/// Assemble an uncompressed little-endian classic TIFF in memory.
+fn tiff_bytes(
+    hf: &Heightfield,
+    channels: &[&'static str],
+    planes: &[Vec<f32>],
+    float: bool,
+    georef: Option<&GeoRef>,
+    kind: MapKind,
+) -> Result<Vec<u8>> {
     let w = hf.width;
     let h = hf.height;
     let samples = if channels.len() == 3 {
@@ -776,11 +1188,7 @@ fn write_tiff(
         };
         out[base + 8..base + 12].copy_from_slice(&value_bytes);
     }
-    let file = File::create(path)?;
-    let mut wtr = BufWriter::with_capacity(1 << 20, file);
-    wtr.write_all(&out)?;
-    wtr.flush()?;
-    Ok(out.len() as u64)
+    Ok(out)
 }
 
 fn align_even(v: usize) -> usize {

@@ -3120,3 +3120,41 @@ fn gltf_and_glb_export_scene_and_object_import_tools() {
         .unwrap()
         .contains("no triangle"));
 }
+
+#[test]
+fn export_png16_and_exr16_height_and_erosion_via_mcp() {
+    let dir = tempdir().unwrap();
+    let input = dir.path().join("in.terrane");
+    tool_json(
+        "terrane_generate",
+        json!({"out": input, "size": 32, "seed": 7}),
+    );
+    let eroded = dir.path().join("eroded.terrane");
+    tool_json(
+        "terrane_erode",
+        json!({"input": input, "output": eroded, "droplets": 2000}),
+    );
+    for format in ["png16", "exr16"] {
+        for map in ["height", "erosion"] {
+            let ext = if format == "png16" { "png" } else { "exr" };
+            let out = dir.path().join(format!("{map}.{ext}"));
+            let v = tool_json(
+                "terrane_export",
+                json!({"input": eroded, "output": out, "format": format, "map": map}),
+            );
+            assert_eq!(v["map"], map, "{format} {map}");
+            assert!(v["bytes"].as_u64().unwrap() > 100, "{format} {map}");
+            let bytes = std::fs::read(&out).unwrap();
+            if format == "png16" {
+                assert_eq!(
+                    &bytes[0..8],
+                    &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]
+                );
+                assert_eq!(bytes[24], 16, "bit depth ({map})");
+                assert_eq!(bytes[25], 0, "grayscale ({map})");
+            } else {
+                assert_eq!(&bytes[0..4], &[0x76, 0x2f, 0x31, 0x01], "EXR magic ({map})");
+            }
+        }
+    }
+}
