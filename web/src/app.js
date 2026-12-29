@@ -3857,7 +3857,8 @@ window.__terrane = {
       const y0 = (h - side) / 2;
       return { x: rect.left + u * side, y: rect.top + y0 + v * side };
     }
-    return { x: rect.left + rect.width * 0.5, y: rect.top + rect.height * 0.5 };
+    const pt = projectTerrainPoint(u, v);
+    return { x: rect.left + pt.x, y: rect.top + pt.y };
   },
 };
 

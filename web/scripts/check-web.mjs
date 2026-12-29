@@ -1940,6 +1940,116 @@ try {
     await rpCtx.close();
   }
 
+  // ---------------------------------- Terrain view pointer paths, snap, draft, undo
+  section("Terrain view pointer paths: add/move/delete, snapping, draft, undo, carve, .terrane save");
+  {
+    const tpErrors = [];
+    const { context: tpCtx, page: tp } = await boot(browser, base, { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 }, tpErrors);
+    await tp.click('.tw-rail-btn[data-panel="paths"]');
+    await tp.click('.tw-view-tab[data-view="terrain"]');
+    await tp.waitForTimeout(400);
+    const tpStatus = () => tp.evaluate(() => window.__terrane.status());
+    const tpIdle = async (ms = 250) => { await tp.waitForTimeout(ms); await tp.waitForFunction(() => !window.__terrane.status().busy); };
+    const tpPoint = async (u, v) => tp.evaluate(([u, v]) => window.__terrane.viewportPoint(u, v), [u, v]);
+    const tpClick = async (u, v) => {
+      const pt = await tpPoint(u, v);
+      await tp.mouse.move(pt.x, pt.y);
+      await tp.mouse.click(pt.x, pt.y);
+      await tpIdle(220);
+    };
+    let rs = await tpStatus();
+    ok("terrain view is active for pointer path editing", rs.view === "terrain" && rs.panel === "paths", `view ${rs.view}, panel ${rs.panel}`);
+    // Snap on first, then build a draft: one point stays client-side and cannot carve.
+    await tp.check("#path-snap");
+    await tp.waitForTimeout(150);
+    await tp.click("#btn-path-new");
+    await tpIdle(150);
+    await tpClick(0.30, 0.30);
+    rs = await tpStatus();
+    const draftPanel = await tp.locator("#path-points").innerText();
+    const carveDisabled = await tp.locator("#btn-carve-rivers").isDisabled();
+    ok("a 1-point river on the Terrain view stays a draft: client-side only, panel says draft, carve disabled",
+      rs.paths.rivers.length === 1 && rs.paths.rivers[0].points.length === 1 && rs.paths.draft === true && rs.stats.riverCount === 0
+        && /draft/i.test(draftPanel) && carveDisabled,
+      `client rivers ${rs.paths.rivers.length}, points ${rs.paths.rivers[0].points.length}, worker riverCount ${rs.stats.riverCount}, panel "${draftPanel}", carve disabled ${carveDisabled}`);
+    // Snapping: two more clicks land on the 1/64 grid and complete the path.
+    await tpClick(0.63, 0.52);
+    await tpClick(0.80, 0.35);
+    rs = await tpStatus();
+    const grid = 1 / 64;
+    const onGrid = (pt) => Math.abs(pt[0] * 64 - Math.round(pt[0] * 64)) < 1e-9 && Math.abs(pt[1] * 64 - Math.round(pt[1] * 64)) < 1e-9;
+    let pts = rs.paths.rivers[0].points;
+    const snappedPanel = await tp.locator("#path-points").innerText();
+    ok("snap switch makes Terrain view clicks land on the 1/64 grid, turns the draft into a complete path and enables carving",
+      pts.length === 3 && pts.every(onGrid) && rs.paths.draft === false && rs.paths.snap === true
+        && /snap 1\/64/.test(snappedPanel) && !(await tp.locator("#btn-carve-rivers").isDisabled()),
+      `points ${pts.map((p) => `${p[0].toFixed(4)},${p[1].toFixed(4)}`).join(" → ")}; grid step ${grid}; panel "${snappedPanel}"`);
+    // Real pointer drag moves the middle point; it stays snapped.
+    const from = await tpPoint(pts[1][0], pts[1][1]);
+    const to = await tpPoint(0.55, 0.42);
+    await tp.mouse.move(from.x, from.y);
+    await tp.mouse.down();
+    await tp.mouse.move((from.x + to.x) / 2, (from.y + to.y) / 2, { steps: 5 });
+    await tp.mouse.move(to.x, to.y, { steps: 5 });
+    await tp.mouse.up();
+    await tpIdle(350);
+    rs = await tpStatus();
+    const movedPt = rs.paths.rivers[0].points[1];
+    const movedOk = Math.abs(movedPt[0] - pts[1][0]) > 0.02 || Math.abs(movedPt[1] - pts[1][1]) > 0.02;
+    ok("dragging a point on the Terrain view moves it on the shared primitives editor and keeps it on the snap grid",
+      movedOk && onGrid(movedPt) && rs.paths.rivers[0].points.length === 3,
+      `middle point ${pts[1].map((n) => n.toFixed(4)).join(",")} → ${movedPt.map((n) => n.toFixed(4)).join(",")}`);
+    // Undo restores the moved point (worker path-edit snapshot).
+    await tp.click("#tb-undo");
+    await tpIdle(400);
+    rs = await tpStatus();
+    const undonePt = rs.paths.rivers[0].points[1];
+    ok("Undo restores the moved river point on the Terrain view", Math.abs(undonePt[0] - pts[1][0]) < 1e-3 && Math.abs(undonePt[1] - pts[1][1]) < 1e-3,
+      `point after undo ${undonePt.map((n) => n.toFixed(4)).join(",")}, expected ${pts[1].map((n) => n.toFixed(4)).join(",")}`);
+    // Select and delete point 0 with the pointer + button.
+    const p0 = await tpPoint(pts[0][0], pts[0][1]);
+    await tp.mouse.click(p0.x, p0.y);
+    await tpIdle(220);
+    const sel = (await tpStatus()).paths.selectedPoint;
+    await tp.click("#btn-path-delete-point");
+    await tpIdle(350);
+    rs = await tpStatus();
+    ok("selecting and deleting a point on the Terrain view leaves the other two points", sel === 0 && rs.paths.rivers[0].points.length === 2,
+      `selected ${sel}, ${rs.paths.rivers[0].points.length} points left, riverCount ${rs.stats.riverCount}`);
+    // Carve from the Terrain view and assert the carved result and mask.
+    const hBefore = await tp.evaluate(() => window.__terrane.heightSum());
+    await tp.click("#btn-carve-rivers");
+    await tp.waitForFunction(() => /Rivers carved/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 30000 });
+    await tpIdle(350);
+    rs = await tpStatus();
+    const hAfter = await tp.evaluate(() => window.__terrane.heightSum());
+    const tpReport = await tp.locator("#path-report").innerText();
+    ok("carving the Terrain-view pointer path changes heights and stores the river-carved mask",
+      Math.abs(hAfter - hBefore) > 0.001 && rs.paths.masks.includes("river-carved") && rs.stats.undo >= 1 && /cells carved/.test(tpReport),
+      `height sum ${hBefore.toFixed(2)} → ${hAfter.toFixed(2)}, undo ${rs.stats.undo}, ${tpReport.slice(0, 80)}`);
+    // Save .terrane, clear by regenerating, reopen: same 2 snapped points and carved mask.
+    const savedPts = rs.paths.rivers[0].points.map((p) => [...p]);
+    const tpDl = await grabDownload(tp, () => tp.click("#tb-save"), 120000);
+    await tp.click('.tw-rail-btn[data-panel="generate"]');
+    await tpIdle(300);
+    await tp.click("#btn-generate");
+    await waitStats(tp, () => /^Generated 256/.test(window.__terrane.status().message) && !window.__terrane.status().busy, 90000);
+    const cleared = (await tpStatus()).paths.rivers.length === 0;
+    await tp.setInputFiles("#file-open", tpDl.path);
+    await waitStats(tp, () => /^Opened /.test(window.__terrane.status().message) && !window.__terrane.status().busy, 60000);
+    await tpIdle(400);
+    rs = await tpStatus();
+    const rr = rs.paths.rivers[0];
+    const same = rr && rr.points.length === savedPts.length && rr.points.every((p, i) => Math.abs(p[0] - savedPts[i][0]) < 1e-3 && Math.abs(p[1] - savedPts[i][1]) < 1e-3);
+    ok("saved .terrane keeps the Terrain-view snapped river path points and the carved mask through regenerate + open",
+      cleared && same && rs.paths.masks.includes("river-carved"),
+      `cleared on generate ${cleared}; restored ${rr ? rr.points.map((p) => p.map((n) => n.toFixed(4)).join(",")).join(" → ") : "no river"}, masks ${rs.paths.masks.join(", ")}`);
+    await tp.screenshot({ path: path.join(CHECKS, "desktop-paths-terrain-1440.png") });
+    ok("terrain view pointer paths page has no console errors", tpErrors.length === 0, tpErrors.join(" | ").slice(0, 220));
+    numbers.pathsTerrain = { points: savedPts.length, snap: true, savedBytes: tpDl.buf.length };
+    await tpCtx.close();
+  }
+
   // ------------------------------------------------------------------ WebGL 1
   section("WebGL 1 fallback (?gl=1)");
   const gErrors = [];
