@@ -4920,6 +4920,7 @@ struct Args {
     bench_preview: bool,
     frames: u32,
     smoke: bool,
+    pixel_snapshot: Option<PathBuf>,
     select: Option<String>,
     tool: Option<String>,
     view: Option<String>,
@@ -4962,6 +4963,7 @@ fn parse_args_from(argv: &[String]) -> Result<Args, String> {
         bench_preview: false,
         frames: 6,
         smoke: false,
+        pixel_snapshot: None,
         select: None,
         tool: None,
         view: None,
@@ -5032,6 +5034,11 @@ fn parse_args_from(argv: &[String]) -> Result<Args, String> {
                     .map_err(|_| "--frames must be a positive integer")?
             }
             "--smoke" => args.smoke = true,
+            "--pixel-snapshot" => {
+                args.pixel_snapshot = Some(PathBuf::from(
+                    it.next().ok_or("--pixel-snapshot needs a path")?,
+                ))
+            }
             "--workbench" => args.workbench = true,
             "--density" => {
                 let v = it.next().ok_or("--density needs comfortable or compact")?;
@@ -5548,6 +5555,12 @@ struct SmokeState {
     done: bool,
 }
 
+struct PixelState {
+    frames: u32,
+    target: u32,
+    path: PathBuf,
+}
+
 struct WindowState {
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
@@ -5570,6 +5583,8 @@ struct WindowState {
     adapter_name: String,
     backend_name: String,
     smoke: Option<SmokeState>,
+    pixel: Option<PixelState>,
+    pixel_result: Option<serde_json::Value>,
     scale: f32,
     logical_size: (f32, f32),
 }
@@ -7033,6 +7048,80 @@ impl WindowState {
         );
         self.queue.submit(Some(encoder.finish()));
         frame.present();
+        if self.pixel.is_some() {
+            self.capture_window_frame();
+        }
+    }
+
+    /// Window pixel baseline: after the real winit surface presented a frame,
+    /// render the same UI frame (same editor, layout, theme and window size)
+    /// into an offscreen Rgba8UnormSrgb target and read it back, because the
+    /// wgpu 0.20 swapchain texture is present-only and cannot be copied.
+    fn capture_window_frame(&mut self) {
+        let Some(pixel) = &mut self.pixel else {
+            return;
+        };
+        pixel.frames += 1;
+        if pixel.frames < pixel.target {
+            self.window.request_redraw();
+            return;
+        }
+        let path = pixel.path.clone();
+        let frames = pixel.frames;
+        let result = (|| -> Result<serde_json::Value, String> {
+            let width = self.config.width;
+            let height = self.config.height;
+            let (target_tex, target_view) = create_offscreen_target(&self.device, width, height);
+            let mut encoder = self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("window pixel encoder"),
+                });
+            let l = layout(self.logical_size.0, self.logical_size.1);
+            render_frame(
+                &self.device,
+                &self.queue,
+                &mut self.ui,
+                &mut self.terrain,
+                &self.editor,
+                &l,
+                self.scale,
+                1.0,
+                self.graph_pan,
+                None,
+                &DragState::None,
+                self.modal.as_ref(),
+                &mut self.last_uploaded_rev,
+                &mut self.thumb_key,
+                &mut encoder,
+                &target_view,
+                width,
+                height,
+            );
+            self.queue.submit(Some(encoder.finish()));
+            let rgba = read_texture_rgba(&self.device, &self.queue, &target_tex, width, height)?;
+            save_png_rgb(&path, width, height, &rgba)?;
+            Ok(json!({
+                "mode": "window-pixel",
+                "frames": frames,
+                "output": path.display().to_string(),
+                "width": width,
+                "height": height,
+                "logical_width": self.logical_size.0,
+                "logical_height": self.logical_size.1,
+                "scale": self.scale,
+                "theme": self.editor.theme.as_str(),
+                "adapter": self.adapter_name,
+                "backend": self.backend_name,
+                "ok": true,
+            }))
+        })();
+        let result = match result {
+            Ok(v) => v,
+            Err(e) => json!({ "mode": "window-pixel", "ok": false, "error": e }),
+        };
+        self.pixel_result = Some(result);
+        self.window.request_redraw();
     }
 }
 
@@ -7040,6 +7129,7 @@ struct App {
     state: Option<WindowState>,
     args: Args,
     smoke_result: Option<serde_json::Value>,
+    pixel_result: Option<serde_json::Value>,
 }
 
 impl ApplicationHandler for App {
@@ -7145,6 +7235,11 @@ impl ApplicationHandler for App {
         } else {
             None
         };
+        let pixel = self.args.pixel_snapshot.as_ref().map(|path| PixelState {
+            frames: 0,
+            target: self.args.frames.max(3),
+            path: path.clone(),
+        });
         let preview_scale = if self.args.smoke { 0.5 } else { 1.0 };
         let refine_stage = 2;
         let initial_modal = match &self.args.modal {
@@ -7180,6 +7275,8 @@ impl ApplicationHandler for App {
             adapter_name: info.name.clone(),
             backend_name: format!("{:?}", info.backend),
             smoke,
+            pixel,
+            pixel_result: None,
             scale,
             logical_size,
         });
@@ -7221,6 +7318,11 @@ impl ApplicationHandler for App {
             }
             WindowEvent::RedrawRequested => {
                 state.render();
+                if let Some(result) = state.pixel_result.take() {
+                    self.pixel_result = Some(result);
+                    event_loop.exit();
+                    return;
+                }
                 if let Some(smoke) = &mut state.smoke {
                     smoke.frames += 1;
                     if smoke.frames == 1 {
@@ -7325,7 +7427,7 @@ impl ApplicationHandler for App {
         let Some(state) = &mut self.state else {
             return;
         };
-        if state.smoke.is_some() {
+        if state.smoke.is_some() || state.pixel.is_some() {
             return;
         }
         if state.refine_stage < 2 {
@@ -7352,7 +7454,7 @@ Usage:\n  terrane-app [options]\n\n\
 Options:\n  --open PATH          Open a .terrane project at startup\n  --width N            Window or snapshot width (default {DEFAULT_W})\n  --height N           Window or snapshot height (default {DEFAULT_H})\n  --backend NAME       auto, vulkan or gl (default auto)\n  --theme NAME         light or dark Spectrum 2 UI theme (default dark)\n  --snapshot PATH      Render the editor UI offscreen to a PNG and exit
   --render-out PATH    Headless: render the project terrain to a PNG and exit (size from --width/--height)
   --export-obj PATH    Headless: export the project terrain (and objects) as OBJ and exit
-  --max-vertices N     Vertex budget for --export-obj (default 750000)\n  --select ID          Select a graph node in snapshot mode\n  --tool NAME          orbit, raise, lower, smooth, flatten, mask, splat, river, road, object or protect\n  --view NAME          terrain, mask, splat, texture, river, road or objects viewport view\n  --mask-name NAME     Active mask layer for mask view and painting\n  --material NAME      Active splat material for assignment and painting\n  --colour-layer NAME  Active albedo layer in the Colour panel (Texture view)\n  --select-object NAME Select a mesh object and show its viewport outline\n  --objects-panel      Show the Objects panel in the left panel (snapshot or window)\n  --materials-panel    Show the Material layers panel in the left panel\n  --select-material NAME Select a material layer for the Material layers panel\n  --map-panel          Show the Map viewer panel (flow, sediment, erosion, deposition, wetness, normal, height, shaded)\n  --map-view NAME      Map shown in the Map viewer (default flow)\n  --modal NAME         Open a path dialog in snapshot or window mode: open, save, import-obj, import-stl, import-gltf, export-gltf, export-glb, import-river, export-map, export-map16, export-map-exr, render or export-obj\n  --prompt-panel       Show the Prompt panel in the left panel (snapshot or window)\n  --prompt TEXT        Type TEXT in the Prompt panel and propose a plan (offline by default)\n  --prompt-seed N      Seed for the Prompt proposal (default 7)\n  --prompt-model-endpoint URL  Explicit loopback OpenAI-compatible endpoint for the Prompt panel\n  --prompt-model NAME  Model name sent to the Prompt endpoint (default local-model)\n  --bench-preview      Benchmark the offscreen preview path and exit\n  --frames N           Frame count for --smoke or --bench-preview\n  --smoke              Open the window, render a few frames, test brush/undo, exit\n  --version            Print the version\n  --help               Print this help\n\n\
+  --max-vertices N     Vertex budget for --export-obj (default 750000)\n  --select ID          Select a graph node in snapshot mode\n  --tool NAME          orbit, raise, lower, smooth, flatten, mask, splat, river, road, object or protect\n  --view NAME          terrain, mask, splat, texture, river, road or objects viewport view\n  --mask-name NAME     Active mask layer for mask view and painting\n  --material NAME      Active splat material for assignment and painting\n  --colour-layer NAME  Active albedo layer in the Colour panel (Texture view)\n  --select-object NAME Select a mesh object and show its viewport outline\n  --objects-panel      Show the Objects panel in the left panel (snapshot or window)\n  --materials-panel    Show the Material layers panel in the left panel\n  --select-material NAME Select a material layer for the Material layers panel\n  --map-panel          Show the Map viewer panel (flow, sediment, erosion, deposition, wetness, normal, height, shaded)\n  --map-view NAME      Map shown in the Map viewer (default flow)\n  --modal NAME         Open a path dialog in snapshot or window mode: open, save, import-obj, import-stl, import-gltf, export-gltf, export-glb, import-river, export-map, export-map16, export-map-exr, render or export-obj\n  --prompt-panel       Show the Prompt panel in the left panel (snapshot or window)\n  --prompt TEXT        Type TEXT in the Prompt panel and propose a plan (offline by default)\n  --prompt-seed N      Seed for the Prompt proposal (default 7)\n  --prompt-model-endpoint URL  Explicit loopback OpenAI-compatible endpoint for the Prompt panel\n  --prompt-model NAME  Model name sent to the Prompt endpoint (default local-model)\n  --bench-preview      Benchmark the offscreen preview path and exit\n  --frames N           Frame count for --smoke or --bench-preview\n  --smoke              Open the window, render a few frames, test brush/undo, exit\n  --pixel-snapshot PATH  Open the real window at --width x --height, take one frame into PATH, exit\n  --version            Print the version\n  --help               Print this help\n\n\
 Controls:\n  Right-drag orbit, Shift+right-drag pan, wheel zoom, 1-7 tools, V cycles view\n  Left-drag paints height, mask or splat with the active brush, or orbits with Orbit\n  Graph: drag nodes, drag from a port to a port to connect, right-click a link to delete\n  Ctrl+Z undo, Ctrl+Shift+Z / Ctrl+Y redo, Ctrl+S save, Ctrl+O open, Ctrl+N new\n  G evaluate graph, M colour/shaded, R reset camera, Delete removes selected node\n  Ctrl+Shift+T toggles the Spectrum 2 light/dark theme"
     );
 }
@@ -7405,12 +7507,19 @@ fn main() {
         state: None,
         args,
         smoke_result: None,
+        pixel_result: None,
     };
     if let Err(e) = event_loop.run_app(&mut app) {
         eprintln!("error: event loop failed: {e}");
         std::process::exit(1);
     }
     if let Some(result) = app.smoke_result {
+        println!("{}", serde_json::to_string_pretty(&result).unwrap());
+        if result["ok"] != json!(true) {
+            std::process::exit(1);
+        }
+    }
+    if let Some(result) = app.pixel_result {
         println!("{}", serde_json::to_string_pretty(&result).unwrap());
         if result["ok"] != json!(true) {
             std::process::exit(1);
@@ -7677,6 +7786,7 @@ mod tests {
             bench_preview: false,
             frames: 1,
             smoke: false,
+            pixel_snapshot: None,
             select: None,
             tool: Some("river".into()),
             view: Some("objects".into()),
@@ -7751,6 +7861,7 @@ mod tests {
             bench_preview: false,
             frames: 1,
             smoke: false,
+            pixel_snapshot: None,
             select: None,
             tool: None,
             view: Some("texture".into()),
@@ -7806,6 +7917,7 @@ mod tests {
             bench_preview: false,
             frames: 1,
             smoke: false,
+            pixel_snapshot: None,
             select: None,
             tool: None,
             view: None,
@@ -8139,6 +8251,7 @@ mod tests {
             bench_preview: false,
             frames: 1,
             smoke: false,
+            pixel_snapshot: None,
             select: None,
             tool: Some("protect".into()),
             view: None,

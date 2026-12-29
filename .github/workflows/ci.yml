@@ -107,6 +107,48 @@ jobs:
             exit $rc
           fi
 
+  window-pixel:
+    name: Window pixel baseline (Xvfb)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust ${{ env.RUST_TOOLCHAIN }}
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      # xkb-data provides /usr/share/X11/xkb, which libxkbcommon needs before
+      # winit can create a window on X11. Xvfb runs the real window with the
+      # lavapipe software Vulkan driver, the same driver as the headless goldens.
+      - name: Install Xvfb, XKB data and headless Vulkan (lavapipe)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers libvulkan1 xvfb xkb-data libxkbcommon-x11-0 libxkbcommon0 libx11-xcb1 libxcursor1 libxrandr2 libxi6
+          test -d /usr/share/X11/xkb
+
+      - name: Window pixel baseline (real winit window, Xvfb, lavapipe software Vulkan)
+        env:
+          TERRANE_REQUIRE_DISPLAY: "1"
+          TERRANE_REQUIRE_GPU: "1"
+          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.json
+          VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.json
+        run: |
+          xvfb-run -a -s "-screen 0 1600x1000x24" cargo test -p terrane-app --locked --test window_pixel -- --test-threads=1 --nocapture
+
+      - name: Upload window frame, diff and compare log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: window-pixel
+          path: |
+            target/window-pixel/
+            crates/terrane-app/tests/golden/window-1440x900-dark.png
+          if-no-files-found: warn
+
   web:
     name: Web app (WASM core + browser check)
     runs-on: ubuntu-latest
