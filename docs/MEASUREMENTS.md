@@ -101,6 +101,12 @@ Measured in this turn's runs only.
   1024 MiB browser budget. Nothing was allocated." Held masks stayed at one
   layer and no splat map was created by any refused call. The full Web app
   job passed on `82411d4` (123/123 Chromium checks).
+- **Final v1.5.0 web job (CI, GitHub ubuntu-24.04 runner, PR #20 head
+  `4ef5dc0`, headless Chromium with SwiftShader software GL):** passed
+  133/133 checks (`web/checks/report.json` in the `web-checks` artifact), plus
+  Chromium path-edit checks, the 4096² local-save refusal with a mask layer
+  (`session_plan` now prices aux bytes and the encode working copy), Firefox
+  15/15 and WebKit 12/12 in the same job.
 - **Splat PNG export at 256×256 (same run):** RGB8 preview 71,636 bytes
   (IHDR 256×256, depth 8, colour 2); grayscale8 rock plane 42,527 bytes
   (IHDR 256×256, depth 8, colour 0).
