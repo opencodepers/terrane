@@ -1502,29 +1502,49 @@ try {
     await bpage.click("#btn-generate");
     await waitStats(bpage, () => /^Generated 4096/.test(window.__terrane.status().message) && window.__terrane.status().gridW === 4096 && !window.__terrane.status().busy, 240000);
     const bwait = (fn, timeout = 120000) => bpage.waitForFunction(fn, null, { timeout });
-    // At the 4096² ceiling the resident terrain plan (768 MiB) plus the session
-    // copy (128 MiB) and the last resident buffer leave no room for a 64 MiB
-    // mask or a 256 MiB splat map: both are refused before anything is allocated.
+    // At the 4096² ceiling the resident terrain plan (768 MiB), the session
+    // copy (128 MiB) and the 64 MiB resident last-export buffer leave no room
+    // for a new 64 MiB mask layer (1,024 MiB) or a 256 MiB splat map (1,216 MiB):
+    // both are refused before anything is allocated.
+    // The click is retried when the panel re-renders between locator and click
+    // (the generate handler ignores clicks while busy and the panel replaces
+    // its buttons on every state change).
     // Panel switches use the rail buttons' own click handlers; the long 4096
     // page can scroll the rail under the layer and graph columns for a synthetic
     // pointer click.
     await bpage.evaluate(() => document.querySelector('.tw-rail-btn[data-panel="masks"]').click());
     await bpage.waitForSelector("#btn-mask-generate");
     await bpage.fill("#mask-name", "big");
-    await bpage.click("#btn-mask-generate");
-    await bwait(() => { const st = window.__terrane.status(); return !st.busy && /mask generate refused/.test(st.aux.lastRefused); });
+    let maskRefused = "";
+    for (let attempt = 0; attempt < 3 && !maskRefused; attempt++) {
+      await bpage.waitForFunction(() => !window.__terrane.status().busy);
+      await bpage.click("#btn-mask-generate");
+      try {
+        await bwait(() => { const st = window.__terrane.status(); return !st.busy && /mask generate refused/.test(st.aux.lastRefused); }, 20000);
+        maskRefused = await bpage.evaluate(() => window.__terrane.status().aux.lastRefused);
+      } catch (err) {
+        if (attempt === 2) throw err;
+      }
+    }
     const ma = await bpage.evaluate(() => window.__terrane.status());
-    const maskRefused = ma.aux.lastRefused;
     ok("mask create over the 1,024 MiB resident plan is refused before allocating (4096²)",
       /refused: about 1024 MiB resident/.test(maskRefused) && /768 MiB terrain \+ undo at 16777216 cells/.test(maskRefused) && /64 MiB new allocation/.test(maskRefused)
         && /Nothing was allocated/.test(maskRefused) && ma.aux.masks.length === 0 && ma.aux.maskBytes === 0 && ma.aux.preview === null,
       `"${maskRefused.slice(0, 200)}"; masks held ${ma.aux.masks.length} (${ma.aux.maskBytes} bytes)`);
     // Splat assignment needs 4 planes x 64 MiB = 256 MiB more: refused before allocating.
     await bpage.selectOption("#splat-material", "rock");
-    await bpage.click("#btn-splat-assign");
-    await bwait(() => { const st = window.__terrane.status(); return !st.busy && /splat assign refused/.test(st.aux.lastRefused); });
+    let splatRefused = "";
+    for (let attempt = 0; attempt < 3 && !splatRefused; attempt++) {
+      await bpage.waitForFunction(() => !window.__terrane.status().busy);
+      await bpage.click("#btn-splat-assign");
+      try {
+        await bwait(() => { const st = window.__terrane.status(); return !st.busy && /splat assign refused/.test(st.aux.lastRefused); }, 20000);
+        splatRefused = await bpage.evaluate(() => window.__terrane.status().aux.lastRefused);
+      } catch (err) {
+        if (attempt === 2) throw err;
+      }
+    }
     const bs = await bpage.evaluate(() => window.__terrane.status());
-    const splatRefused = bs.aux.lastRefused;
     ok("splat assignment over the 1,024 MiB resident plan is refused before allocating and creates no splat map",
       /splat assign refused: about 1216 MiB resident/.test(splatRefused) && /256 MiB new allocation/.test(splatRefused) && /Nothing was allocated/.test(splatRefused)
         && !bs.hasSplat && bs.aux.splat === null && bs.aux.splatBytes === 0,
