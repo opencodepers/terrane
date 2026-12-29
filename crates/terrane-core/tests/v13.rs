@@ -274,9 +274,12 @@ fn material_layers_pads_and_round_trip_in_project_file() {
     assert_eq!(loaded.materials, project.materials);
     assert_eq!(loaded.pads, project.pads);
     assert_eq!(loaded.splat, project.splat);
-    // Header stays envelope 6 / schema v2; materials and pads are additive fields.
+    // Header stays schema v2 (envelope 7 since 1.5.0); materials and pads are additive fields.
     let bytes = std::fs::read(&path).unwrap();
-    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 6);
+    assert_eq!(
+        u32::from_le_bytes(bytes[8..12].try_into().unwrap()),
+        terrane_core::format::FORMAT_VERSION
+    );
     let header_len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
     let header: Value = serde_json::from_slice(&bytes[16..16 + header_len]).unwrap();
     assert_eq!(header["schema_version"], 2);
