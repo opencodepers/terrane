@@ -3,17 +3,23 @@ name: CI
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - "**.md"
-      - "docs/**"
-      - "design.md"
-      - "LICENSE"
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "crates/**"
+      - "web/**"
+      - "tools/**"
+      - "scripts/**"
+      - ".github/workflows/**"
   pull_request:
-    paths-ignore:
-      - "**.md"
-      - "docs/**"
-      - "design.md"
-      - "LICENSE"
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "crates/**"
+      - "web/**"
+      - "tools/**"
+      - "scripts/**"
+      - ".github/workflows/**"
   workflow_dispatch:
 
 permissions:

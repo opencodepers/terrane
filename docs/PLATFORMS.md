@@ -9,7 +9,7 @@ cases remain untested. A platform that is not run here is not claimed to work.
 | --- | --- | --- |
 | Spectrum 2 tokens and checks | `ubuntu-latest` | Generated token tiers are current and web UI uses S2 components |
 | fmt, clippy, test, headless render, windowed smoke | `ubuntu-24.04` | Workspace formatting, clippy, all Rust tests, offscreen desktop snapshots (lavapipe software Vulkan), CLI render and the `terrane-app --smoke` window under Xvfb |
-| Window pixel baseline (Xvfb) | `ubuntu-24.04` | The real winit window frame at 1440×900 matches `window-1440x900-dark.png` under Xvfb with xkb-data and lavapipe (llvmpipe LLVM 20.1.2, renderer format Bgra8UnormSrgb) |
+| Window pixel baseline (Xvfb) | `ubuntu-24.04` | The real winit window frame at 1440×900 matches `window-1440x900-dark.png` under Xvfb with xkb-data and lavapipe (llvmpipe LLVM 20.1.2, renderer format Bgra8UnormSrgb). This job uses a software rasterizer (Mesa lavapipe/llvmpipe), not a GPU driver; it proves the window creation, render and framebuffer readback path against the committed golden under that rasterizer, not hardware GPU behaviour. |
 | Web app (WASM core + browser check) | `ubuntu-latest` | WASM build, 123 Chromium checks, separate Firefox check (Firefox 162.0.1 headed under Xvfb, llvmpipe), separate WebKit check (see below) |
 | Windows desktop (build, tests, pixel snapshot format) | `windows-latest` | Desktop binaries build on Windows, the CPU-only desktop unit tests pass, and the committed window pixel baseline passes the PNG format check (signature, 1440×900, 8-bit RGB, chunk CRCs, full decode) |
 | Release | tags `v*` / release published | Archives build for Linux x86_64, macOS arm64 and Windows x86_64; only the Linux archive is unpacked and smoke-run in the release job |
@@ -49,8 +49,10 @@ These cases are **not** run by any CI job and are not claimed to work:
 - **A real phone / mobile browser**: not tested. Browser checks use desktop
   viewports (including a 390 px narrow layout) in desktop browser engines.
 - **Hardware GPU**: no hardware GPU was used for any test or measurement.
-  Desktop rendering uses Mesa lavapipe (llvmpipe software Vulkan); browser
-  checks use SwiftShader (Chromium) or Mesa llvmpipe (Firefox under Xvfb).
+  Desktop rendering, including the real-window `window-pixel` job under Xvfb,
+  uses Mesa lavapipe (llvmpipe), a software rasterizer and not a GPU driver;
+  browser checks use SwiftShader (Chromium) or Mesa llvmpipe (Firefox under
+  Xvfb).
 - **Safari / WebKit**: tracked by the WebKit browser check, which writes
   `web/checks/webkit.json`; when WebKit cannot start or has no WebGL on the
   runner it is reported as a named untested case, not a pass.
