@@ -32,13 +32,40 @@ Map values:
   accept `--normal-strength` / `normal_strength` in `0..=16` (default 1.0)
   for PNG, EXR, TIFF and GeoTIFF exports; `0` gives a flat map.
 
+### Baked mask and splat layers
+
+`terrane export --bake-layers` (MCP `terrane_export` with `"bake_layers": true`)
+on a height export writes mask and splat contents into the same file where the
+container has channels:
+
+- `exr16`, `exr32`, `tiff16`, `tiff32`, `geotiff16`, `geotiff32`: one extra
+  channel per mask layer (`mask_<name>`, non-alphanumeric runs turned into `_`,
+  duplicates suffixed `_2`, `_3`, ...) and per splat material
+  (`splat_<material>`), after the `height` channel, in stored 0..1 weights.
+  The JSON/CLI report lists the baked layers in `baked_layers` as
+  `mask:<name>` and `splat:<material>` entries; the channel list is `height`
+  followed by the derived `mask_*` / `splat_*` channel names.
+- `png16`, `png8`, `raw16`, `raw32`: single-plane formats cannot store extra
+  channels. They drop masks and splats and list the dropped layers in
+  `dropped_layers`; the browser export panel also reports the dropped names in
+  its status message. `--bake-layers` on these formats applies to the height
+  map only.
+
+The browser web build supports baking masks and splats into `exr16` (and
+`exr32` through the same worker) only. It prices the combined export (working
+f32 plane per channel plus output scanlines) against the same 1,024 MiB
+resident budget as imports and mask operations before allocating anything, and
+refuses with a message that states the parts of the resident plan when the
+combined export would cross it. Desktop CLI/MCP exports are limited by host
+memory; `--stride` does not apply to raster channels.
+
 ### OpenEXR details
 
 - Magic `76 2f 31 01`, version field `2` (single-part scanline).
 - Attributes: `channels` (`chlist`), `compression` (`0`, no compression),
   `dataWindow` and `displayWindow` (`box2i`), `lineOrder` (`0`), `pixelAspectRatio`,
   `screenWindowCenter`, `screenWindowWidth` and a `comments` string.
-- Channel order is alphabetical (`B`, `G`, `R` for RGB; `Y` for single channel).
+- Channel order is alphabetical (`B`, `G`, `R` for RGB; `Y` for single channel; baked height exports use `height`, `mask_*`, `splat_*`, sorted alphabetically as the channel list requires).
 - One scanline per chunk, absolute 64-bit offset table, 4-byte aligned chunk
   starts. Pixel types are `1` (HALF) for `exr16` and `2` (FLOAT) for `exr32`.
 - Half conversion rounds to nearest even, handles subnormals, overflow to
@@ -51,7 +78,10 @@ Map values:
 - Tags: 256 ImageWidth, 257 ImageLength, 258 BitsPerSample, 259 Compression
   (1), 262 PhotometricInterpretation (1 gray, 2 RGB), 270 ImageDescription,
   273 StripOffsets, 277 SamplesPerPixel, 278 RowsPerStrip, 279 StripByteCounts,
-  284 PlanarConfiguration (1), 339 SampleFormat (1 unsigned or 3 IEEE float).
+  284 PlanarConfiguration (1), 338 ExtraSamples (0 unspecified for baked layer
+  channels), 339 SampleFormat (1 unsigned or 3 IEEE float). BitsPerSample and
+  SampleFormat are arrays of SamplesPerPixel entries; baked height exports set
+  PhotometricInterpretation to 1 with one sample per channel.
 - GeoTIFF adds 33550 ModelPixelScaleTag (`pixel_size_x`, `pixel_size_y`, 0),
   33922 ModelTiepointTag (`0, 0, 0, origin_x, origin_y, 0`), 34735
   GeoKeyDirectoryTag and 34737 GeoAsciiParamsTag.

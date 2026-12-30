@@ -738,16 +738,32 @@ fn tool_export(args: &Value) -> Result<ToolOutput, String> {
     let out_path = Path::new(&output);
     let mut stride_used: Option<usize> = None;
     let mut map_used: Option<&'static str> = None;
+    let bake_layers = opt_bool(args, "bake_layers")?.unwrap_or(false);
+    let layer_names = terrane_core::baked_layer_names(&project.masks, project.splat.as_ref());
+    let mut baked_layers: Vec<String> = Vec::new();
+    let mut dropped_layers: Vec<String> = Vec::new();
     match fmt.as_str() {
         "png16" => {
             let map = MapKind::parse(&opt_str(args, "map")?.unwrap_or_else(|| "height".into()))
                 .map_err(|e| e.to_string())?;
+            if bake_layers {
+                if map != MapKind::Height {
+                    return Err("bake_layers applies to the height map (png16 cannot store masks or splats; use exr16, exr32, tiff16, tiff32, geotiff16 or geotiff32)".to_string());
+                }
+                dropped_layers = layer_names.clone();
+            }
             map_used = Some(map.name());
             maps::save_map_png16(hf, map, out_path).map_err(|e| e.to_string())?;
         }
         "png8" => {
             let map = MapKind::parse(&opt_str(args, "map")?.unwrap_or_else(|| "shaded".into()))
                 .map_err(|e| e.to_string())?;
+            if bake_layers {
+                if map != MapKind::Height {
+                    return Err("bake_layers applies to the height map (png8 cannot store masks or splats; use exr16, exr32, tiff16, tiff32, geotiff16 or geotiff32)".to_string());
+                }
+                dropped_layers = layer_names.clone();
+            }
             map_used = Some(map.name());
             let grey = opt_bool(args, "grey")?.unwrap_or(false);
             let strength = opt_f32(args, "normal_strength")?.unwrap_or(1.0);
@@ -757,8 +773,18 @@ fn tool_export(args: &Value) -> Result<ToolOutput, String> {
                 maps::save_map_png(hf, map, out_path, !grey).map_err(|e| e.to_string())?;
             }
         }
-        "raw16" => maps::save_raw16(out_path, hf).map_err(|e| e.to_string())?,
-        "raw32" => maps::save_raw32(out_path, hf).map_err(|e| e.to_string())?,
+        "raw16" => {
+            if bake_layers {
+                dropped_layers = layer_names.clone();
+            }
+            maps::save_raw16(out_path, hf).map_err(|e| e.to_string())?;
+        }
+        "raw32" => {
+            if bake_layers {
+                dropped_layers = layer_names.clone();
+            }
+            maps::save_raw32(out_path, hf).map_err(|e| e.to_string())?;
+        }
         "exr16" | "exr32" | "tiff16" | "tiff32" | "geotiff16" | "geotiff32" => {
             let rf = RasterFormat::parse(&fmt).map_err(|e| e.to_string())?;
             let kind = MapKind::parse(&opt_str(args, "map")?.unwrap_or_else(|| "height".into()))
@@ -777,15 +803,32 @@ fn tool_export(args: &Value) -> Result<ToolOutput, String> {
                 None
             };
             let strength = opt_f32(args, "normal_strength")?.unwrap_or(1.0);
-            let info = interchange::write_raster_with_normal_strength(
-                out_path,
-                hf,
-                rf,
-                kind,
-                georef.clone(),
-                strength,
-            )
-            .map_err(|e| e.to_string())?;
+            let info = if bake_layers {
+                if kind != MapKind::Height {
+                    return Err("bake_layers applies to the height map (leave map unset or set map height)".to_string());
+                }
+                let (info, layers) = interchange::write_raster_with_layers(
+                    out_path,
+                    hf,
+                    &project.masks,
+                    project.splat.as_ref(),
+                    rf,
+                    georef.clone(),
+                )
+                .map_err(|e| e.to_string())?;
+                baked_layers = layers;
+                info
+            } else {
+                interchange::write_raster_with_normal_strength(
+                    out_path,
+                    hf,
+                    rf,
+                    kind,
+                    georef.clone(),
+                    strength,
+                )
+                .map_err(|e| e.to_string())?
+            };
             let bytes = std::fs::metadata(out_path)
                 .map(|m| m.len())
                 .map_err(|e| e.to_string())?;
@@ -803,6 +846,8 @@ fn tool_export(args: &Value) -> Result<ToolOutput, String> {
                     "origin_y": georef.as_ref().map(|g| g.origin_y),
                     "pixel_size_x": georef.as_ref().map(|g| g.pixel_size_x),
                     "pixel_size_y": georef.as_ref().map(|g| g.pixel_size_y),
+                    "baked_layers": baked_layers,
+                    "dropped_layers": dropped_layers,
                     "bytes": bytes,
                     "objects": 0,
                 }),
@@ -861,7 +906,7 @@ fn tool_export(args: &Value) -> Result<ToolOutput, String> {
         .map(|m| m.len())
         .map_err(|e| e.to_string())?;
     Ok(ToolOutput {
-        value: json!({ "output": output, "format": fmt, "map": map_used, "bytes": bytes, "stride": stride_used, "objects": object_count }),
+        value: json!({ "output": output, "format": fmt, "map": map_used, "baked_layers": baked_layers, "dropped_layers": dropped_layers, "bytes": bytes, "stride": stride_used, "objects": object_count }),
         image: None,
     })
 }
@@ -3645,7 +3690,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "terrane_export",
-            "description": "Export a .terrane file as png16 map (height, shaded, flow, erosion, deposition, wetness or sediment), png8 map, raw16, raw32, OBJ or binary STL mesh, glTF (.gltf) or binary glTF (.glb) scene, or as uncompressed 16-bit half float / 32-bit float OpenEXR, 16-bit unsigned / 32-bit float TIFF, or GeoTIFF-style georeferenced TIFF. Raster formats support the height map and the maps that make sense (shaded, colour, normal, flow, erosion, deposition, wetness, sediment); tiff16/geotiff16 are unsigned 16-bit and support height, shaded, colour and normal. GeoTIFF writes ModelPixelScaleTag, ModelTiepointTag and a GeoKeyDirectory with a user-defined projected CRS in metres. OBJ and STL include stored mesh objects as one scene. glTF/GLB export the whole scene: terrain mesh with baked albedo, roughness and combined normal material, embedded splat weight maps, packed splat maps and placed objects.",
+            "description": "Export a .terrane file as png16 map (height, shaded, flow, erosion, deposition, wetness or sediment), png8 map, raw16, raw32, OBJ or binary STL mesh, glTF (.gltf) or binary glTF (.glb) scene, or as uncompressed 16-bit half float / 32-bit float OpenEXR, 16-bit unsigned / 32-bit float TIFF, or GeoTIFF-style georeferenced TIFF. Raster formats support the height map and the maps that make sense (shaded, colour, normal, flow, erosion, deposition, wetness, sediment); tiff16/geotiff16 are unsigned 16-bit and support height, shaded, colour and normal. With bake_layers true on a height export, EXR/TIFF/GeoTIFF carry height, mask_<name> and splat_<material> channels; png16, png8, raw16 and raw32 cannot store extra layers and drop them (reported in dropped_layers). GeoTIFF writes ModelPixelScaleTag, ModelTiepointTag and a GeoKeyDirectory with a user-defined projected CRS in metres. OBJ and STL include stored mesh objects as one scene. glTF/GLB export the whole scene: terrain mesh with baked albedo, roughness and combined normal material, embedded splat weight maps, packed splat maps and placed objects.",
             "inputSchema": obj_schema(json!({
                 "input": string, "output": string,
                 "format": {"type": "string", "enum": ["png16", "png8", "raw16", "raw32", "obj", "stl", "gltf", "glb", "exr16", "exr32", "tiff16", "tiff32", "geotiff16", "geotiff32"]},
@@ -3653,6 +3698,7 @@ pub fn tool_definitions() -> Vec<Value> {
                 "normal_strength": {"type": "number", "description": "Normal map strength for map normal (0 flat, 1 physical, up to 16; default 1)"},
                 "origin_x": num, "origin_y": num, "pixel_size": num,
                 "stride": int, "max_vertices": int, "grey": boolean,
+                "bake_layers": boolean,
             }), &["input", "output", "format"]),
         }),
         json!({

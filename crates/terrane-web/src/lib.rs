@@ -714,6 +714,7 @@ fn export_raster(state: &mut State, input: &Value) -> Result<(), String> {
         .to_ascii_lowercase();
     let map_name = input.get("map").and_then(Value::as_str).unwrap_or("height");
     let kind = maps::MapKind::parse(map_name).map_err(|e| format!("map error: {e}"))?;
+    let bake = input.get("bake").and_then(Value::as_bool).unwrap_or(false);
     if matches!(kind, maps::MapKind::Colour | maps::MapKind::Normal) {
         return Err(format!(
             "map '{}' has no 16-bit grayscale form (choose height, shaded, flow, erosion, deposition, wetness or sediment)",
@@ -722,33 +723,112 @@ fn export_raster(state: &mut State, input: &Value) -> Result<(), String> {
     }
     let hf = state.height();
     let (w, h) = (hf.width, hf.height);
+    let cells = hf.cells();
+    let mut dropped_note: Option<String> = None;
+    if bake {
+        if kind != maps::MapKind::Height {
+            return Err(
+                "bake applies to the height map (leave map unset or set map height)".to_string(),
+            );
+        }
+        let layers =
+            terrane_core::baked_layer_names(&state.project.masks, state.project.splat.as_ref());
+        if format == "exr16" || format == "exr32" {
+            // Price the combined export before allocating: one f32 working
+            // plane per channel (height + masks + splats) plus the output
+            // scanlines (2 or 4 bytes per sample). The guard counts the
+            // terrain, undo, session copy and last export buffer too.
+            let channels = 1usize
+                .saturating_add(state.project.masks.len())
+                .saturating_add(
+                    state
+                        .project
+                        .splat
+                        .as_ref()
+                        .map(|s| s.materials.len())
+                        .unwrap_or(0),
+                );
+            let bytes_per_sample = if format == "exr16" { 2usize } else { 4 };
+            let needed = channels
+                .saturating_mul(cells)
+                .saturating_mul(4usize.saturating_add(bytes_per_sample))
+                .saturating_add(1 << 20);
+            guard_aux_bytes(state, needed, "baked height export")?;
+            let rf = if format == "exr16" {
+                terrane_core::interchange::RasterFormat::Exr16
+            } else {
+                terrane_core::interchange::RasterFormat::Exr32
+            };
+            let (bytes, info, baked) = terrane_core::interchange::raster_bytes_with_layers(
+                &state.project.heightfield,
+                &state.project.masks,
+                state.project.splat.as_ref(),
+                rf,
+            )
+            .map_err(|e| format!("EXR error: {e}"))?;
+            state.output = bytes;
+            state.last_export_bytes = state.output.len();
+            state.message = format!(
+                "{} height exported with {} baked layer(s) ({} channels, {}x{}, {} bytes): {}",
+                format.to_ascii_uppercase(),
+                baked.len(),
+                info.channels,
+                w,
+                h,
+                state.output.len(),
+                baked.join(", ")
+            );
+            return Ok(());
+        }
+        if !layers.is_empty() {
+            dropped_note = Some(format!(
+                "{} height exported ({}x{}); {} dropped: {} (use exr16 or exr32 to bake layers into channels)",
+                format.to_ascii_uppercase(),
+                w,
+                h,
+                layers.len(),
+                layers.join(", ")
+            ));
+        }
+    }
     let bytes = match format.as_str() {
         "png16" => {
             let data = maps::map_gray16(hf, kind).map_err(|e| format!("map error: {e}"))?;
             maps::encode_gray16_be_png(w, h, &data).map_err(|e| format!("PNG error: {e}"))?
         }
-        "exr16" => terrane_core::interchange::raster_bytes(
-            hf,
-            terrane_core::interchange::RasterFormat::Exr16,
-            kind,
-        )
-        .map_err(|e| format!("EXR error: {e}"))?,
+        "exr16" | "exr32" => {
+            let rf = if format == "exr16" {
+                terrane_core::interchange::RasterFormat::Exr16
+            } else {
+                terrane_core::interchange::RasterFormat::Exr32
+            };
+            // Price the output before allocating it against the same budget.
+            let bytes_per_sample = if format == "exr16" { 2usize } else { 4 };
+            let needed = cells
+                .saturating_mul(bytes_per_sample.saturating_mul(3))
+                .saturating_add(1 << 20);
+            guard_aux_bytes(state, needed, "raster export")?;
+            terrane_core::interchange::raster_bytes(hf, rf, kind)
+                .map_err(|e| format!("EXR error: {e}"))?
+        }
         other => {
             return Err(format!(
-                "unknown raster format '{other}' (choose png16 or exr16)"
+                "unknown raster format '{other}' (choose png16, exr16 or exr32)"
             ))
         }
     };
     state.output = bytes;
     state.last_export_bytes = state.output.len();
-    state.message = format!(
-        "{} {} exported ({}x{}, {} bytes)",
-        format.to_ascii_uppercase(),
-        kind.name(),
-        w,
-        h,
-        state.output.len()
-    );
+    state.message = dropped_note.unwrap_or_else(|| {
+        format!(
+            "{} {} exported ({}x{}, {} bytes)",
+            format.to_ascii_uppercase(),
+            kind.name(),
+            w,
+            h,
+            state.output.len()
+        )
+    });
     Ok(())
 }
 
@@ -4566,5 +4646,73 @@ mod tests {
                 && err.contains("browser budget"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn baked_height_export_writes_mask_and_splat_channels_and_refuses_over_budget() {
+        let _guard = lock_tests();
+        send(r#"{"preset":"alpine","size":64,"seed":5,"name":"Baked"}"#);
+        assert_eq!(tw_new(), 0);
+        // Add one mask layer and a two-material splat map.
+        with_state(|s| {
+            let cells = s.project.heightfield.cells();
+            let mut data = vec![0.0f32; cells];
+            for (i, v) in data.iter_mut().enumerate() {
+                *v = i as f32 / cells as f32;
+            }
+            s.project.masks.push(MaskLayer {
+                name: "painted area".to_string(),
+                data,
+            });
+            let mut splat = SplatMap::new(vec!["grass".to_string(), "rock".to_string()], cells);
+            for v in splat.weights[1].iter_mut() {
+                *v = 0.25;
+            }
+            s.project.splat = Some(splat);
+            Ok(())
+        })
+        .unwrap();
+        send(r#"{"format":"exr16","map":"height","bake":true}"#);
+        assert_eq!(
+            tw_export_raster(),
+            0,
+            "{}",
+            with_state(|s| Ok(s.message.clone())).unwrap()
+        );
+        let out = with_state(|s| Ok(s.output.clone())).unwrap();
+        assert_eq!(&out[0..4], &[0x76, 0x2f, 0x31, 0x01], "EXR magic");
+        for name in ["height", "mask_painted_area", "splat_grass", "splat_rock"] {
+            assert!(
+                out.windows(name.len()).any(|w| w == name.as_bytes()),
+                "missing EXR channel {name}"
+            );
+        }
+        let msg = with_state(|s| Ok(s.message.clone())).unwrap();
+        assert!(msg.contains("4 channels"), "{msg}");
+        assert!(msg.contains("mask:painted area"), "{msg}");
+        assert!(msg.contains("splat:rock"), "{msg}");
+
+        // PNG16 cannot hold extra channels: it drops them and says so.
+        send(r#"{"format":"png16","map":"height","bake":true}"#);
+        assert_eq!(tw_export_raster(), 0);
+        let msg = with_state(|s| Ok(s.message.clone())).unwrap();
+        assert!(msg.contains("dropped"), "{msg}");
+        assert!(msg.contains("mask:painted area"), "{msg}");
+        assert!(msg.contains("splat:rock"), "{msg}");
+
+        // A combined export that would cross the 1 GiB ceiling is refused
+        // before any allocation and leaves the previous output untouched.
+        let previous = with_state(|s| Ok(s.output.clone())).unwrap();
+        with_state(|s| {
+            s.last_export_bytes = GRID_BUDGET_BYTES;
+            Ok(())
+        })
+        .unwrap();
+        send(r#"{"format":"exr16","map":"height","bake":true}"#);
+        assert_eq!(tw_export_raster(), 1);
+        let msg = with_state(|s| Ok(s.message.clone())).unwrap();
+        assert!(msg.contains("baked height export refused"), "{msg}");
+        assert!(msg.contains("Nothing was allocated"), "{msg}");
+        assert_eq!(with_state(|s| Ok(s.output.clone())).unwrap(), previous);
     }
 }

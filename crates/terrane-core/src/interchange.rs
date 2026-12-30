@@ -7,6 +7,7 @@
 //! row per strip, 16-bit unsigned or 32-bit IEEE float samples) are written.
 
 use crate::maps::{self, MapKind};
+use crate::mask::{MaskLayer, SplatMap};
 use crate::{Heightfield, Result, TerraneError};
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -384,6 +385,211 @@ pub fn raster_bytes(hf: &Heightfield, format: RasterFormat, kind: MapKind) -> Re
         ),
         RasterFormat::GeoTiff16 | RasterFormat::GeoTiff32 => unreachable!(),
     }
+}
+
+/// Build channel names and planes for a heightfield with masks and splats
+/// baked in. The first channel is `height`, followed by one channel per mask
+/// (`mask_<name>`) and one per splat material (`splat_<material>`). Names are
+/// reduced to ASCII letters, digits and underscores and made unique so they
+/// are valid OpenEXR channel names.
+pub fn baked_height_planes(
+    hf: &Heightfield,
+    masks: &[MaskLayer],
+    splat: Option<&SplatMap>,
+) -> Result<(Vec<String>, Vec<Vec<f32>>)> {
+    hf.validate()?;
+    let cells = hf.cells();
+    let mut used = std::collections::HashSet::new();
+    let mut names = Vec::new();
+    let mut planes = Vec::new();
+    // Reserve `height`.
+    used.insert("height".to_string());
+    names.push("height".to_string());
+    planes.push(hf.data.clone());
+    let unique = |base: String, used: &mut std::collections::HashSet<String>| -> String {
+        let mut name = base;
+        let mut n = 2usize;
+        while !used.insert(name.clone()) {
+            name = format!(
+                "{}_{}",
+                name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '_'),
+                n
+            );
+            n += 1;
+        }
+        name
+    };
+    for m in masks {
+        m.validate(hf.width, hf.height)?;
+        let mut base = String::from("mask_");
+        for ch in m.name.chars() {
+            if ch.is_ascii_alphanumeric() {
+                base.push(ch.to_ascii_lowercase());
+            } else {
+                base.push('_');
+            }
+        }
+        let name = unique(base, &mut used);
+        names.push(name);
+        planes.push(m.data.clone());
+    }
+    if let Some(s) = splat {
+        s.validate(cells)?;
+        for (mi, material) in s.materials.iter().enumerate() {
+            let mut base = String::from("splat_");
+            for ch in material.chars() {
+                if ch.is_ascii_alphanumeric() {
+                    base.push(ch.to_ascii_lowercase());
+                } else {
+                    base.push('_');
+                }
+            }
+            let name = unique(base, &mut used);
+            names.push(name);
+            planes.push(s.weights[mi].clone());
+        }
+    }
+    Ok((names, planes))
+}
+
+/// Names of the layers that [`baked_height_planes`] would write, in channel
+/// order after `height`.
+pub fn baked_layer_names(masks: &[MaskLayer], splat: Option<&SplatMap>) -> Vec<String> {
+    let mut names = Vec::new();
+    for m in masks {
+        names.push(format!("mask:{}", m.name));
+    }
+    if let Some(s) = splat {
+        for m in &s.materials {
+            names.push(format!("splat:{m}"));
+        }
+    }
+    names
+}
+
+/// Write a heightfield with masks and splat weights baked in as extra raster
+/// channels. Supports every multi-channel raster format (OpenEXR, TIFF and
+/// GeoTIFF). Returns the file info and the layers that were baked.
+pub fn write_raster_with_layers(
+    path: &Path,
+    hf: &Heightfield,
+    masks: &[MaskLayer],
+    splat: Option<&SplatMap>,
+    format: RasterFormat,
+    georef: Option<GeoRef>,
+) -> Result<(RasterInfo, Vec<String>)> {
+    if format.is_georeferenced() && georef.is_none() {
+        return Err(TerraneError::Invalid(
+            "georeferencing is required for GeoTIFF export".to_string(),
+        ));
+    }
+    let (names, planes) = baked_height_planes(hf, masks, splat)?;
+    let layers = baked_layer_names(masks, splat);
+    let bytes = match format {
+        RasterFormat::Exr16 | RasterFormat::Exr32 => exr_bytes(
+            hf,
+            MapKind::Height,
+            &names,
+            &planes,
+            format == RasterFormat::Exr16,
+            georef.as_ref(),
+        ),
+        RasterFormat::Tiff16
+        | RasterFormat::Tiff32
+        | RasterFormat::GeoTiff16
+        | RasterFormat::GeoTiff32 => tiff_bytes(
+            hf,
+            &names,
+            &planes,
+            matches!(format, RasterFormat::Tiff32 | RasterFormat::GeoTiff32),
+            if format.is_georeferenced() {
+                georef.as_ref()
+            } else {
+                None
+            },
+            MapKind::Height,
+        )?,
+    };
+    let file = File::create(path)?;
+    let mut w = BufWriter::with_capacity(1 << 20, file);
+    w.write_all(&bytes)?;
+    w.flush()?;
+    Ok((
+        RasterInfo {
+            format: format.name(),
+            map: "height",
+            width: hf.width,
+            height: hf.height,
+            channels: names.len(),
+            sample: match format {
+                RasterFormat::Exr16 | RasterFormat::GeoTiff16 | RasterFormat::Tiff16 => {
+                    if format == RasterFormat::Exr16 {
+                        "float16"
+                    } else {
+                        "uint16"
+                    }
+                }
+                RasterFormat::Exr32 => "float32",
+                _ => "float32",
+            },
+            georeferenced: format.is_georeferenced(),
+            bytes: bytes.len() as u64,
+        },
+        layers,
+    ))
+}
+
+/// In-memory version of [`write_raster_with_layers`]. GeoTIFF-style formats
+/// need a file path and are refused here.
+pub fn raster_bytes_with_layers(
+    hf: &Heightfield,
+    masks: &[MaskLayer],
+    splat: Option<&SplatMap>,
+    format: RasterFormat,
+) -> Result<(Vec<u8>, RasterInfo, Vec<String>)> {
+    if format.is_georeferenced() {
+        return Err(TerraneError::Invalid(format!(
+            "{} needs georeferencing and a file path; use write_raster_with_layers instead",
+            format.name()
+        )));
+    }
+    hf.validate()?;
+    let (names, planes) = baked_height_planes(hf, masks, splat)?;
+    let layers = baked_layer_names(masks, splat);
+    let bytes = match format {
+        RasterFormat::Exr16 | RasterFormat::Exr32 => exr_bytes(
+            hf,
+            MapKind::Height,
+            &names,
+            &planes,
+            format == RasterFormat::Exr16,
+            None,
+        ),
+        RasterFormat::Tiff16 | RasterFormat::Tiff32 => tiff_bytes(
+            hf,
+            &names,
+            &planes,
+            format == RasterFormat::Tiff32,
+            None,
+            MapKind::Height,
+        )?,
+        RasterFormat::GeoTiff16 | RasterFormat::GeoTiff32 => unreachable!(),
+    };
+    let info = RasterInfo {
+        format: format.name(),
+        map: "height",
+        width: hf.width,
+        height: hf.height,
+        channels: names.len(),
+        sample: match format {
+            RasterFormat::Exr16 => "float16",
+            RasterFormat::Tiff16 => "uint16",
+            _ => "float32",
+        },
+        georeferenced: false,
+        bytes: bytes.len() as u64,
+    };
+    Ok((bytes, info, layers))
 }
 
 /// Import a heightfield from a 16-bit (or 8-bit) grayscale PNG or from an
@@ -808,9 +1014,9 @@ fn push_exr_attr(out: &mut Vec<u8>, name: &str, kind: &str, data: &[u8]) {
     out.extend_from_slice(data);
 }
 
-fn exr_header(
+fn exr_header<S: AsRef<str>>(
     hf: &Heightfield,
-    channels: &[&'static str],
+    channels: &[S],
     half: bool,
     kind: MapKind,
     georef: Option<&GeoRef>,
@@ -818,8 +1024,8 @@ fn exr_header(
     let mut out = Vec::new();
     out.extend_from_slice(&20000630u32.to_le_bytes());
     out.extend_from_slice(&2u32.to_le_bytes());
-    // Channels, sorted by name (B, G, R or Y).
-    let mut names: Vec<&'static str> = channels.to_vec();
+    // Channels, sorted by name (B, G, R, Y or baked layer names).
+    let mut names: Vec<&str> = channels.iter().map(|c| c.as_ref()).collect();
     names.sort_unstable();
     let mut chlist = Vec::new();
     for name in &names {
@@ -874,11 +1080,11 @@ fn exr_header(
     out
 }
 
-fn write_exr(
+fn write_exr<S: AsRef<str>>(
     path: &Path,
     hf: &Heightfield,
     kind: MapKind,
-    channels: &[&'static str],
+    channels: &[S],
     planes: &[Vec<f32>],
     half: bool,
     georef: Option<&GeoRef>,
@@ -892,10 +1098,10 @@ fn write_exr(
 }
 
 /// Assemble an uncompressed scanline OpenEXR file in memory.
-fn exr_bytes(
+fn exr_bytes<S: AsRef<str>>(
     hf: &Heightfield,
     kind: MapKind,
-    channels: &[&'static str],
+    channels: &[S],
     planes: &[Vec<f32>],
     half: bool,
     georef: Option<&GeoRef>,
@@ -917,11 +1123,11 @@ fn exr_bytes(
     while out.len() < data_start {
         out.push(0);
     }
-    let mut names: Vec<&'static str> = channels.to_vec();
+    let mut names: Vec<&str> = channels.iter().map(|c| c.as_ref()).collect();
     names.sort_unstable();
     let order: Vec<usize> = names
         .iter()
-        .map(|n| channels.iter().position(|c| c == n).unwrap())
+        .map(|n| channels.iter().position(|c| c.as_ref() == *n).unwrap())
         .collect();
     for y in 0..hf.height {
         out.extend_from_slice(&(y as i32).to_le_bytes());
@@ -979,10 +1185,10 @@ fn external_doubles(vals: &[f64]) -> TiffValue {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn write_tiff(
+fn write_tiff<S: AsRef<str>>(
     path: &Path,
     hf: &Heightfield,
-    channels: &[&'static str],
+    channels: &[S],
     planes: &[Vec<f32>],
     float: bool,
     georef: Option<&GeoRef>,
@@ -997,9 +1203,9 @@ fn write_tiff(
 }
 
 /// Assemble an uncompressed little-endian classic TIFF in memory.
-fn tiff_bytes(
+fn tiff_bytes<S: AsRef<str>>(
     hf: &Heightfield,
-    channels: &[&'static str],
+    channels: &[S],
     planes: &[Vec<f32>],
     float: bool,
     georef: Option<&GeoRef>,
@@ -1007,16 +1213,17 @@ fn tiff_bytes(
 ) -> Result<Vec<u8>> {
     let w = hf.width;
     let h = hf.height;
-    let samples = if channels.len() == 3 {
-        if channels == ["R", "G", "B"] {
-            3usize
-        } else {
-            return Err(TerraneError::Invalid(
-                "TIFF export supports one-channel or R,G,B channels".to_string(),
-            ));
-        }
-    } else {
+    let names: Vec<&str> = channels.iter().map(|c| c.as_ref()).collect();
+    if names.is_empty() || names.len() != planes.len() {
+        return Err(TerraneError::Invalid(
+            "TIFF export needs one plane per channel".to_string(),
+        ));
+    }
+    let rgb = names == ["R", "G", "B"];
+    let samples = if names.len() == 1 {
         1usize
+    } else {
+        names.len()
     };
     let cells = w * h;
     let mut data = Vec::with_capacity(cells * samples * if float { 4 } else { 2 });
@@ -1026,26 +1233,29 @@ fn tiff_bytes(
                 data.extend_from_slice(&plane[i].to_le_bytes());
             }
         }
-    } else if samples == 3 {
+    } else {
         for i in 0..cells {
             for plane in planes.iter().take(samples) {
                 let v = (plane[i].clamp(0.0, 1.0) * 65535.0).round() as u16;
                 data.extend_from_slice(&v.to_le_bytes());
             }
         }
-    } else {
-        for i in 0..cells {
-            let v = (planes[0][i].clamp(0.0, 1.0) * 65535.0).round() as u16;
-            data.extend_from_slice(&v.to_le_bytes());
-        }
     }
+    let layout = if rgb {
+        "3 samples per pixel RGB"
+    } else if samples == 1 {
+        "1 sample per pixel"
+    } else {
+        "multi-band samples per pixel"
+    };
     let desc = format!(
-        "Terrane {} map '{}', {}x{}, {}; height values are normalized grid units (multiply by height_scale_m={} for metres){}",
+        "Terrane {} map '{}', {}x{}, {} ({}); height values are normalized grid units (multiply by height_scale_m={} for metres){}",
         if float { "32-bit IEEE float" } else { "16-bit unsigned" },
         kind.name(),
         w,
         h,
-        if samples == 3 { "3 samples per pixel RGB" } else { "1 sample per pixel" },
+        layout,
+        names.join(","),
         hf.meta.height_scale_m,
         georef
             .map(|g| format!(
@@ -1057,12 +1267,12 @@ fn tiff_bytes(
     let mut entries: Vec<(u16, u16, u32, TiffValue)> = Vec::new();
     entries.push((256, TIFF_LONG, 1, inline_long(w as u32)));
     entries.push((257, TIFF_LONG, 1, inline_long(h as u32)));
-    if samples == 3 {
+    if samples > 1 {
         entries.push((
             258,
             TIFF_SHORT,
-            3,
-            external_shorts(&[if float { 32 } else { 16 }; 3]),
+            samples as u32,
+            external_shorts(&vec![if float { 32 } else { 16 }; samples]),
         ));
     } else {
         entries.push((
@@ -1073,12 +1283,15 @@ fn tiff_bytes(
         ));
     }
     entries.push((259, TIFF_SHORT, 1, inline_short(1)));
-    entries.push((
-        262,
-        TIFF_SHORT,
-        1,
-        inline_short(if samples == 3 { 2 } else { 1 }),
-    ));
+    entries.push((262, TIFF_SHORT, 1, inline_short(if rgb { 2 } else { 1 })));
+    if !rgb && samples > 1 {
+        entries.push((
+            338,
+            TIFF_SHORT,
+            (samples - 1) as u32,
+            external_shorts(&vec![0u16; samples - 1]),
+        ));
+    }
     let mut ascii = desc.into_bytes();
     ascii.push(0);
     entries.push((
@@ -1093,8 +1306,13 @@ fn tiff_bytes(
     entries.push((279, TIFF_LONG, 1, inline_long(data.len() as u32)));
     entries.push((284, TIFF_SHORT, 1, inline_short(1)));
     let fmtval = if float { 3 } else { 1 };
-    if samples == 3 {
-        entries.push((339, TIFF_SHORT, 3, external_shorts(&[fmtval; 3])));
+    if samples > 1 {
+        entries.push((
+            339,
+            TIFF_SHORT,
+            samples as u32,
+            external_shorts(&vec![fmtval; samples]),
+        ));
     } else {
         entries.push((339, TIFF_SHORT, 1, inline_short(fmtval)));
     }
