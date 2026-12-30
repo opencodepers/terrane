@@ -223,11 +223,20 @@ fn apply_erode_brush(hf: &mut Heightfield, weights: &[(usize, usize, f32)]) -> R
         }
         hf.data[idx] = a;
     }
+    // Create every map plane when missing so the saved project keeps the
+    // erosion and deposition layers: the .terrane encoder only writes maps
+    // when all four planes are present.
     if hf.maps.erosion.len() != cells {
         hf.maps.erosion = vec![0.0; cells];
     }
     if hf.maps.deposition.len() != cells {
         hf.maps.deposition = vec![0.0; cells];
+    }
+    if hf.maps.flow.len() != cells {
+        hf.maps.flow = vec![0.0; cells];
+    }
+    if hf.maps.wetness.len() != cells {
+        hf.maps.wetness = vec![0.0; cells];
     }
     for (i, &(x, y, _)) in weights.iter().enumerate() {
         let idx = y * w + x;

@@ -3845,6 +3845,12 @@ window.__terrane = {
     for (let i = 0; i < state.height.length; i++) s += state.height[i];
     return s;
   },
+  heightSqSum: () => {
+    if (!state.height) return 0;
+    let s = 0;
+    for (let i = 0; i < state.height.length; i++) s += state.height[i] * state.height[i];
+    return s;
+  },
   heightSample: (u, v) => sampleHeight(u, v),
   viewportPoint: (u, v) => {
     // Return a client point inside the canvas for a normalized map position

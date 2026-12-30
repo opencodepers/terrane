@@ -209,6 +209,16 @@ fn erode_brush_simulates_erosion_inside_the_footprint_and_writes_maps() {
     assert!(report.max_delta > 1e-4, "max delta {}", report.max_delta);
     assert_eq!(hf.maps.erosion.len(), hf.cells());
     assert_eq!(hf.maps.deposition.len(), hf.cells());
+    // All four map planes exist so a saved project keeps the erosion and
+    // deposition layers (the .terrane encoder writes maps only when all four
+    // planes are present).
+    assert_eq!(hf.maps.flow.len(), hf.cells());
+    assert_eq!(hf.maps.wetness.len(), hf.cells());
+    let project = terrane_core::Project::new(hf.clone());
+    let bytes = terrane_core::encode_project(&project).unwrap();
+    let saved = terrane_core::format::parse_project(&bytes).unwrap();
+    assert_eq!(saved.heightfield.maps.erosion, hf.maps.erosion);
+    assert_eq!(saved.heightfield.maps.deposition, hf.maps.deposition);
     assert!(
         hf.maps.erosion.iter().any(|&v| v > 0.0),
         "no erosion written"

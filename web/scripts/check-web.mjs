@@ -1821,6 +1821,7 @@ try {
     await setNumber(eb, "brush-radius", 0.18);
     await setNumber(eb, "brush-strength", 1.0);
     const ebBefore = await eb.evaluate(() => window.__terrane.heightSum());
+    const ebBeforeSq = await eb.evaluate(() => window.__terrane.heightSqSum());
     const eb0 = await ebStatus();
     const eA = await eb.evaluate(() => window.__terrane.viewportPoint(0.44, 0.5));
     const eB = await eb.evaluate(() => window.__terrane.viewportPoint(0.56, 0.56));
@@ -1837,27 +1838,33 @@ try {
     }, eb0.stats.undo + 1, { timeout: 30000 });
     await ebIdle(200);
     const ebAfter = await eb.evaluate(() => window.__terrane.heightSum());
+    const ebAfterSq = await eb.evaluate(() => window.__terrane.heightSqSum());
     const stEb = await ebStatus();
     const ebText = await eb.locator("#brush-report").innerText().catch(() => "");
+    // Erosion moves material downslope inside the brush footprint: total height
+    // (mass) is conserved, so the height check uses the sum of squares, which
+    // drops when relief is smoothed.
     ok("erosion brush drag on the Terrain view changes heights, writes the erosion and deposition layers and is one undo step",
-      /erode/.test(ebText) && Math.abs(ebAfter - ebBefore) > 1e-6 && stEb.stats.maxErosion > 0 && stEb.stats.maxDeposition > 0 && stEb.stats.undo === eb0.stats.undo + 1,
-      `height sum ${ebBefore.toFixed(4)} → ${ebAfter.toFixed(4)}, max erosion ${Number(stEb.stats.maxErosion).toFixed(5)}, max deposition ${Number(stEb.stats.maxDeposition).toFixed(5)}, undo ${eb0.stats.undo} → ${stEb.stats.undo}, report "${ebText.replace(/\s+/g, " ").slice(0, 90)}"`);
+      /erode/.test(ebText) && Math.abs(ebAfterSq - ebBeforeSq) > 1e-6 && stEb.stats.maxErosion > 0 && stEb.stats.maxDeposition > 0 && stEb.stats.undo === eb0.stats.undo + 1,
+      `height sum of squares ${ebBeforeSq.toFixed(4)} → ${ebAfterSq.toFixed(4)} (sum ${ebAfter.toFixed(4)}), max erosion ${Number(stEb.stats.maxErosion).toFixed(5)}, max deposition ${Number(stEb.stats.maxDeposition).toFixed(5)}, undo ${eb0.stats.undo} → ${stEb.stats.undo}, report "${ebText.replace(/\s+/g, " ").slice(0, 90)}"`);
     // Undo restores heights and clears the marker maps; redo restores both.
     await eb.click("#btn-undo");
     await eb.waitForFunction((u) => { const s = window.__terrane.status(); return s.stats.undo === u && !s.busy; }, eb0.stats.undo, { timeout: 30000 });
     await ebIdle(150);
     const ebUndone = await eb.evaluate(() => window.__terrane.heightSum());
+    const ebUndoneSq = await eb.evaluate(() => window.__terrane.heightSqSum());
     ok("erosion brush undo restores the pre-brush heights and redo replays the erosion",
-      Math.abs(ebUndone - ebBefore) < 1e-4,
-      `height sum back to ${ebUndone.toFixed(4)} (was ${ebBefore.toFixed(4)})`);
+      Math.abs(ebUndone - ebBefore) < 1e-4 && Math.abs(ebUndoneSq - ebBeforeSq) < 1e-4,
+      `height sum back to ${ebUndone.toFixed(4)} (was ${ebBefore.toFixed(4)}), sum of squares ${ebUndoneSq.toFixed(4)} (was ${ebBeforeSq.toFixed(4)})`);
     await eb.click("#btn-redo");
     await eb.waitForFunction((u) => { const s = window.__terrane.status(); return s.stats.undo === u && !s.busy; }, eb0.stats.undo + 1, { timeout: 30000 });
     await ebIdle(150);
     const ebRedone = await eb.evaluate(() => window.__terrane.heightSum());
+    const ebRedoneSq = await eb.evaluate(() => window.__terrane.heightSqSum());
     const ebRedoSt = await ebStatus();
     ok("erosion brush redo restores the eroded heights and the erosion/deposition maps",
-      Math.abs(ebRedone - ebAfter) < 1e-4 && ebRedoSt.stats.maxErosion > 0 && ebRedoSt.stats.maxDeposition > 0,
-      `height sum ${ebRedone.toFixed(4)} (eroded ${ebAfter.toFixed(4)}), max erosion ${Number(ebRedoSt.stats.maxErosion).toFixed(5)}`);
+      Math.abs(ebRedone - ebAfter) < 1e-4 && Math.abs(ebRedoneSq - ebAfterSq) < 1e-4 && ebRedoSt.stats.maxErosion > 0 && ebRedoSt.stats.maxDeposition > 0,
+      `height sum ${ebRedone.toFixed(4)} (eroded ${ebAfter.toFixed(4)}), sum of squares ${ebRedoneSq.toFixed(4)} (eroded ${ebAfterSq.toFixed(4)}), max erosion ${Number(ebRedoSt.stats.maxErosion).toFixed(5)}`);
     // Shared history stack: a path edit lands on top of the erosion dab; undo
     // removes the path edit first, then the erosion dab.
     await eb.click('.tw-rail-btn[data-panel="paths"]');
@@ -1888,9 +1895,10 @@ try {
     await eb.waitForFunction((u) => { const s = window.__terrane.status(); return s.stats.undo === u && !s.busy; }, eb0.stats.undo, { timeout: 30000 });
     await ebIdle(200);
     const ebAfterUndoAll = await eb.evaluate(() => window.__terrane.heightSum());
+    const ebAfterUndoAllSq = await eb.evaluate(() => window.__terrane.heightSqSum());
     ok("second undo reaches the erosion brush dab and restores the original terrain",
-      Math.abs(ebAfterUndoAll - ebBefore) < 1e-4,
-      `height sum ${ebAfterUndoAll.toFixed(4)} (original ${ebBefore.toFixed(4)})`);
+      Math.abs(ebAfterUndoAll - ebBefore) < 1e-4 && Math.abs(ebAfterUndoAllSq - ebBeforeSq) < 1e-4,
+      `height sum ${ebAfterUndoAll.toFixed(4)} (original ${ebBefore.toFixed(4)}), sum of squares ${ebAfterUndoAllSq.toFixed(4)} (original ${ebBeforeSq.toFixed(4)})`);
     await eb.click("#btn-redo");
     await eb.waitForFunction((u) => { const s = window.__terrane.status(); return s.stats.undo === u && !s.busy; }, eb0.stats.undo + 1, { timeout: 30000 });
     await ebIdle(200);
@@ -1901,18 +1909,22 @@ try {
     await eb.click("#btn-generate");
     await waitStats(eb, () => /^Generated 256/.test(window.__terrane.status().message) && !window.__terrane.status().busy, 90000);
     const ebRegenSum = await eb.evaluate(() => window.__terrane.heightSum());
+    const ebRegenSq = await eb.evaluate(() => window.__terrane.heightSqSum());
     await eb.setInputFiles("#file-open", ebDl.path);
     await waitStats(eb, () => /^Opened /.test(window.__terrane.status().message) && !window.__terrane.status().busy, 60000);
     await ebIdle(300);
     const ebOpenedSum = await eb.evaluate(() => window.__terrane.heightSum());
+    const ebOpenedSq = await eb.evaluate(() => window.__terrane.heightSqSum());
     const ebOpened = await ebStatus();
     ok("saved .terrane keeps the erosion brush heights and the erosion/deposition map layers through regenerate + open",
-      ebDl.name.endsWith(".terrane") && Math.abs(ebRegenSum - ebAfter) > 1e-4 && Math.abs(ebOpenedSum - ebAfter) < 1e-4
+      ebDl.name.endsWith(".terrane") && Math.abs(ebRegenSq - ebAfterSq) > 1e-4 && Math.abs(ebOpenedSq - ebAfterSq) < 1e-4 && Math.abs(ebOpenedSum - ebAfter) < 1e-4
         && ebOpened.stats.maxErosion > 0 && ebOpened.stats.maxDeposition > 0 && ebOpened.stats.undo === 0,
-      `${ebDl.name}, ${ebDl.buf.length.toLocaleString("en-US")} bytes; regenerated sum ${ebRegenSum.toFixed(2)}, opened sum ${ebOpenedSum.toFixed(4)} (saved eroded ${ebAfter.toFixed(4)}), max erosion ${Number(ebOpened.stats.maxErosion).toFixed(5)}, max deposition ${Number(ebOpened.stats.maxDeposition).toFixed(5)}, undo ${ebOpened.stats.undo}`);
+      `${ebDl.name}, ${ebDl.buf.length.toLocaleString("en-US")} bytes; regenerated sum of squares ${ebRegenSq.toFixed(2)}, opened sum of squares ${ebOpenedSq.toFixed(4)} (saved eroded ${ebAfterSq.toFixed(4)}), max erosion ${Number(ebOpened.stats.maxErosion).toFixed(5)}, max deposition ${Number(ebOpened.stats.maxDeposition).toFixed(5)}, undo ${ebOpened.stats.undo}`);
     numbers.erosionBrush = {
       heightSumBefore: Number(ebBefore.toFixed(4)),
       heightSumAfter: Number(ebAfter.toFixed(4)),
+      heightSqSumBefore: Number(ebBeforeSq.toFixed(4)),
+      heightSqSumAfter: Number(ebAfterSq.toFixed(4)),
       maxErosion: ebOpened.stats.maxErosion,
       maxDeposition: ebOpened.stats.maxDeposition,
       projectBytes: ebDl.buf.length,
