@@ -1941,6 +1941,7 @@ async function paintAtPoint(p, begin) {
     state.lastBrush = stats.brush;
     state.editSeq = (state.editSeq || 0) + 1;
     state.stats = stats;
+    setMessage(`Brush ${stats.brush.tool}: ${stats.brush.changed_cells} cells changed, max delta ${Number(stats.brush.max_delta).toFixed(4)} (${state.lastMs.toFixed(0)} ms)`);
     state.height = await state.engine.height();
     rebuildGeometry();
     updateReadout();

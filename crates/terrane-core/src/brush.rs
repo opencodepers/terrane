@@ -199,8 +199,8 @@ fn apply_erode_brush(hf: &mut Heightfield, weights: &[(usize, usize, f32)]) -> R
             let received = (target - pass[j]).max(0.0);
             // Weighted damping keeps the pass update smooth; both cells move
             // toward each other without overshooting.
-            next[i] = next[i] - moved;
-            next[j] = next[j] + received;
+            next[i] -= moved;
+            next[j] += received;
             eroded[i] += moved;
             deposited[j] += received;
         }

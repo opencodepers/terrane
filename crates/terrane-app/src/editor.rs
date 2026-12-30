@@ -49,6 +49,8 @@ pub enum Tool {
     Smooth,
     /// Flatten heights.
     Flatten,
+    /// Local erosion simulation under the brush (writes erosion/deposition maps).
+    Erode,
     /// Paint the active mask layer.
     PaintMask,
     /// Paint the active material weight.
@@ -65,12 +67,13 @@ pub enum Tool {
 
 impl Tool {
     /// All tools in toolbar order.
-    pub const ALL: [Tool; 11] = [
+    pub const ALL: [Tool; 12] = [
         Tool::Orbit,
         Tool::Raise,
         Tool::Lower,
         Tool::Smooth,
         Tool::Flatten,
+        Tool::Erode,
         Tool::PaintMask,
         Tool::PaintSplat,
         Tool::River,
@@ -87,6 +90,7 @@ impl Tool {
             Tool::Lower => "Lower",
             Tool::Smooth => "Smooth",
             Tool::Flatten => "Flatten",
+            Tool::Erode => "Erode",
             Tool::PaintMask => "Mask",
             Tool::PaintSplat => "Splat",
             Tool::River => "River",
@@ -104,6 +108,7 @@ impl Tool {
             Tool::Lower => "3",
             Tool::Smooth => "4",
             Tool::Flatten => "5",
+            Tool::Erode => "E",
             Tool::PaintMask => "6",
             Tool::PaintSplat => "7",
             Tool::River => "8",
@@ -127,6 +132,7 @@ impl Tool {
             Tool::Lower => Some(BrushTool::Lower),
             Tool::Smooth => Some(BrushTool::Smooth),
             Tool::Flatten => Some(BrushTool::Flatten),
+            Tool::Erode => Some(BrushTool::Erode),
         }
     }
 
@@ -138,6 +144,7 @@ impl Tool {
             "lower" => Some(Tool::Lower),
             "smooth" => Some(Tool::Smooth),
             "flatten" => Some(Tool::Flatten),
+            "erode" | "erosion" | "simulate" | "simulation" => Some(Tool::Erode),
             "mask" | "paint_mask" => Some(Tool::PaintMask),
             "splat" | "paint_splat" => Some(Tool::PaintSplat),
             "river" => Some(Tool::River),
@@ -4018,6 +4025,41 @@ mod tests {
             assert_eq!(ed.heightfield.data, before, "{tool:?}");
             assert_eq!(ed.heightfield.data, bump, "{tool:?}");
         }
+        // Erode brush: writes the height layer and the erosion/deposition
+        // maps in one undo step in the same history stack as the other tools.
+        {
+            let mut ramp = editor_with(simple_graph(33));
+            for y in 0..33 {
+                for x in 0..33 {
+                    ramp.heightfield.data[y * 33 + x] = 0.2 + 0.6 * (x as f32 / 32.0);
+                }
+            }
+            ramp.tool = Tool::Erode;
+            ramp.brush_radius = 0.25;
+            ramp.brush_strength = 1.0;
+            assert!(ramp.heightfield.maps.erosion.is_empty());
+            let before = ramp.heightfield.clone();
+            let r = ramp.brush_click(0.5, 0.5).unwrap();
+            assert!(r.changed_cells > 0, "erode brush changed nothing");
+            assert_ne!(ramp.heightfield.data, before.data);
+            assert!(ramp.heightfield.maps.erosion.iter().any(|&v| v > 0.0));
+            assert!(ramp.heightfield.maps.deposition.iter().any(|&v| v > 0.0));
+            assert!(ramp.undo());
+            assert_eq!(ramp.heightfield.data, before.data);
+            assert!(ramp.heightfield.maps.erosion.is_empty());
+            assert!(ramp.redo());
+            assert!(ramp.heightfield.maps.erosion.iter().any(|&v| v > 0.0));
+            // Shared history stack with a path edit.
+            ramp.tool = Tool::River;
+            ramp.tool = Tool::Erode;
+            let after_erode = ramp.heightfield.data.clone();
+            ramp.begin_drag();
+            ramp.brush_at(0.5, 0.5);
+            ramp.end_drag();
+            assert_eq!(ramp.undo_depth(), 2);
+            assert!(ramp.undo());
+            assert_eq!(ramp.heightfield.data, after_erode);
+        }
         ed.tool = Tool::Orbit;
         ed.brush_at(0.5, 0.5);
         ed.brush_click(0.5, 0.5);
@@ -4152,7 +4194,9 @@ mod tests {
         assert_eq!(Tool::parse("river"), Some(Tool::River));
         assert_eq!(Tool::parse("road"), Some(Tool::Road));
         assert_eq!(Tool::parse("object"), Some(Tool::Object));
-        assert_eq!(Tool::ALL.len(), 11);
+        assert_eq!(Tool::parse("erode"), Some(Tool::Erode));
+        assert_eq!(Tool::parse("simulate"), Some(Tool::Erode));
+        assert_eq!(Tool::ALL.len(), 12);
     }
 
     #[test]

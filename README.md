@@ -211,8 +211,8 @@ opens with five weight-map thumbnails.
   desktop gaps: [docs/SPECTRUM2.md](docs/SPECTRUM2.md).
 - **Viewport**: Orbit tool (1) drags to orbit; with any brush tool, left-drag
   paints and right-drag orbits. Shift+right-drag pans, the wheel zooms. Tools:
-  Orbit, Raise, Lower, Smooth, Flatten, Mask, Splat, River, Road, Object
-  (keys 1 to 9 and 0); radius and strength sliders on the left. V cycles
+  Orbit, Raise, Lower, Smooth, Flatten, Erode (key E), Mask, Splat, River, Road,
+  Object (keys 1 to 9 and 0); radius and strength sliders on the left. V cycles
   Terrain, Mask, Splat, Texture, River, Road and Objects views. The River and
   Road tools click points into the viewport; Enter or Finish carves, Backspace
   removes the last point and Esc cancels. The Object tool moves the selected
