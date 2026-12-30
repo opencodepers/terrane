@@ -71,9 +71,10 @@ No install, no account, no server: a static site that runs the repository's own
   normalized weight plane per material (grass, rock, sand, snow by default, add
   a material, assign from a mask or the whole field, replace switch, paint
   dabs); 8-bit PNG splat export (RGB8 preview and grayscale8 material plane).
-  Masks and splat are browser session state, cleared when the grid changes,
-  and are not saved in `.terrane` or `.tses`. Over-budget mask or splat
-  operations are refused before allocation against the 1,024 MiB resident plan.
+  Masks and splat are cleared when the grid changes; they are saved in
+  `.terrane` (envelope 7) and `.tses` (version 3) files and in local save slots.
+  Over-budget mask or splat operations are refused before allocation against
+  the 1,024 MiB resident plan.
 - **Rivers and roads:** polyline paths edited on the viewport (click adds a
   point, drag moves a point, select and delete a point, delete the path).
   Rivers take width, depth, bed slope, meander noise, meander frequency and
@@ -85,9 +86,13 @@ No install, no account, no server: a static site that runs the repository's own
 - **Project library:** folders and tags over the named local save slots;
   search by name or tag, filter by folder or exact tag, rename a slot, move it
   between folders, delete inside a folder, create/rename/delete folders (slots
-  move to Unfiled). Folders and tags are additive IndexedDB meta records, so
-  old slot records load with no folder and no tags; the 512 MiB per-slot
-  session budget is unchanged.
+  move to Unfiled). Slot cards show the saved mask layers (name and bytes) and
+  splat materials/weight bytes from the slot metadata; old slot records load
+  with no layers listed. Folders and tags are additive IndexedDB meta records,
+  so old slot records load with no folder and no tags; the 512 MiB per-slot
+  session budget is unchanged. A local save refused at a large grid shows a
+  persistent `s2-InlineAlert` in the Local save and Project library panels with
+  the resident-memory breakdown, not only in the status line.
 - **Views:** lit 3D terrain mesh, 3D wireframe mesh, and 2D map layers (shaded
   relief, height, normal, colour, flow, sediment, erosion, deposition,
   wetness) in the Map view.

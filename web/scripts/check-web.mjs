@@ -1687,6 +1687,39 @@ try {
       splatPreviewPng: { name: splatPrev.name, bytes: splatPrev.buf.length, width: prevInfo?.width, height: prevInfo?.height, depth: prevInfo?.depth, colour: prevInfo?.colour },
       splatPlanePng: { name: splatPlane.name, bytes: splatPlane.buf.length, width: planeInfo?.width, height: planeInfo?.height, depth: planeInfo?.depth, colour: planeInfo?.colour },
     };
+    // 10b. Slot card in the Project library shows the mask and splat contents.
+    await mwait(() => {
+      const st = window.__terrane.status();
+      const slot = (st.persist.slots || []).find((x) => x.slot === 1);
+      return st.persist.state === "saved" && !st.busy && slot && slot.splat && slot.splat.materials && slot.splat.materials.includes("mud")
+        && Array.isArray(slot.masks) && slot.masks.length === window.__terrane.status().aux.masks.length;
+    }, null, 60000);
+    await mpage.click('.tw-rail-btn[data-panel="library"]');
+    await mpage.waitForSelector('#lib-slot-list [data-slot-card="1"] .tw-lib-slot-layers');
+    const slotLayerInfo = await mpage.evaluate(() => {
+      const card = document.querySelector('#lib-slot-list [data-slot-card="1"]');
+      const st = window.__terrane.status();
+      return {
+        badges: [...card.querySelectorAll(".tw-slot-layer-mask, .tw-slot-layer-splat")].map((x) => x.textContent.trim()),
+        meta: card.querySelector(".tw-lib-slot-meta").textContent,
+        slot: (st.persist.slots || []).find((x) => x.slot === 1) || null,
+        activeSlot: st.persist.slot,
+      };
+    });
+    const wantMasks = ma.masks.map((m) => `mask: ${m.name}`);
+    ok("Project library slot card lists the saved mask layers and splat materials from slot metadata",
+      slotLayerInfo.activeSlot === 1 && slotLayerInfo.badges.some((b) => b.startsWith("mask: ")) && slotLayerInfo.badges.some((b) => b.startsWith("splat: grass"))
+        && wantMasks.every((w) => slotLayerInfo.badges.some((b) => b.startsWith(w)))
+        && slotLayerInfo.meta.includes("mask") && slotLayerInfo.meta.includes("splat: grass")
+        && slotLayerInfo.slot && Array.isArray(slotLayerInfo.slot.masks) && slotLayerInfo.slot.masks.length === ma.masks.length
+        && slotLayerInfo.slot.splat && slotLayerInfo.slot.splat.materials.length === 5,
+      `slot ${slotLayerInfo.activeSlot}: ${slotLayerInfo.badges.slice(0, 8).join(", ")}; meta "${slotLayerInfo.meta.slice(0, 140)}"`);
+    numbers.slotLayers = {
+      masks: ma.masks.length, maskNames: ma.masks.map((m) => m.name), materials: matsAfterAdd,
+      badges: slotLayerInfo.badges.slice(0, 6),
+    };
+    await mpage.click('.tw-rail-btn[data-panel="masks"]');
+    await mpage.waitForSelector("#btn-mask-generate");
     // 11. Delete a mask layer.
     await mpage.selectOption("#mask-active", "mixed");
     await mwait(() => document.getElementById("mask-active").value === "mixed");
@@ -1785,9 +1818,29 @@ try {
       await bpage.waitForFunction(() => /local save refused before encoding/.test(window.__terrane.status().message), null, { timeout: 30000 });
       bp = await bpage.evaluate(() => ({ state: window.__terrane.status().persist.state, msg: window.__terrane.status().message }));
     } catch (e) { bp = { state: "timeout", msg: String(e.message || e).slice(0, 120) }; }
+    await bpage.click('.tw-rail-btn[data-panel="export"]');
+    await bpage.waitForSelector("#persist-refusal");
+    const refusalUi = await bpage.evaluate(() => {
+      const box = document.getElementById("persist-refusal");
+      return { hidden: !box || box.hidden, text: box ? box.textContent : "", panel: window.__terrane.status().panel };
+    });
     ok("4096² local save with a mask layer is refused before encoding, keeping the page alive",
       /local save refused before encoding/.test(bp.msg) && /memory budget/.test(bp.msg) && /last saved session in this slot is kept/.test(bp.msg),
       `persist ${bp.state}: "${bp.msg.slice(0, 170)}"`);
+    ok("4096² local save refusal is shown as a persistent alert in the Local save panel, not just the status line",
+      !refusalUi.hidden && /Local save refused: local save refused before encoding/.test(refusalUi.text) && /1,024 MiB resident memory budget/.test(refusalUi.text) && /last saved session in this slot is kept/.test(refusalUi.text),
+      `panel ${refusalUi.panel}, alert "${refusalUi.text.slice(0, 190)}"`);
+    await bpage.click('.tw-rail-btn[data-panel="library"]');
+    let libRefusal = { hidden: true, text: "" };
+    try {
+      await bpage.waitForFunction(() => { const el = document.getElementById("lib-persist-refusal"); return el && !el.hidden && el.textContent.length > 0; }, null, { timeout: 15000 });
+      libRefusal = await bpage.evaluate(() => { const el = document.getElementById("lib-persist-refusal"); return { hidden: el.hidden, text: el.textContent }; });
+    } catch (e) { libRefusal = { hidden: true, text: String(e.message || e).slice(0, 120) }; }
+    ok("4096² local save refusal is also shown in the Project library panel",
+      !libRefusal.hidden && /memory budget/.test(libRefusal.text) && /last saved session in this slot is kept/.test(libRefusal.text),
+      `alert "${libRefusal.text.slice(0, 190)}"`);
+    await bpage.click('.tw-rail-btn[data-panel="masks"]');
+    await bpage.waitForSelector("#btn-splat-assign");
     // Splat assignment needs 4 planes x 64 MiB = 256 MiB more: refused before allocating.
     await bpage.selectOption("#splat-material", "rock");
     await clickAndWait("#btn-splat-assign", () => { const st = window.__terrane.status(); return !st.busy && /splat assign refused/.test(st.aux.lastRefused); });
