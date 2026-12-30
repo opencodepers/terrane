@@ -84,6 +84,7 @@ const state = {
   meshMax: 65536,
   exportMapKind: "shaded",
   lastMs: 0,
+  draws: 0,
   lastErosion: null,
   lastBrush: null,
   // Byte length of the last downloaded export buffer. The page keeps the
@@ -371,17 +372,24 @@ function initGL() {
   if (typeof ResizeObserver !== "undefined") new ResizeObserver(resizeCanvas).observe($("canvas-wrap"));
   window.addEventListener("resize", resizeCanvas);
 }
-function resizeCanvas() {
-  if (!state.gl) return;
+// Fit the drawing buffer to the wrapper at the clamped device pixel ratio.
+// Returns true when the size changed; changing canvas.width/height clears the
+// buffer to black, so the caller must draw in the same task.
+function fitCanvas() {
+  if (!state.gl) return false;
   const wrap = $("canvas-wrap");
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   const w = Math.max(1, Math.round(wrap.clientWidth * dpr));
   const h = Math.max(1, Math.round(wrap.clientHeight * dpr));
-  if (canvas.width !== w || canvas.height !== h) {
-    canvas.width = w;
-    canvas.height = h;
-    state.gl.viewport(0, 0, w, h);
-  }
+  if (canvas.width === w && canvas.height === h) return false;
+  canvas.width = w;
+  canvas.height = h;
+  state.gl.viewport(0, 0, w, h);
+  return true;
+}
+// ResizeObserver and window resize entry point: resize and redraw a frame.
+function resizeCanvas() {
+  if (fitCanvas()) draw();
 }
 
 // ---------------------------------------------------------------------------
@@ -543,8 +551,9 @@ function draw() {
   pathsScheduleOverlay();
   const gl = state.gl;
   if (!gl) return;
-  resizeCanvas();
+  fitCanvas();
   gl.viewport(0, 0, canvas.width, canvas.height);
+  state.draws++;
   gl.clearColor(0.016, 0.027, 0.04, 1);
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   gl.disable(gl.DEPTH_TEST);
@@ -600,10 +609,9 @@ function draw() {
   else gl.drawElements(gl.TRIANGLES, mesh.count, gl.UNSIGNED_SHORT, 0);
 }
 
-function readPixelStats() {
+function readFrameStats() {
   const gl = state.gl;
   if (!gl) return null;
-  draw();
   const w = canvas.width;
   const h = canvas.height;
   const px = new Uint8Array(w * h * 4);
@@ -622,6 +630,10 @@ function readPixelStats() {
     if (r > g + 20 && r > b + 20) warm++;
   }
   return { width: w, height: h, mean: count ? sum / count : 0, bright, warm };
+}
+function readPixelStats() {
+  draw();
+  return readFrameStats();
 }
 
 // ---------------------------------------------------------------------------
@@ -3824,6 +3836,14 @@ window.__terrane = {
     cells: state.gridW * state.gridH,
     stats: state.stats,
     lastMs: state.lastMs,
+    draws: state.draws,
+    canvas: {
+      width: canvas.width,
+      height: canvas.height,
+      cssWidth: canvas.clientWidth,
+      cssHeight: canvas.clientHeight,
+      dpr: Math.min(window.devicePixelRatio || 1, 2),
+    },
     busy: state.busy,
     lastError: state.lastError,
     message: state.message,
@@ -3910,6 +3930,9 @@ window.__terrane = {
     return { ms: performance.now() - t0, maxErosion: stats.maxErosion, mean: stats.mean };
   },
   renderNow: () => readPixelStats(),
+  // Read the current drawing buffer without calling draw(), so a check can
+  // prove that a resize (or any other trigger) drew a frame by itself.
+  frameNow: () => readFrameStats(),
   heightSum: () => {
     if (!state.height) return 0;
     let s = 0;

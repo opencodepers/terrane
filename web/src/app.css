@@ -187,7 +187,10 @@ button, input, select, textarea { font-family: inherit; }
 
 /* Centre viewport. */
 .tw-stage { position: relative; min-width: 0; min-height: 0; display: flex; background: var(--s2-background-base-color); overflow: hidden; }
-.tw-canvas-wrap { position: relative; flex: 1 1 auto; width: 100%; min-height: calc(var(--s2-spacing-1000) * 5); background: var(--s2-gray-1000); overflow: hidden; }
+/* Static black: the viewport clear colour is dark in both themes, and
+   --s2-gray-1000 flips to white in dark mode, which showed as a 1 px light
+   line through any compositor or rounding gap in the canvas. */
+.tw-canvas-wrap { position: relative; flex: 1 1 auto; width: 100%; min-height: calc(var(--s2-spacing-1000) * 5); background: var(--s2-black); overflow: hidden; }
 #viewport { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
 #viewport:active { cursor: grabbing; }
 #viewport.is-brush { cursor: crosshair; }

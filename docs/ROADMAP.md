@@ -286,6 +286,7 @@ No feature work on any UI surface until the component workbench exists for that 
 - [x] Baked height export: `--bake-layers` / MCP `bake_layers` / web Export switch writes `mask_*` and `splat_*` channels into EXR, TIFF and GeoTIFF where supported; PNG16/PNG8/RAW16/RAW32 report `dropped_layers`; docs/INTERCHANGE.md lists formats that drop masks; web combined export priced against the 1,024 MiB resident plan and refused before allocation (PR #23)
 - [x] Web save slots: folder/tag grouping kept, slot cards list mask layers and splat materials/bytes from slot metadata, mask/splat edits schedule local save, 4096² save refusals show persistent S2 InlineAlert in Local save and Project library panels (PR #24)
 - [x] Release alignment: desktop/crates/web/Pages at 1.6.0 (core 1.6.0), release notes `docs/releases/v1.6.0.md`, tag `v1.6.0`; browser checks on Chromium, Firefox and Linux Playwright WebKit; untested cases named in `docs/PLATFORMS.md` and release notes
+- [x] Post-release fix (PR #28): web viewport redraws one frame when the window resizes (canvas buffer tracks CSS size × clamped device pixel ratio at 1x and 2x; resize handler redraws instead of leaving the cleared buffer black), and the canvas wrapper backdrop is static black in both themes; Chromium resize regression added (1000→1440, draw counter + no-draw readback)
 
 ## Browser application (shipped web build 1.6.0; see evidence below)
 
