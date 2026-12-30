@@ -21,6 +21,9 @@ pub enum BrushTool {
     Smooth,
     /// Flatten heights toward a target value or the mean under the brush.
     Flatten,
+    /// Local erosion simulation: move material down slopes inside the brush
+    /// and record it in the erosion and deposition maps.
+    Erode,
 }
 
 impl BrushTool {
@@ -31,6 +34,7 @@ impl BrushTool {
             BrushTool::Lower => "lower",
             BrushTool::Smooth => "smooth",
             BrushTool::Flatten => "flatten",
+            BrushTool::Erode => "erode",
         }
     }
 
@@ -41,8 +45,9 @@ impl BrushTool {
             "lower" => Ok(BrushTool::Lower),
             "smooth" => Ok(BrushTool::Smooth),
             "flatten" => Ok(BrushTool::Flatten),
+            "erode" | "erosion" | "simulate" | "simulation" => Ok(BrushTool::Erode),
             other => Err(TerraneError::Invalid(format!(
-                "unknown brush tool '{other}' (choose raise, lower, smooth, flatten)"
+                "unknown brush tool '{other}' (choose raise, lower, smooth, flatten, erode)"
             ))),
         }
     }
@@ -133,6 +138,116 @@ fn smoothstep01(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// Deterministic local erosion simulation for the `erode` brush.
+///
+/// Six passes move material from each footprint cell to its lowest 4-neighbour
+/// inside the footprint, scaled by the brush falloff and strength. The removed
+/// amount is added to `maps.erosion`, the received amount to
+/// `maps.deposition`; both maps are created when missing and never cleared, so
+/// repeated dabs accumulate. Only cells inside the brush footprint change.
+fn apply_erode_brush(hf: &mut Heightfield, weights: &[(usize, usize, f32)]) -> Result<BrushReport> {
+    let w = hf.width;
+    let cells = hf.cells();
+    if weights.is_empty() {
+        return Ok(BrushReport {
+            tool: BrushTool::Erode.name().to_string(),
+            affected_cells: 0,
+            changed_cells: 0,
+            max_delta: 0.0,
+            mean_delta: 0.0,
+        });
+    }
+    // Footprint-local storage: cell index -> position in `heights`.
+    let mut pos = std::collections::HashMap::with_capacity(weights.len() * 2);
+    let mut heights: Vec<f32> = Vec::with_capacity(weights.len());
+    for (i, &(x, y, _)) in weights.iter().enumerate() {
+        pos.insert(y * w + x, i);
+        heights.push(hf.data[y * w + x]);
+    }
+    let before = heights.clone();
+    let mut eroded = vec![0.0f32; weights.len()];
+    let mut deposited = vec![0.0f32; weights.len()];
+    const PASSES: usize = 6;
+    for _ in 0..PASSES {
+        let pass = heights.clone();
+        let mut next = pass.clone();
+        for (i, &(x, y, weight)) in weights.iter().enumerate() {
+            let here = pass[i];
+            let mut lowest: Option<(usize, f32)> = None;
+            for (dx, dy) in [(-1isize, 0isize), (1, 0), (0, -1), (0, 1)] {
+                let nx = x as isize + dx;
+                let ny = y as isize + dy;
+                if nx < 0 || ny < 0 || nx >= w as isize || ny >= hf.height as isize {
+                    continue;
+                }
+                let nidx = ny as usize * w + nx as usize;
+                let Some(&j) = pos.get(&nidx) else { continue };
+                let hv = pass[j];
+                if hv < here && lowest.map(|(_, lh)| hv < lh).unwrap_or(true) {
+                    lowest = Some((j, hv));
+                }
+            }
+            let Some((j, lower)) = lowest else { continue };
+            let diff = here - lower;
+            if diff <= 0.0 {
+                continue;
+            }
+            let want = diff * weight * 0.2;
+            let new_here = (here - want).max(0.0);
+            let moved = here - new_here;
+            let target = (pass[j] + moved).min(1.0);
+            let received = (target - pass[j]).max(0.0);
+            // Weighted damping keeps the pass update smooth; both cells move
+            // toward each other without overshooting.
+            next[i] = next[i] - moved;
+            next[j] = next[j] + received;
+            eroded[i] += moved;
+            deposited[j] += received;
+        }
+        heights = next.into_iter().map(|v| v.clamp(0.0, 1.0)).collect();
+    }
+    let mut changed = 0usize;
+    let mut max_delta = 0.0f32;
+    let mut delta_sum = 0.0f64;
+    for (i, &(x, y, _)) in weights.iter().enumerate() {
+        let idx = y * w + x;
+        let b = before[i];
+        let a = heights[i];
+        if a != b {
+            changed += 1;
+            let delta = a - b;
+            delta_sum += delta as f64;
+            if delta.abs() > max_delta {
+                max_delta = delta.abs();
+            }
+        }
+        hf.data[idx] = a;
+    }
+    if hf.maps.erosion.len() != cells {
+        hf.maps.erosion = vec![0.0; cells];
+    }
+    if hf.maps.deposition.len() != cells {
+        hf.maps.deposition = vec![0.0; cells];
+    }
+    for (i, &(x, y, _)) in weights.iter().enumerate() {
+        let idx = y * w + x;
+        hf.maps.erosion[idx] += eroded[i];
+        hf.maps.deposition[idx] += deposited[i];
+    }
+    hf.validate()?;
+    Ok(BrushReport {
+        tool: BrushTool::Erode.name().to_string(),
+        affected_cells: weights.len(),
+        changed_cells: changed,
+        max_delta,
+        mean_delta: if weights.is_empty() {
+            0.0
+        } else {
+            (delta_sum / changed.max(1) as f64) as f32
+        },
+    })
+}
+
 /// Apply one brush dab to a heightfield in place.
 ///
 /// The falloff is `smoothstep(1 - d / radius)` in normalized coordinates. Raise
@@ -185,6 +300,9 @@ pub fn apply_brush(hf: &mut Heightfield, stroke: &BrushStroke) -> Result<BrushRe
     } else {
         0.0
     };
+    if stroke.tool == BrushTool::Erode {
+        return apply_erode_brush(hf, &weights);
+    }
     let snapshot = match stroke.tool {
         BrushTool::Smooth => hf.data.clone(),
         _ => Vec::new(),
@@ -222,6 +340,7 @@ pub fn apply_brush(hf: &mut Heightfield, stroke: &BrushStroke) -> Result<BrushRe
                 let t = target.unwrap_or(before);
                 before + (t - before) * weight
             }
+            BrushTool::Erode => unreachable!("erode is applied before the per-cell loop"),
         };
         let after = new.clamp(0.0, 1.0);
         if after != before {
