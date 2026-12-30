@@ -373,7 +373,7 @@ export async function listStoredSessions() {
   });
   const slots = new Map();
   for (let i = 1; i <= SLOT_COUNT; i++) {
-    slots.set(i, { slot: i, name: effectiveName(names, i), empty: true, bytes: 0, savedAt: "", grid: null, undo: 0, redo: 0 });
+    slots.set(i, { slot: i, name: effectiveName(names, i), empty: true, bytes: 0, savedAt: "", grid: null, undo: 0, redo: 0, masks: [], splat: null });
   }
   for (const { key, value } of records) {
     if (!value) continue;
@@ -384,7 +384,9 @@ export async function listStoredSessions() {
     const grid = meta.grid || null;
     const undo = Array.isArray(meta.undo) ? meta.undo.length : Number(meta.undo) || 0;
     const redo = Array.isArray(meta.redo) ? meta.redo.length : Number(meta.redo) || 0;
-    slots.set(slot, { slot, name: effectiveName(names, slot), empty: bytes === 0, bytes, savedAt: value.savedAt || "", grid, undo, redo });
+    const masks = Array.isArray(meta.masks) ? meta.masks : [];
+    const splat = meta.splat && Array.isArray(meta.splat.materials) ? meta.splat : null;
+    slots.set(slot, { slot, name: effectiveName(names, slot), empty: bytes === 0, bytes, savedAt: value.savedAt || "", grid, undo, redo, masks, splat });
   }
   for (const key of Object.keys(names)) {
     const slot = Number(key);
