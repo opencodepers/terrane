@@ -144,9 +144,9 @@ fn tool_rects(l: &Layout) -> Vec<Rect> {
         .enumerate()
         .map(|(i, _)| Rect {
             x: l.left.x + 12.0,
-            y: l.left.y + 30.0 + i as f32 * 19.0,
+            y: l.left.y + 30.0 + i as f32 * 18.0,
             w: l.left.w - 24.0,
-            h: 18.0,
+            h: 17.0,
         })
         .collect()
 }
@@ -3120,6 +3120,7 @@ fn tool_icon(tool: Tool) -> &'static str {
         Tool::Lower => "arrow-down",
         Tool::Smooth => "iterations",
         Tool::Flatten => "horizontal-rule",
+        Tool::Erode => "zap",
         Tool::PaintMask => "paintbrush",
         Tool::PaintSplat => "apps",
         Tool::River => "graph",
@@ -3995,7 +3996,7 @@ fn draw_ui(
             ui.icon(
                 tool_icon(tool),
                 (r.x + 8.0) * s,
-                (r.y + 1.5) * s,
+                (r.y + 1.0) * s,
                 16.0 * s,
                 icon_c,
             );
@@ -6969,6 +6970,7 @@ impl WindowState {
                 "3" => self.editor.tool = Tool::Lower,
                 "4" => self.editor.tool = Tool::Smooth,
                 "5" => self.editor.tool = Tool::Flatten,
+                "e" | "E" => self.editor.tool = Tool::Erode,
                 "6" => self.editor.tool = Tool::PaintMask,
                 "7" => self.editor.tool = Tool::PaintSplat,
                 "8" => self.editor.tool = Tool::River,

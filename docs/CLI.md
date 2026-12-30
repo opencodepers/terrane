@@ -230,7 +230,7 @@ terrane brush --in flat.terrane --out flat2.terrane --tool flatten --target 0.3 
 ```
 
 Flags: `--in` and `--out` (required; may be the same path), `--tool` (`raise`,
-`lower`, `smooth`, `flatten`; default `raise`), `--x`, `--y` (normalized
+`lower`, `smooth`, `flatten`, `erode`; default `raise`), `--x`, `--y` (normalized
 `0..=1`, default 0.5), `--radius` (fraction of the tile, default 0.15),
 `--strength` (`0..=1`, default 0.2), `--target` (flatten target, default mean
 under the brush), `--json`. The result has `output`, `width`, `height`,

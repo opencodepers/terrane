@@ -265,6 +265,24 @@ function pane(mode, density) {
       </div>
       <div class="s2-InlineAlert"><strong>Carve report:</strong> River 1: 665 cells carved, max cut 12.400 m, mean cut 3.100 m</div>
     </div>
+    <div class="wb-sec" data-wb-case="brush-erode"><h3 class="wb-sec-title">Erosion brush: Erode (simulation) selected in the Brush panel, radius and strength fields, Undo/Redo, last-dab report with the map layers</h3>
+      <div class="wb-grid">
+        <div class="wb-col">
+          <div class="wb-field"><label class="s2-Field-label" for="be-tool-${id}">Tool</label><div class="s2-Picker"><select class="s2-Picker-input" id="be-tool-${id}" aria-label="Brush tool"><option>Raise</option><option>Lower</option><option>Smooth</option><option>Flatten</option><option selected>Erode (simulation)</option></select></div></div>
+          <p class="s2-Section-note">Erode (simulation) runs a deterministic local erosion pass under the brush: it moves material down slopes inside the brush footprint, updates the terrain height layer and adds the removed and deposited amounts to the erosion and deposition map layers.</p>
+        </div>
+        <div class="wb-col">
+          <div class="wb-field"><label class="s2-Field-label" for="be-radius-${id}">Radius</label><div class="s2-Field-controls"><input class="s2-Slider" id="be-radius-${id}" type="range" min="0" max="100" value="30" style="--s2-slider-fill: 30%" aria-label="Radius"><input class="s2-NumberField" type="number" value="0.18" aria-label="Radius value"></div></div>
+          <div class="wb-field"><label class="s2-Field-label" for="be-strength-${id}">Strength</label><div class="s2-Field-controls"><input class="s2-Slider" id="be-strength-${id}" type="range" min="0" max="100" value="100" style="--s2-slider-fill: 100%" aria-label="Strength"><input class="s2-NumberField" type="number" value="1" aria-label="Strength value"></div></div>
+          <div class="wb-row">
+            <button class="s2-Button s2-Button--secondary s2-Button--S" type="button">${icon("undo", 16)}Undo</button>
+            <button class="s2-Button s2-Button--secondary s2-Button--S" type="button">${icon("redo", 16)}Redo</button>
+            <span class="s2-Badge s2-Badge--info">erosion layer</span><span class="s2-Badge s2-Badge--notice">deposition layer</span>
+          </div>
+        </div>
+      </div>
+      <div class="s2-InlineAlert"><strong>Last dab</strong> tool erode · affected 1,240 cells · changed 1,186 · max Δ 0.0812 · mean Δ -0.0004; erosion and deposition map layers updated</div>
+    </div>
   </section>`;
 }
 

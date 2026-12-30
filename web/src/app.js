@@ -1941,6 +1941,7 @@ async function paintAtPoint(p, begin) {
     state.lastBrush = stats.brush;
     state.editSeq = (state.editSeq || 0) + 1;
     state.stats = stats;
+    setMessage(`Brush ${stats.brush.tool}: ${stats.brush.changed_cells} cells changed, max delta ${Number(stats.brush.max_delta).toFixed(4)} (${state.lastMs.toFixed(0)} ms)`);
     state.height = await state.engine.height();
     rebuildGeometry();
     updateReadout();
@@ -2884,12 +2885,13 @@ function renderPanel() {
     body.innerHTML = `
       <div class="tw-section">
         <div class="s2-Section-header"><span data-icon="gear"></span> Height brush</div>
-        <p class="s2-Section-note">Drag on the terrain or map to paint with <code>terrane-core</code>'s <code>apply_brush</code>. In the Terrain view, right-drag orbits while the brush is active; in the Map view, drag paints directly.</p>
+        <p class="s2-Section-note">Drag on the terrain or map to paint with <code>terrane-core</code>'s <code>apply_brush</code>. In the Terrain view, right-drag orbits while the brush is active; in the Map view, drag paints directly. <strong>Erode (simulation)</strong> runs a deterministic local erosion pass under the brush: it moves material down slopes inside the brush footprint, updates the terrain height layer and adds the removed and deposited amounts to the erosion and deposition map layers.</p>
         ${rowSelect("brush-tool", "Tool", state.brush.tool, [
           ["raise", "Raise"],
           ["lower", "Lower"],
           ["smooth", "Smooth"],
           ["flatten", "Flatten"],
+          ["erode", "Erode (simulation)"],
         ])}
         ${rowRange("brush-radius", "Radius", state.brush.radius, 0.02, 0.6, 0.01, "fraction of the tile")}
         ${rowRange("brush-strength", "Strength", state.brush.strength, 0.05, 1, 0.05)}
@@ -2898,7 +2900,7 @@ function renderPanel() {
           <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-brush-redo" type="button"><span data-icon="redo"></span> Redo</button>
         </div>
         <div class="s2-InlineAlert tw-info-box" id="brush-report" hidden></div>
-        <p class="s2-Section-note">Each dab is one undoable edit, including drag strokes. The undo history keeps up to 8 edits (4 above 256×256) and is saved locally with the terrain.</p>
+        <p class="s2-Section-note">Each drag is one undoable edit, including erosion brush strokes, in the same history stack as river and road path edits. The undo history keeps up to 8 edits (4 above 256×256) and is saved with the terrain in <code>.terrane</code> projects and local slots.</p>
       </div>`;
     $("brush-tool").addEventListener("change", (ev) => { state.brush.tool = ev.target.value; });
     bindRange("brush-radius", state.brush, "radius");
@@ -3510,7 +3512,7 @@ function buildStatusBody() {
       <li><strong>Generators:</strong> the five core presets (alpine, island, canyon, badlands, dunes) and custom fBm, ridged, billow and domain-warped fBm, with seed, grid 64–4096, world size, height scale and sea level.</li>
       <li><strong>Off the main thread:</strong> every <code>terrane-core</code> call runs in a Web Worker, so the page keeps responding during long erosion runs. Hydraulic erosion runs wave by wave through the core's <code>HydraulicErosion</code> API, and the busy label shows the droplets and waves the core has really finished plus the elapsed time.</li>
       <li><strong>Erosion:</strong> hydraulic erosion (droplets, capacity, erosion and deposition rates, inertia, gravity, evaporation, min slope, brush radius, max steps, wave size, seed) and thermal erosion (talus angle, iterations, rate). Erosion maps are stored and shown in the Map view.</li>
-      <li><strong>Brush:</strong> raise, lower, smooth and flatten with radius and strength, painted by dragging on the Terrain or Map view; undo and redo.</li>
+      <li><strong>Brush:</strong> raise, lower, smooth, flatten and erode with radius and strength, painted by dragging on the Terrain or Map view; undo and redo. The erode brush runs a deterministic local erosion simulation and writes the terrain height layer plus the erosion and deposition maps; each drag is one undo step in the same history stack as path edits.</li>
       <li><strong>Rivers and roads:</strong> polyline paths edited on the viewport (click to add a point, drag a point to move it, select and delete a point, delete the path). Rivers take width, depth, bed slope, meander noise, meander frequency and bank falloff; roads take width, shoulder, cut/fill mode, max cut slope, max fill slope and crown. Carving runs <code>terrane-core</code> <code>carve_rivers</code> / <code>carve_roads</code> as one undoable edit and stores the carved-river and road masks, shown in the Map view. Paths and parameters are saved in the <code>.terrane</code> project and restored on open.</li>
       <li><strong>Views:</strong> lit 3D terrain mesh, 3D wireframe mesh, and 2D map layers (shaded, height, normal, colour, flow, sediment, erosion, deposition, wetness) in WebGL 2, with a WebGL 1 fallback (<code>?gl=1</code>).</li>
       <li><strong>Export:</strong> PNG map from <code>terrane-core</code>, 16-bit grayscale PNG and uncompressed half-float OpenEXR of the height and erosion maps (also flow, deposition, wetness, sediment and shaded; 16-bit PNG and EXR written by <code>terrane-core</code>), PNG viewport snapshot, OBJ and binary STL meshes, <code>.terrane</code> project save (schema v2) and open.</li>
@@ -3841,6 +3843,12 @@ window.__terrane = {
     if (!state.height) return 0;
     let s = 0;
     for (let i = 0; i < state.height.length; i++) s += state.height[i];
+    return s;
+  },
+  heightSqSum: () => {
+    if (!state.height) return 0;
+    let s = 0;
+    for (let i = 0; i < state.height.length; i++) s += state.height[i] * state.height[i];
     return s;
   },
   heightSample: (u, v) => sampleHeight(u, v),

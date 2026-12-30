@@ -272,8 +272,8 @@ size and metadata on the same build and platform.
 ## 2.2 Brush tools
 
 `terrane-core::brush::apply_brush` applies one brush dab to a heightfield in
-place. The stroke fields are `tool` (`raise`, `lower`, `smooth`, `flatten`),
-`x` and `y` in normalized `0..=1` terrain coordinates (`0,0` is the north-west
+place. The stroke fields are `tool` (`raise`, `lower`, `smooth`, `flatten`,
+`erode`), `x` and `y` in normalized `0..=1` terrain coordinates (`0,0` is the north-west
 corner), `radius` as a fraction of the tile (`0 < radius <= 1`), `strength` in
 `0..=1`, and optional `target` in `0..=1` for `flatten`.
 
@@ -289,11 +289,21 @@ center (`dx = (x - cx) / (radius * (w - 1))`, similarly for y), the falloff is
 - `flatten`: move toward `target`, or toward the weighted mean height under the
   brush when `target` is absent, by `weight`
 
+`erode` runs six deterministic passes inside the footprint: each cell with a
+lower 4-neighbour inside the footprint moves `diff * weight * 0.2` of its
+height to the lowest neighbour; removed material is added to `maps.erosion`
+and received material to `maps.deposition` (both created when missing and
+never cleared, so repeated dabs accumulate).
+
 Results clamp to `[0, 1]`. The tool returns a `BrushReport` with `tool`,
 `affected_cells`, `changed_cells`, `max_delta` and `mean_delta`. Brush edits
-are deterministic, leave erosion maps untouched, and never modify the node
-graph. In the editor, one mouse drag is one undoable edit; each CLI or MCP call
-is one dab.
+are deterministic and never modify the node graph. `raise`, `lower`, `smooth`
+and `flatten` leave erosion maps untouched; `erode` writes the erosion and
+deposition maps and changes heights only inside the brush footprint. In the
+editor, one mouse drag is one undoable edit; each CLI or MCP call is one dab.
+The desktop Tools panel lists Orbit, Raise, Lower, Smooth, Flatten, Erode
+(key E), Mask, Splat, River, Road, Object and Protect; the browser Brush panel
+offers Raise, Lower, Smooth, Flatten and Erode (simulation).
 
 ## 2.3 Mask layers and splat maps
 
@@ -1006,7 +1016,7 @@ interaction was tested under Xvfb only, not on a real display or hardware GPU.
 - **Viewport**: orbit camera (drag with Orbit, right-drag pan, wheel zoom),
   live shaded preview drawn by `terrane-render::LiveTerrain` with the same
   terrain shader as `terrane render`, and brush tools raise, lower, smooth,
-  flatten, Mask and Splat applied at the cursor with an on-screen brush ring.
+  flatten, Erode, Mask and Splat applied at the cursor with an on-screen brush ring.
   Tools are keys 1 to 7; V cycles Terrain, Mask, Splat and Texture views.
   Mask view shades the active mask as grayscale albedo; splat view shades
   weighted material preview colours; Texture view shows the baked albedo colour

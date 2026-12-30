@@ -229,7 +229,7 @@ Apply one brush dab and save the result; keeps an embedded graph.
 | Argument | Type | Meaning |
 | --- | --- | --- |
 | `input`, `output` | string, required | Input and output `.terrane` paths |
-| `tool` | `raise`, `lower`, `smooth`, `flatten` | Brush tool (default `raise`) |
+| `tool` | `raise`, `lower`, `smooth`, `flatten`, `erode` | Brush tool (default `raise`); `erode` runs a local erosion simulation and writes the erosion and deposition maps |
 | `x`, `y` | number | Normalized center, 0..1 (default 0.5) |
 | `radius` | number | Fraction of the tile, > 0 and <= 1 (default 0.15) |
 | `strength` | number | 0..1 (default 0.2) |
