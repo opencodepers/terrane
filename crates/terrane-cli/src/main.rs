@@ -451,6 +451,11 @@ struct ExportArgs {
     /// Do not include stored mesh objects in OBJ/STL exports
     #[arg(long)]
     no_objects: bool,
+    /// Bake mask layers and splat weights into the height export as extra
+    /// channels (EXR, TIFF and GeoTIFF). Single-plane formats (png16, png8,
+    /// raw16, raw32) drop them and report the dropped layers in JSON.
+    #[arg(long)]
+    bake_layers: bool,
     /// Print JSON
     #[arg(long)]
     json: bool,
@@ -6340,15 +6345,30 @@ fn cmd_export(args: ExportArgs) -> Result<Value> {
     let mut map_used: Option<String> = None;
     let mut raster_info: Option<terrane_core::RasterInfo> = None;
     let mut scene_report: Option<terrane_core::GltfExportReport> = None;
+    let mut baked_layers: Vec<String> = Vec::new();
+    let mut dropped_layers: Vec<String> = Vec::new();
+    let layer_names = terrane_core::baked_layer_names(&project.masks, project.splat.as_ref());
     match fmt.as_str() {
         "png16" => {
             let map_name = args.map.as_deref().unwrap_or("height");
             let kind = MapKind::parse(map_name).map_err(|e| anyhow!("{e}"))?;
+            if args.bake_layers {
+                if kind != MapKind::Height {
+                    bail!("--bake-layers applies to the height map (png16 cannot store masks or splats; use exr16, exr32, tiff16, tiff32, geotiff16 or geotiff32)");
+                }
+                dropped_layers = layer_names;
+            }
             map_used = Some(kind.name().to_string());
             maps::save_map_png16(&hf, kind, &args.out).map_err(|e| anyhow!("{e}"))?;
         }
         "png8" => {
             let map_name = args.map.as_deref().unwrap_or("shaded");
+            if args.bake_layers {
+                if !map_name.eq_ignore_ascii_case("height") {
+                    bail!("--bake-layers applies to the height map (png8 cannot store masks or splats; use exr16, exr32, tiff16, tiff32, geotiff16 or geotiff32)");
+                }
+                dropped_layers = layer_names;
+            }
             if matches!(
                 map_name.to_ascii_lowercase().as_str(),
                 "albedo" | "baked" | "material"
@@ -6377,8 +6397,18 @@ fn cmd_export(args: ExportArgs) -> Result<Value> {
                 }
             }
         }
-        "raw16" => maps::save_raw16(&args.out, &hf).map_err(|e| anyhow!("{e}"))?,
-        "raw32" => maps::save_raw32(&args.out, &hf).map_err(|e| anyhow!("{e}"))?,
+        "raw16" => {
+            if args.bake_layers {
+                dropped_layers = layer_names;
+            }
+            maps::save_raw16(&args.out, &hf).map_err(|e| anyhow!("{e}"))?;
+        }
+        "raw32" => {
+            if args.bake_layers {
+                dropped_layers = layer_names;
+            }
+            maps::save_raw32(&args.out, &hf).map_err(|e| anyhow!("{e}"))?;
+        }
         "obj" | "stl" => {
             let stride = args
                 .stride
@@ -6430,17 +6460,35 @@ fn cmd_export(args: ExportArgs) -> Result<Value> {
             } else {
                 None
             };
-            let info = interchange::write_raster_with_normal_strength(
-                &args.out,
-                &hf,
-                rf,
-                kind,
-                georef,
-                args.normal_strength,
-            )
-            .map_err(|e| anyhow!("{e}"))?;
-            map_used = Some(kind.name().to_string());
-            raster_info = Some(info);
+            if args.bake_layers {
+                if kind != MapKind::Height {
+                    bail!("--bake-layers applies to the height map (leave --map unset or set --map height)");
+                }
+                let (info, layers) = interchange::write_raster_with_layers(
+                    &args.out,
+                    &hf,
+                    &project.masks,
+                    project.splat.as_ref(),
+                    rf,
+                    georef,
+                )
+                .map_err(|e| anyhow!("{e}"))?;
+                map_used = Some("height".to_string());
+                raster_info = Some(info);
+                baked_layers = layers;
+            } else {
+                let info = interchange::write_raster_with_normal_strength(
+                    &args.out,
+                    &hf,
+                    rf,
+                    kind,
+                    georef,
+                    args.normal_strength,
+                )
+                .map_err(|e| anyhow!("{e}"))?;
+                map_used = Some(kind.name().to_string());
+                raster_info = Some(info);
+            }
         }
         other => {
             bail!(
@@ -6468,6 +6516,8 @@ fn cmd_export(args: ExportArgs) -> Result<Value> {
         } else {
             None
         },
+        "baked_layers": baked_layers,
+        "dropped_layers": dropped_layers,
         "bytes": bytes,
         "elapsed_ms": elapsed,
     });

@@ -3812,6 +3812,105 @@ fn export_exr_tiff_geotiff_cli_formats() {
             assert_eq!(v["georeferenced"], false);
         }
     }
+    // Baked mask and splat layers become extra channels in EXR/TIFF/GeoTIFF.
+    let with_layers = dir.path().join("layers.terrane");
+    run_ok(&[
+        "gen",
+        "--out",
+        &s(&with_layers),
+        "--generator",
+        "fbm",
+        "--size",
+        "32",
+        "--seed",
+        "4",
+    ]);
+    run_ok(&[
+        "mask",
+        "paint",
+        "--in",
+        &s(&with_layers),
+        "--name",
+        "wet_zone",
+        "--x",
+        "0.5",
+        "--y",
+        "0.5",
+        "--radius",
+        "0.3",
+        "--strength",
+        "1",
+        "--json",
+    ]);
+    run_ok(&[
+        "splat",
+        "assign",
+        "--in",
+        &s(&with_layers),
+        "--material",
+        "grass",
+        "--mask",
+        "wet_zone",
+        "--json",
+    ]);
+    for (fmt, name, want_sample) in [
+        ("exr16", "baked.exr", "float16"),
+        ("exr32", "baked32.exr", "float32"),
+        ("tiff16", "baked.tiff", "uint16"),
+        ("tiff32", "baked32.tiff", "float32"),
+        ("geotiff32", "baked-geo.tiff", "float32"),
+    ] {
+        let out = dir.path().join(name);
+        let v = run_json(&[
+            "export",
+            "--in",
+            &s(&with_layers),
+            "--out",
+            &s(&out),
+            "--format",
+            fmt,
+            "--bake-layers",
+            "--json",
+        ]);
+        assert_eq!(v["channels"], 3, "{fmt}");
+        assert_eq!(v["sample"], want_sample, "{fmt}");
+        assert_eq!(v["map"], "height", "{fmt}");
+        let baked: Vec<&str> = v["baked_layers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x.as_str().unwrap())
+            .collect();
+        assert_eq!(baked, vec!["mask:wet_zone", "splat:grass"], "{fmt}");
+        assert_eq!(v["dropped_layers"].as_array().unwrap().len(), 0, "{fmt}");
+        let bytes = fs::read(&out).unwrap();
+        assert!(bytes.windows(13).any(|w| w == b"mask_wet_zone"), "{fmt}");
+        assert!(bytes.windows(11).any(|w| w == b"splat_grass"), "{fmt}");
+    }
+    // Single-plane formats drop layers and report them instead of failing.
+    for (fmt, name) in [("png16", "baked.png"), ("raw16", "baked.raw")] {
+        let out = dir.path().join(name);
+        let v = run_json(&[
+            "export",
+            "--in",
+            &s(&with_layers),
+            "--out",
+            &s(&out),
+            "--format",
+            fmt,
+            "--bake-layers",
+            "--json",
+        ]);
+        let dropped: Vec<&str> = v["dropped_layers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x.as_str().unwrap())
+            .collect();
+        assert_eq!(dropped, vec!["mask:wet_zone", "splat:grass"], "{fmt}");
+        assert_eq!(v["baked_layers"].as_array().unwrap().len(), 0, "{fmt}");
+        assert!(fs::read(&out).unwrap().len() > 100, "{fmt}");
+    }
     // RGB colour map in EXR and float TIFF.
     let colour = run_json(&[
         "export",

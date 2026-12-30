@@ -63,7 +63,10 @@ pub use gltf::{
 pub use graph::{Connection, Endpoint, GraphOutput, Node, NodeGraph, NodeKind, Port, PortType};
 pub use heightfield::{sediment_map, Heightfield, Maps, Meta, Stats};
 pub use interchange::write_raster_with_normal_strength;
-pub use interchange::{map_planes, write_raster, GeoRef, RasterFormat, RasterInfo};
+pub use interchange::{
+    baked_height_planes, baked_layer_names, map_planes, raster_bytes_with_layers, write_raster,
+    write_raster_with_layers, GeoRef, RasterFormat, RasterInfo,
+};
 pub use mask::{
     apply_mask_op, apply_mask_op_sized, blend_generated_with_mask, load_mask_png, paint_mask,
     MaskCombine, MaskGenerator, MaskLayer, MaskOp, MaskPaintReport, SplatMap,

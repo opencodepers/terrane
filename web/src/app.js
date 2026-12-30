@@ -90,6 +90,7 @@ const state = {
   // bytes resident until the next export replaces them, so the resident
   // memory plan counts them toward the 1,024 MiB ceiling.
   lastExportBytes: 0,
+  exportBakeLayers: false,
   pointer: { down: false, painting: false, orbiting: false, lastX: 0, lastY: 0, lastPaint: 0 },
   busy: false,
   busyTimer: null,
@@ -2987,6 +2988,8 @@ function renderPanel() {
       <div class="tw-section">
         <div class="s2-Section-header"><span data-icon="file-binary"></span> Heightfield and erosion: 16-bit PNG or EXR</div>
         <p class="s2-Section-note">Height and erosion maps written by <code>terrane-core</code> as 16-bit grayscale PNG (big-endian samples, 0 to 65535) or uncompressed half-float OpenEXR. Height is in height units; erosion is normalised to its 99.5th percentile. Erosion export needs erosion first (run Erosion, then export). A heightmap exported here imports back through <strong>Import heightmap</strong> in the Generate panel (PNG16 or single-channel EXR, grid 64–4096, resident plan checked before the terrain is replaced).</p>
+        <div class="s2-Field-row tw-row-toggle"><label for="export-bake-layers">Bake mask and splat layers into the height export</label><input class="s2-Switch" type="checkbox" id="export-bake-layers"${state.exportBakeLayers ? " checked" : ""}></div>
+        <p class="s2-Section-note">With this on, <strong>Height EXR</strong> writes one channel per mask (<code>mask_&lt;name&gt;</code>) and splat material (<code>splat_&lt;material&gt;</code>) next to <code>height</code>; <strong>Height 16-bit PNG</strong> cannot store extra channels and drops masks and splats with a message. The combined export is priced against the 1,024 MiB resident ceiling before allocation and refused with a message if it would cross it.</p>
         <div class="tw-btn-row">
           <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-export-height-png16" type="button"><span data-icon="download"></span> Height 16-bit PNG</button>
           <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-export-height-exr" type="button"><span data-icon="download"></span> Height EXR</button>
@@ -3015,7 +3018,7 @@ function renderPanel() {
         <div class="tw-btn-row">
           <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-copy-stats" type="button"><span data-icon="code"></span> Copy status JSON</button>
         </div>
-        <p class="s2-Section-note">Not in the browser build: TIFF, GeoTIFF, RAW, still images and multi-channel EXR, glTF/GLB scene export, OBJ/STL import, WASM plugins, material layers and node graph.</p>
+        <p class="s2-Section-note">Not in the browser build: TIFF, GeoTIFF, RAW, still images, general multi-channel EXR (baking masks and splats into Height EXR is supported) and glTF/GLB scene export, OBJ/STL import, WASM plugins, material layers and node graph.</p>
       </div>
       <div class="tw-section">
         <div class="s2-Section-header"><span data-icon="file-binary"></span> Local save</div>
@@ -3051,6 +3054,7 @@ function renderPanel() {
     $("export-mesh-max").addEventListener("change", (ev) => { state.meshMax = Number(ev.target.value); });
     $("btn-export-png").addEventListener("click", () => exportPngMap(state.exportMapKind));
     $("btn-export-view").addEventListener("click", () => exportPngView());
+    $("export-bake-layers").addEventListener("change", (ev) => { state.exportBakeLayers = ev.target.checked; });
     $("btn-export-height-png16").addEventListener("click", () => exportRasterMap("png16", "height"));
     $("btn-export-height-exr").addEventListener("click", () => exportRasterMap("exr16", "height"));
     $("btn-export-erosion-png16").addEventListener("click", () => exportRasterMap("png16", "erosion"));
@@ -3365,17 +3369,28 @@ async function exportPngMap(kind) {
 // their 99.5th percentile (flow is log-scaled). Erosion needs erosion first.
 async function exportRasterMap(format, kind) {
   if (!state.ready) { setMessage("Generate terrain first", true); return; }
+  const bake = Boolean(state.exportBakeLayers) && kind === "height";
   try {
     setBusy(`Writing ${kind} ${format === "exr16" ? "EXR" : "16-bit PNG"}…`);
     await new Promise((r) => setTimeout(r, 20));
     const t0 = performance.now();
-    const bytes = await state.engine.exportRaster({ format, map: kind });
+    const bytes = await state.engine.exportRaster({ format, map: kind, bake });
     const ms = performance.now() - t0;
     recordExportResident(bytes.length);
-    const name = format === "exr16" ? `terrane-${kind}.exr` : `terrane-${kind}-16bit.png`;
+    const name = format === "exr16" ? `terrane-${kind}${bake ? "-layers" : ""}.exr` : `terrane-${kind}-16bit.png`;
     const mime = format === "exr16" ? "image/x-exr" : "image/png";
     download(name, new Blob([bytes], { type: mime }));
-    setMessage(`${format === "exr16" ? "EXR16" : "PNG16"} ${kind} exported: ${bytes.length.toLocaleString("en-US")} bytes in ${ms.toFixed(0)} ms`);
+    const a = state.aux;
+    const layerNames = [...(a.masks || []).map((m) => `mask:${m.name}`), ...((a.splat && a.splat.materials) || []).map((m) => `splat:${m}`)];
+    let note = "";
+    if (bake) {
+      if (format === "exr16") {
+        note = ` with ${1 + layerNames.length} channels (height${layerNames.length ? " + " + layerNames.join(", ") : ""})`;
+      } else if (layerNames.length) {
+        note = `; PNG16 drops ${layerNames.length} mask/splat layer(s): ${layerNames.join(", ")} (use Height EXR to bake them)`;
+      }
+    }
+    setMessage(`${format === "exr16" ? "EXR16" : "PNG16"} ${kind} exported${note}: ${bytes.length.toLocaleString("en-US")} bytes in ${ms.toFixed(0)} ms`);
   } catch (err) {
     setMessage(String((err && err.message) || err), true);
   } finally {
