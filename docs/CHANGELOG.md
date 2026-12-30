@@ -2,6 +2,29 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **Web 3D viewport went black after a window resize (post-1.6.0 fix, PR #28):**
+  loading Terrane Web near 1000 px wide and widening the window to 1440×900
+  made the viewport black while the status line still showed the terrain
+  (for example "Generated 256x256 (65,536 cells) ... mesh 65,536 cells, mean
+  0.473"); Generate or a camera move brought the terrain back, the resize
+  itself did not. `resizeCanvas()` reassigned `canvas.width`/`height` (which
+  clears the WebGL drawing buffer) and set the viewport, but the
+  `ResizeObserver` and `window` resize handlers never called `draw()`. The
+  resize path now uses `fitCanvas()` (buffer = wrapper CSS size × clamped
+  device pixel ratio, 1–2) and draws one frame when the size changes;
+  `draw()` calls `fitCanvas()` directly so it cannot recurse. The canvas
+  wrapper backdrop changed from `--s2-gray-1000` (white in dark mode, which
+  showed a 1 px light line through any compositor or rounding gap under the
+  canvas) to static `--s2-black`, matching the dark viewport clear colour in
+  both themes. A DOM probe at 1440×900 found no horizontal panel border or
+  layout gap across the canvas at mid-height. `web/scripts/check-web.mjs`
+  loads at 1000×800 at 1x and 2x device pixel ratio, resizes to 1440×900,
+  waits two animation frames, and asserts the canvas buffer matches the new
+  layout, the draw counter increments, and a no-draw readback of the current
+  buffer is non-blank. Desktop and Rust core are unchanged.
+
 ## [1.6.0] and [1.6.0-web] - 2026-12-30
 
 **v1.6.0 release:** desktop, crates and web share version 1.6.0 and core

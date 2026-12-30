@@ -727,6 +727,52 @@ cannot launch or cannot create a WebGL context on the runner, the report marks
 case instead of a pass; when it starts with WebGL, its checks must pass.
 Not tested: a hardware GPU, Safari on macOS, iOS or a physical phone.
 
+## Viewport resize and redraw (post-1.6.0 fix)
+
+Repro on the v1.6.0 live build (commit `1eda5b5`):
+
+1. Load `https://opencodepers.github.io/terrane/` in a narrow window about
+   1000 px wide. The terrain draws correctly.
+2. Resize the window to 1440×900. The 3D viewport goes black; the status line
+   still shows the terrain data (for example "Generated 256x256 (65,536 cells)
+   ... mesh 65,536 cells, mean 0.473").
+3. Clicking Generate or moving the camera brings the terrain back. Any render
+   trigger after the resize fixes it; the resize event itself did not.
+
+Cause: `resizeCanvas()` set `canvas.width` and `canvas.height` to the new
+wrapper size at the clamped device pixel ratio (1–2) and set the WebGL
+viewport. Assigning the canvas size clears the WebGL drawing buffer, and the
+`ResizeObserver` and `window` resize listeners only called `resizeCanvas()`, so
+no frame was drawn and the cleared buffer stayed black until the next edit,
+camera move or view change. All terrain generation and editing runs in the Web
+Worker; rendering stays on the main thread, so there is no second drawing path
+in the worker.
+
+Fix: `fitCanvas()` owns the size and viewport update and returns whether the
+size changed. `resizeCanvas()` (the resize listener) calls `fitCanvas()` and
+`draw()` together when it changed, which redraws one frame in the same task;
+`draw()` calls `fitCanvas()` without recursing. A light 1 px line in the black
+capture was checked: there is no horizontal panel border or layout gap across
+the canvas at mid-height, but the canvas wrapper backdrop used
+`--s2-gray-1000`, which flips to white in dark mode. Any compositor or rounding
+gap under the canvas then showed that white layer. The wrapper backdrop is now
+static `--s2-black` in both themes, matching the dark viewport clear colour; a
+subpixel seam now stays dark. Desktop app behaviour is unchanged.
+
+Regression check (`web/scripts/check-web.mjs`, window resize section): boot at
+1000×800 at device pixel ratio 1 and 2, resize to 1440×900, wait two animation
+frames, then assert the canvas buffer equals `round(CSS size × clamped DPR)`,
+the `window.__terrane.status().draws` counter increased, and
+`window.__terrane.frameNow()` (a readback of the current buffer that does not
+call `draw()`) is non-blank. On the old code the same script fails: the
+resize changes the buffer to 694×767 but the readback has mean 0 and bright 0,
+and there is no draw-path counter; with the fix the draw count goes 3 → 4 and
+the readback has mean 62.68 with 8,783 bright samples at 1x (mean 62.70,
+8,622 bright at 2x; buffers 694×767 and 1388×1534). Local headless Chromium
+screenshots: `docs/measurements/web-resize-before-black-1440.png` (old code,
+black viewport) and `docs/measurements/web-resize-after-1440.png` (fixed,
+terrain drawn at 1440×900).
+
 ## Limits stated in the app
 
 - Grid 64–4096. 4096×4096 fits the written memory plan with 1 undo step
@@ -808,3 +854,9 @@ Not tested: a hardware GPU, Safari on macOS, iOS or a physical phone.
   headed under Xvfb with llvmpipe 15/15, Playwright WebKit 27.2 on Linux
   headed under Xvfb 12/12 (not Safari). Hardware GPU, Safari on macOS/iOS, iOS
   and a physical phone remain untested; see `docs/PLATFORMS.md`.
+- Post-release fix: the viewport now redraws when the window resizes (the
+  resize handler resizes the canvas buffer at the clamped device pixel ratio
+  and draws a frame), and the canvas backdrop is static black in both themes.
+  The Chromium check adds a 1000→1440 resize at 1x and 2x DPR that asserts the
+  buffer size, a draw-counter increment and a non-blank no-draw readback; see
+  "Viewport resize and redraw" above.

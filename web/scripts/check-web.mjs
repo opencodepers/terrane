@@ -2266,6 +2266,54 @@ try {
     await tpCtx.close();
   }
 
+  // ------------------------------------------------------------ window resize
+  // Regression for the v1.6.0 live bug: loading near 1000 px wide and then
+  // widening to 1440×900 cleared the WebGL buffer on resize but drew no frame,
+  // so the viewport stayed black until the next Generate or camera move.
+  section("Window resize: buffer tracks layout and the resize draws a frame (1x and 2x DPR)");
+  for (const [label, dpr] of [["1x", 1], ["2x", 2]]) {
+    const rErrors = [];
+    const { context: rCtx, page: rpage } = await boot(browser, base, { viewport: { width: 1000, height: 800 }, deviceScaleFactor: dpr }, rErrors);
+    const rBefore = await rpage.evaluate(() => {
+      const s = window.__terrane.status();
+      return { draws: s.draws, buffer: [s.canvas.width, s.canvas.height], dpr: s.canvas.dpr, frame: window.__terrane.frameNow() };
+    });
+    ok(`resize ${label}: narrow 1000 px load draws terrain before the resize`,
+      rBefore.frame && rBefore.frame.mean > 4 && rBefore.frame.bright > 100 && rBefore.dpr === dpr,
+      `buffer ${rBefore.buffer.join("×")}, dpr ${rBefore.dpr}, draws ${rBefore.draws}, mean ${rBefore.frame ? rBefore.frame.mean.toFixed(2) : "none"}`);
+    await rpage.setViewportSize({ width: 1440, height: 900 });
+    // Two animation frames: the resize observer callback and the draw it
+    // triggers. No Generate, camera move or renderNow is called here.
+    const rAfter = await rpage.evaluate(() => new Promise((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        const s = window.__terrane.status();
+        const c = document.getElementById("viewport");
+        const r = c.getBoundingClientRect();
+        resolve({
+          draws: s.draws,
+          buffer: [c.width, c.height],
+          want: [Math.round(r.width * s.canvas.dpr), Math.round(r.height * s.canvas.dpr)],
+          dpr: s.canvas.dpr,
+          inner: [window.innerWidth, window.innerHeight],
+          frame: window.__terrane.frameNow(),
+        });
+      }));
+    }));
+    const bufferOk = rAfter.dpr === dpr && rAfter.inner[0] === 1440 && rAfter.inner[1] === 900
+      && rAfter.buffer[0] === rAfter.want[0] && rAfter.buffer[1] === rAfter.want[1]
+      && rAfter.buffer[0] > rBefore.buffer[0] && rAfter.buffer[1] > rBefore.buffer[1];
+    ok(`resize ${label}: canvas buffer matches the 1440×900 layout at DPR ${dpr}`,
+      bufferOk,
+      `buffer ${rBefore.buffer.join("×")} → ${rAfter.buffer.join("×")}, expected ${rAfter.want.join("×")} at dpr ${rAfter.dpr}, inner ${rAfter.inner.join("×")}`);
+    ok(`resize ${label}: the resize itself draws a new non-blank frame with no other render trigger`,
+      rAfter.draws > rBefore.draws && rAfter.frame && rAfter.frame.mean > 4 && rAfter.frame.bright > 100,
+      `draws ${rBefore.draws} → ${rAfter.draws}, mean ${rAfter.frame ? rAfter.frame.mean.toFixed(2) : "none"}, bright ${rAfter.frame ? rAfter.frame.bright : 0} of ${rAfter.frame ? rAfter.frame.width + "×" + rAfter.frame.height : "none"}`);
+    if (dpr === 1) await rpage.screenshot({ path: path.join(CHECKS, "desktop-resize-1440.png") });
+    ok(`resize ${label}: no console errors`, rErrors.length === 0, rErrors.join(" | ").slice(0, 220));
+    numbers.resize = { ...(numbers.resize || {}), [label]: { dpr, buffer: rAfter.buffer, draws: rAfter.draws - rBefore.draws, mean: rAfter.frame ? Number(rAfter.frame.mean.toFixed(2)) : null } };
+    await rCtx.close();
+  }
+
   // ------------------------------------------------------------------ WebGL 1
   section("WebGL 1 fallback (?gl=1)");
   const gErrors = [];
