@@ -1691,12 +1691,11 @@ try {
     // drops them and reports the dropped layers instead of failing silently.
     await mpage.click('.tw-rail-btn[data-panel="export"]');
     await mpage.waitForSelector("#export-bake-layers");
-    await mpage.check("#export-bake-layers");
     const plainExr = await grabDownload(mpage, () => mpage.click("#btn-export-height-exr"), 60000);
     await mpage.check("#export-bake-layers");
     const bakedExr = await grabDownload(mpage, () => mpage.click("#btn-export-height-exr"), 60000);
     const bakedText = bakedExr.buf.toString("latin1");
-    const bakedMsg = await mpage.evaluate(() => window.__terrane.status().lastMessage || "");
+    const bakedMsg = await mpage.evaluate(() => window.__terrane.status().message || "");
     const expectedChannels = 1 + ma.masks.length + 5;
     ok("export: baked height EXR carries height plus mask_ and splat_ channels",
       bakedExr.name === "terrane-height-layers.exr" && bakedExr.buf.subarray(0, 4).toString("hex") === "762f3101"
@@ -1705,7 +1704,7 @@ try {
         && bakedMsg.includes(`${expectedChannels} channels`),
       `${bakedExr.name}, ${bakedExr.buf.length.toLocaleString("en-US")} bytes vs plain ${plainExr.buf.length.toLocaleString("en-US")}, ${expectedChannels} channels, message "${bakedMsg.slice(0, 140)}"`);
     const bakedPng = await grabDownload(mpage, () => mpage.click("#btn-export-height-png16"), 60000);
-    const pngMsg = await mpage.evaluate(() => window.__terrane.status().lastMessage || "");
+    const pngMsg = await mpage.evaluate(() => window.__terrane.status().message || "");
     ok("export: baked height PNG16 drops masks and splats and says so",
       bakedPng.name === "terrane-height-16bit.png" && pngMsg.includes("dropped") && pngMsg.includes("mask:inv") && pngMsg.includes("splat:grass"),
       `${bakedPng.name}, message "${pngMsg.slice(0, 160)}"`);
@@ -1714,6 +1713,8 @@ try {
       exrBytes: bakedExr.buf.length, plainExrBytes: plainExr.buf.length, channels: expectedChannels,
       pngMessage: pngMsg.slice(0, 200),
     };
+    await mpage.click('.tw-rail-btn[data-panel="masks"]');
+    await mpage.waitForSelector("#btn-mask-generate");
     // 11. Delete a mask layer.
     await mpage.selectOption("#mask-active", "mixed");
     await mwait(() => document.getElementById("mask-active").value === "mixed");
