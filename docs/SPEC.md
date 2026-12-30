@@ -272,8 +272,8 @@ size and metadata on the same build and platform.
 ## 2.2 Brush tools
 
 `terrane-core::brush::apply_brush` applies one brush dab to a heightfield in
-place. The stroke fields are `tool` (`raise`, `lower`, `smooth`, `flatten`),
-`x` and `y` in normalized `0..=1` terrain coordinates (`0,0` is the north-west
+place. The stroke fields are `tool` (`raise`, `lower`, `smooth`, `flatten`,
+`erode`), `x` and `y` in normalized `0..=1` terrain coordinates (`0,0` is the north-west
 corner), `radius` as a fraction of the tile (`0 < radius <= 1`), `strength` in
 `0..=1`, and optional `target` in `0..=1` for `flatten`.
 

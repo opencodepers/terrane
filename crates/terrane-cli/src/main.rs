@@ -626,7 +626,7 @@ struct BrushArgs {
     /// Output .terrane file (may be the same path)
     #[arg(long)]
     out: PathBuf,
-    /// Tool: raise, lower, smooth, flatten
+    /// Tool: raise, lower, smooth, flatten, erode
     #[arg(long, default_value = "raise")]
     tool: String,
     /// Center X in normalized coordinates (0 to 1)
