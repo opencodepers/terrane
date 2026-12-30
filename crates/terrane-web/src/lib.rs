@@ -1870,6 +1870,29 @@ fn session_plan(state: &State) -> Value {
         .saturating_add(total)
         <= GRID_BUDGET_BYTES;
     let mut plan: Value = session_plan_value(grid, current, undo, redo);
+    // Layer contents stored in slot metadata and shown on the library slot card.
+    let masks: Vec<Value> = state
+        .project
+        .masks
+        .iter()
+        .map(|m| {
+            json!({
+                "name": m.name,
+                "cells": m.data.len(),
+                "bytes": m.data.len() * 4,
+            })
+        })
+        .collect();
+    let splat = state.project.splat.as_ref().map(|s| {
+        json!({
+            "materials": s.materials,
+            "planes": s.materials.len(),
+            "cells": s.weights.first().map(|p| p.len()).unwrap_or(0),
+            "bytes": splat_bytes(Some(s)),
+        })
+    });
+    plan["masks"] = Value::Array(masks);
+    plan["splat"] = splat.unwrap_or(Value::Null);
     if !within_memory {
         plan["fits"] = Value::Bool(false);
         plan["memoryRefused"] = Value::Bool(true);
@@ -3342,6 +3365,8 @@ mod tests {
         assert_eq!(plan["budgetBytes"].as_u64().unwrap(), 512u64 << 20);
         assert_eq!(plan["undo"], 1);
         assert_eq!(plan["redo"], 1);
+        assert_eq!(plan["masks"].as_array().unwrap().len(), 0);
+        assert!(plan["splat"].is_null());
 
         let current_blob = part_blob("current", 0);
         let undo_blob = part_blob("undo", 0);
@@ -4119,6 +4144,29 @@ mod tests {
         send_json(json!({"kind":"bogus"}));
         assert_eq!(tw_export_splat(), 1);
         assert!(message().contains("unknown splat export kind"));
+
+        // The session plan carries the layer contents for slot metadata and
+        // library slot cards.
+        assert_eq!(tw_session_plan(), 0);
+        let plan = out();
+        assert_eq!(plan["masks"].as_array().unwrap().len(), 14);
+        assert!(plan["masks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["name"] == "slope" && m["bytes"].as_u64().unwrap() > 0));
+        assert_eq!(plan["splat"]["planes"], 5);
+        assert_eq!(
+            plan["splat"]["materials"].as_array().unwrap().as_slice(),
+            &[
+                json!("grass"),
+                json!("rock"),
+                json!("sand"),
+                json!("snow"),
+                json!("mud")
+            ]
+        );
+        assert!(plan["splat"]["bytes"].as_u64().unwrap() > 0);
 
         // Over-budget refusals happen BEFORE any allocation. Leave only 1 KiB
         // of headroom under the 1 GiB budget with a simulated resident export.

@@ -3792,10 +3792,10 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "terrane_brush",
-            "description": "Apply one brush dab (raise, lower, smooth or flatten) to a heightfield and save the result. Keeps an embedded node graph when the input is a project.",
+            "description": "Apply one brush dab (raise, lower, smooth, flatten or erode) to a heightfield and save the result. Erode runs a deterministic local erosion simulation and writes the erosion and deposition maps. Keeps an embedded node graph when the input is a project.",
             "inputSchema": obj_schema(json!({
                 "input": string, "output": string,
-                "tool": {"type": "string", "enum": ["raise", "lower", "smooth", "flatten"]},
+                "tool": {"type": "string", "enum": ["raise", "lower", "smooth", "flatten", "erode"]},
                 "x": num, "y": num, "radius": num, "strength": num, "target": num,
             }), &["input", "output"]),
         }),

@@ -894,12 +894,38 @@ async function sampleMemory() {
   }
 }
 function mibText(n) { return `${Number((Number(n || 0) / MB).toFixed(1)).toLocaleString("en-US")} MiB`; }
+function slotLayers(s) {
+  const masks = Array.isArray(s.masks) ? s.masks : [];
+  const splat = s.splat && Array.isArray(s.splat.materials) ? s.splat : null;
+  const text = [];
+  if (masks.length) text.push(`mask${masks.length === 1 ? "" : "s"}: ${masks.map((m) => m.name).join(", ")}`);
+  if (splat && splat.materials.length) text.push(`splat: ${splat.materials.join(", ")}`);
+  return { masks, splat, text };
+}
 function slotSummaryText(s) {
   if (!s) return "";
   const label = `${s.name} (slot ${s.slot})`;
   if (s.empty) return `${label}: empty`;
   const grid = s.grid ? `${s.grid[0]}×${s.grid[1]}` : "?";
-  return `${label}: ${Number(s.bytes).toLocaleString("en-US")} bytes · ${grid} · ${s.undo} undo / ${s.redo} redo · ${s.savedAt ? s.savedAt.slice(11, 19) + " UTC" : "saved"}`;
+  const layers = slotLayers(s).text;
+  return `${label}: ${Number(s.bytes).toLocaleString("en-US")} bytes · ${grid} · ${s.undo} undo / ${s.redo} redo${layers.length ? " · " + layers.join(" · ") : ""} · ${s.savedAt ? s.savedAt.slice(11, 19) + " UTC" : "saved"}`;
+}
+function slotLayersHtml(s) {
+  if (!s || s.empty) return "";
+  const { masks, splat } = slotLayers(s);
+  if (!masks.length && !(splat && splat.materials.length)) return `<div class="tw-lib-slot-layers"><span class="tw-lib-no-layers">No mask or splat layers</span></div>`;
+  const badges = [];
+  for (const m of masks) {
+    const mib = Number(m.bytes || 0) ? ` · ${mibText(m.bytes)}` : "";
+    badges.push(`<span class="s2-Badge s2-Badge--info tw-slot-layer-mask">mask: ${esc(m.name)}${mib}</span>`);
+  }
+  if (splat && splat.materials.length) {
+    for (const name of splat.materials) {
+      badges.push(`<span class="s2-Badge s2-Badge--info tw-slot-layer-splat">splat: ${esc(name)}</span>`);
+    }
+    if (Number(splat.bytes || 0)) badges.push(`<span class="s2-Badge s2-Badge--notice">splat weights: ${mibText(splat.bytes)} (${splat.planes} planes)</span>`);
+  }
+  return `<div class="tw-lib-slot-layers">${badges.join("")}</div>`;
 }
 function renderSlotOptions() {
   const sel = $("persist-slot");
@@ -949,6 +975,17 @@ function updatePersistUi() {
   else if (p.state === "cleared") line = `local save (slot ${slotTag}): cleared`;
   else if (p.state === "error") line = `local save failed (slot ${slotTag}): ${p.error}`;
   if (el) el.textContent = line;
+  // Persistent refusal alert: stays visible in the Local save and Project
+  // library panels until a later save succeeds or a different slot is shown.
+  const refusalText = p.supported && p.state === "error" && p.error
+    ? `Local save refused: ${p.error}`
+    : "";
+  for (const id of ["persist-refusal", "lib-persist-refusal"]) {
+    const box = $(id);
+    if (!box) continue;
+    box.hidden = !refusalText;
+    box.textContent = refusalText;
+  }
   const info = $("persist-info");
   if (info) {
     if (!p.supported) info.textContent = "Local save: unavailable (this browser has no IndexedDB).";
@@ -960,7 +997,8 @@ function updatePersistUi() {
       const parts = p.encoding
         ? `; stored as separate snapshots (${fmt(p.encoding.current)} B current + ${p.encoding.undo.map(fmt).join(", ") || "no"} undo) within the ${SLOT_BUDGET_BYTES >> 20} MiB budget`
         : "";
-      info.textContent = `Slot ${slotTag} (IndexedDB): ${fmt(p.bytes)} bytes, ${p.undo} undo and ${p.redo} redo snapshots${dropped}${parts}; ${p.state === "restored" ? "restored on load" : "saved " + p.savedAt.slice(11, 19) + " UTC"}${p.saveMs ? `, last save ${p.saveMs.toFixed(0)} ms` : ""}. Kept in this browser only.`;
+      const layerText = slotLayers({ masks: p.masks, splat: p.splat }).text;
+      info.textContent = `Slot ${slotTag} (IndexedDB): ${fmt(p.bytes)} bytes, ${p.undo} undo and ${p.redo} redo snapshots${layerText.length ? `, ${layerText.join(", ")}` : ""}${dropped}${parts}; ${p.state === "restored" ? "restored on load" : "saved " + p.savedAt.slice(11, 19) + " UTC"}${p.saveMs ? `, last save ${p.saveMs.toFixed(0)} ms` : ""}. Kept in this browser only.`;
     } else if (p.state === "cleared") info.textContent = `Slot ${slotTag}: cleared. The current terrain stays open until reload or the next edit.`;
     else info.textContent = `Slot ${slotTag} (IndexedDB): no saved session yet in this slot.`;
   }
@@ -1091,6 +1129,8 @@ async function persistNow() {
         grid: plan.grid,
         undoLimit: state.stats ? state.stats.undoLimit : null,
         budgetBytes: plan.budgetBytes,
+        masks: Array.isArray(plan.masks) ? plan.masks : [],
+        splat: plan.splat || null,
       }, fetchPart, { undoCount: plan.undo, redoCount: plan.redo, canCommit: () => state.editSeq === seq0 });
     } catch (err) {
       if (err && err.stale) {
@@ -1121,6 +1161,8 @@ async function persistNow() {
       p.droppedUndo = 0;
       p.droppedRedo = 0;
       p.grid = plan.grid || null;
+      p.masks = Array.isArray(plan.masks) ? plan.masks : [];
+      p.splat = plan.splat || null;
       p.savedAt = saved.savedAt;
       p.error = "";
       p.encoding = { current: lens.current, undo: lens.undo.slice(), redo: lens.redo.slice() };
@@ -1942,6 +1984,7 @@ async function paintAtPoint(p, begin) {
     state.lastBrush = stats.brush;
     state.editSeq = (state.editSeq || 0) + 1;
     state.stats = stats;
+    setMessage(`Brush ${stats.brush.tool}: ${stats.brush.changed_cells} cells changed, max delta ${Number(stats.brush.max_delta).toFixed(4)} (${state.lastMs.toFixed(0)} ms)`);
     state.height = await state.engine.height();
     rebuildGeometry();
     updateReadout();
@@ -2484,6 +2527,7 @@ function renderLibrarySlotCard(s) {
       <button class="s2-Button s2-Button--secondary s2-Button--S" type="button" data-lib-action="slot-rename" data-slot="${s.slot}">Rename</button>
     </div>
     <div class="tw-lib-slot-meta">${esc(slotSummaryText(s))}${active ? ` · <span class="s2-Badge s2-Badge--accent">active</span>` : ""}</div>
+    ${slotLayersHtml(s)}
     <div class="tw-lib-slot-row">
       <label class="s2-Field-label" for="lib-slot-folder-${s.slot}">Folder</label>
       <div class="s2-Picker"><select class="s2-Picker-input lib-slot-folder" id="lib-slot-folder-${s.slot}" data-slot="${s.slot}" aria-label="Folder for ${esc(s.name)}">${opts}</select></div>
@@ -2565,6 +2609,12 @@ function renderLibraryLists() {
     const countEl = $("lib-count");
     if (countEl) countEl.textContent = `${shown.length} of ${slots.length} slot${slots.length === 1 ? "" : "s"} shown`;
   }
+  const refusal = $("lib-persist-refusal");
+  if (refusal) {
+    const text = p.supported && p.state === "error" && p.error ? `Local save refused: ${p.error}` : "";
+    refusal.hidden = !text;
+    refusal.textContent = text;
+  }
   updateLayerCards();
 }
 
@@ -2600,6 +2650,7 @@ function renderLibraryPanel() {
       <div class="s2-Section-header"><span data-icon="table"></span> Saved slots</div>
       <p class="s2-Section-note">Rename a slot, move it to a folder, add or remove tags (at most 8 tags, 1–32 characters each), open a saved slot, or delete a slot inside its folder. Deleting a slot removes its saved snapshots, tags and folder link; an extra named slot is removed completely and a default slot 1–3 is cleared back to empty.</p>
       <div class="s2-InlineAlert tw-info-box" id="lib-slot-empty" hidden></div>
+      <div class="s2-InlineAlert tw-info-box tw-refusal" id="lib-persist-refusal" hidden></div>
       <div class="s2-InlineAlert tw-info-box tw-lib-error" id="lib-error" hidden></div>
       <div class="tw-lib-slots" id="lib-slot-list"></div>
     </div>`;
@@ -2888,12 +2939,13 @@ function renderPanel() {
     body.innerHTML = `
       <div class="tw-section">
         <div class="s2-Section-header"><span data-icon="gear"></span> Height brush</div>
-        <p class="s2-Section-note">Drag on the terrain or map to paint with <code>terrane-core</code>'s <code>apply_brush</code>. In the Terrain view, right-drag orbits while the brush is active; in the Map view, drag paints directly.</p>
+        <p class="s2-Section-note">Drag on the terrain or map to paint with <code>terrane-core</code>'s <code>apply_brush</code>. In the Terrain view, right-drag orbits while the brush is active; in the Map view, drag paints directly. <strong>Erode (simulation)</strong> runs a deterministic local erosion pass under the brush: it moves material down slopes inside the brush footprint, updates the terrain height layer and adds the removed and deposited amounts to the erosion and deposition map layers.</p>
         ${rowSelect("brush-tool", "Tool", state.brush.tool, [
           ["raise", "Raise"],
           ["lower", "Lower"],
           ["smooth", "Smooth"],
           ["flatten", "Flatten"],
+          ["erode", "Erode (simulation)"],
         ])}
         ${rowRange("brush-radius", "Radius", state.brush.radius, 0.02, 0.6, 0.01, "fraction of the tile")}
         ${rowRange("brush-strength", "Strength", state.brush.strength, 0.05, 1, 0.05)}
@@ -2902,7 +2954,7 @@ function renderPanel() {
           <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-brush-redo" type="button"><span data-icon="redo"></span> Redo</button>
         </div>
         <div class="s2-InlineAlert tw-info-box" id="brush-report" hidden></div>
-        <p class="s2-Section-note">Each dab is one undoable edit, including drag strokes. The undo history keeps up to 8 edits (4 above 256×256) and is saved locally with the terrain.</p>
+        <p class="s2-Section-note">Each drag is one undoable edit, including erosion brush strokes, in the same history stack as river and road path edits. The undo history keeps up to 8 edits (4 above 256×256) and is saved with the terrain in <code>.terrane</code> projects and local slots.</p>
       </div>`;
     $("brush-tool").addEventListener("change", (ev) => { state.brush.tool = ev.target.value; });
     bindRange("brush-radius", state.brush, "radius");
@@ -3036,6 +3088,7 @@ function renderPanel() {
           <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-save-as-slot" type="button">Save as new slot</button>
           <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-delete-slot" type="button"><span data-icon="trash"></span> Delete slot</button>
         </div>
+        <div class="s2-InlineAlert tw-info-box tw-refusal" id="persist-refusal" hidden></div>
         <div class="s2-InlineAlert tw-info-box" id="persist-info">Local save: —</div>
         <div class="s2-InlineAlert tw-info-box" id="persist-slots">Slots: —</div>
         <div class="s2-InlineAlert tw-info-box" id="persist-memory">Wasm memory: —</div>
@@ -3528,7 +3581,7 @@ function buildStatusBody() {
       <li><strong>Generators:</strong> the five core presets (alpine, island, canyon, badlands, dunes) and custom fBm, ridged, billow and domain-warped fBm, with seed, grid 64–4096, world size, height scale and sea level.</li>
       <li><strong>Off the main thread:</strong> every <code>terrane-core</code> call runs in a Web Worker, so the page keeps responding during long erosion runs. Hydraulic erosion runs wave by wave through the core's <code>HydraulicErosion</code> API, and the busy label shows the droplets and waves the core has really finished plus the elapsed time.</li>
       <li><strong>Erosion:</strong> hydraulic erosion (droplets, capacity, erosion and deposition rates, inertia, gravity, evaporation, min slope, brush radius, max steps, wave size, seed) and thermal erosion (talus angle, iterations, rate). Erosion maps are stored and shown in the Map view.</li>
-      <li><strong>Brush:</strong> raise, lower, smooth and flatten with radius and strength, painted by dragging on the Terrain or Map view; undo and redo.</li>
+      <li><strong>Brush:</strong> raise, lower, smooth, flatten and erode with radius and strength, painted by dragging on the Terrain or Map view; undo and redo. The erode brush runs a deterministic local erosion simulation and writes the terrain height layer plus the erosion and deposition maps; each drag is one undo step in the same history stack as path edits.</li>
       <li><strong>Rivers and roads:</strong> polyline paths edited on the viewport (click to add a point, drag a point to move it, select and delete a point, delete the path). Rivers take width, depth, bed slope, meander noise, meander frequency and bank falloff; roads take width, shoulder, cut/fill mode, max cut slope, max fill slope and crown. Carving runs <code>terrane-core</code> <code>carve_rivers</code> / <code>carve_roads</code> as one undoable edit and stores the carved-river and road masks, shown in the Map view. Paths and parameters are saved in the <code>.terrane</code> project and restored on open.</li>
       <li><strong>Views:</strong> lit 3D terrain mesh, 3D wireframe mesh, and 2D map layers (shaded, height, normal, colour, flow, sediment, erosion, deposition, wetness) in WebGL 2, with a WebGL 1 fallback (<code>?gl=1</code>).</li>
       <li><strong>Export:</strong> PNG map from <code>terrane-core</code>, 16-bit grayscale PNG and uncompressed half-float OpenEXR of the height and erosion maps (also flow, deposition, wetness, sediment and shaded; 16-bit PNG and EXR written by <code>terrane-core</code>), PNG viewport snapshot, OBJ and binary STL meshes, <code>.terrane</code> project save (schema v2) and open.</li>
@@ -3827,6 +3880,8 @@ window.__terrane = {
       droppedUndo: state.persist.droppedUndo,
       droppedRedo: state.persist.droppedRedo,
       grid: state.persist.grid,
+      masks: (state.persist.masks || []).map((m) => ({ ...m })),
+      splat: state.persist.splat ? JSON.parse(JSON.stringify(state.persist.splat)) : null,
       error: state.persist.error,
       saves: state.persist.saves,
       saveMs: state.persist.saveMs,
@@ -3859,6 +3914,12 @@ window.__terrane = {
     if (!state.height) return 0;
     let s = 0;
     for (let i = 0; i < state.height.length; i++) s += state.height[i];
+    return s;
+  },
+  heightSqSum: () => {
+    if (!state.height) return 0;
+    let s = 0;
+    for (let i = 0; i < state.height.length; i++) s += state.height[i] * state.height[i];
     return s;
   },
   heightSample: (u, v) => sampleHeight(u, v),

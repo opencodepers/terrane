@@ -1713,6 +1713,37 @@ try {
       exrBytes: bakedExr.buf.length, plainExrBytes: plainExr.buf.length, channels: expectedChannels,
       pngMessage: pngMsg.slice(0, 200),
     };
+    // 10b. Slot card in the Project library shows the mask and splat contents.
+    await mwait(() => {
+      const st = window.__terrane.status();
+      const slot = (st.persist.slots || []).find((x) => x.slot === 1);
+      return st.persist.state === "saved" && !st.busy && slot && slot.splat && slot.splat.materials && slot.splat.materials.includes("mud")
+        && Array.isArray(slot.masks) && slot.masks.length === window.__terrane.status().aux.masks.length;
+    }, null, 60000);
+    await mpage.click('.tw-rail-btn[data-panel="library"]');
+    await mpage.waitForSelector('#lib-slot-list [data-slot-card="1"] .tw-lib-slot-layers');
+    const slotLayerInfo = await mpage.evaluate(() => {
+      const card = document.querySelector('#lib-slot-list [data-slot-card="1"]');
+      const st = window.__terrane.status();
+      return {
+        badges: [...card.querySelectorAll(".tw-slot-layer-mask, .tw-slot-layer-splat")].map((x) => x.textContent.trim()),
+        meta: card.querySelector(".tw-lib-slot-meta").textContent,
+        slot: (st.persist.slots || []).find((x) => x.slot === 1) || null,
+        activeSlot: st.persist.slot,
+      };
+    });
+    const wantMasks = ma.masks.map((m) => `mask: ${m.name}`);
+    ok("Project library slot card lists the saved mask layers and splat materials from slot metadata",
+      slotLayerInfo.activeSlot === 1 && slotLayerInfo.badges.some((b) => b.startsWith("mask: ")) && slotLayerInfo.badges.some((b) => b.startsWith("splat: grass"))
+        && wantMasks.every((w) => slotLayerInfo.badges.some((b) => b.startsWith(w)))
+        && slotLayerInfo.meta.includes("mask") && slotLayerInfo.meta.includes("splat: grass")
+        && slotLayerInfo.slot && Array.isArray(slotLayerInfo.slot.masks) && slotLayerInfo.slot.masks.length === ma.masks.length
+        && slotLayerInfo.slot.splat && slotLayerInfo.slot.splat.materials.length === 5,
+      `slot ${slotLayerInfo.activeSlot}: ${slotLayerInfo.badges.slice(0, 8).join(", ")}; meta "${slotLayerInfo.meta.slice(0, 140)}"`);
+    numbers.slotLayers = {
+      masks: ma.masks.length, maskNames: ma.masks.map((m) => m.name), materials: matsAfterAdd,
+      badges: slotLayerInfo.badges.slice(0, 6),
+    };
     await mpage.click('.tw-rail-btn[data-panel="masks"]');
     await mpage.waitForSelector("#btn-mask-generate");
     // 11. Delete a mask layer.
@@ -1813,9 +1844,29 @@ try {
       await bpage.waitForFunction(() => /local save refused before encoding/.test(window.__terrane.status().message), null, { timeout: 30000 });
       bp = await bpage.evaluate(() => ({ state: window.__terrane.status().persist.state, msg: window.__terrane.status().message }));
     } catch (e) { bp = { state: "timeout", msg: String(e.message || e).slice(0, 120) }; }
+    await bpage.click('.tw-rail-btn[data-panel="export"]');
+    await bpage.waitForSelector("#persist-refusal");
+    const refusalUi = await bpage.evaluate(() => {
+      const box = document.getElementById("persist-refusal");
+      return { hidden: !box || box.hidden, text: box ? box.textContent : "", panel: window.__terrane.status().panel };
+    });
     ok("4096² local save with a mask layer is refused before encoding, keeping the page alive",
       /local save refused before encoding/.test(bp.msg) && /memory budget/.test(bp.msg) && /last saved session in this slot is kept/.test(bp.msg),
       `persist ${bp.state}: "${bp.msg.slice(0, 170)}"`);
+    ok("4096² local save refusal is shown as a persistent alert in the Local save panel, not just the status line",
+      !refusalUi.hidden && /Local save refused: local save refused before encoding/.test(refusalUi.text) && /1,024 MiB resident memory budget/.test(refusalUi.text) && /last saved session in this slot is kept/.test(refusalUi.text),
+      `panel ${refusalUi.panel}, alert "${refusalUi.text.slice(0, 190)}"`);
+    await bpage.click('.tw-rail-btn[data-panel="library"]');
+    let libRefusal = { hidden: true, text: "" };
+    try {
+      await bpage.waitForFunction(() => { const el = document.getElementById("lib-persist-refusal"); return el && !el.hidden && el.textContent.length > 0; }, null, { timeout: 15000 });
+      libRefusal = await bpage.evaluate(() => { const el = document.getElementById("lib-persist-refusal"); return { hidden: el.hidden, text: el.textContent }; });
+    } catch (e) { libRefusal = { hidden: true, text: String(e.message || e).slice(0, 120) }; }
+    ok("4096² local save refusal is also shown in the Project library panel",
+      !libRefusal.hidden && /memory budget/.test(libRefusal.text) && /last saved session in this slot is kept/.test(libRefusal.text),
+      `alert "${libRefusal.text.slice(0, 190)}"`);
+    await bpage.click('.tw-rail-btn[data-panel="masks"]');
+    await bpage.waitForSelector("#btn-splat-assign");
     // Splat assignment needs 4 planes x 64 MiB = 256 MiB more: refused before allocating.
     await bpage.selectOption("#splat-material", "rock");
     await clickAndWait("#btn-splat-assign", () => { const st = window.__terrane.status(); return !st.busy && /splat assign refused/.test(st.aux.lastRefused); });
@@ -1833,6 +1884,132 @@ try {
     };
     ok("mask budget page has no console errors", bErrors.length === 0, bErrors.join(" | ").slice(0, 220));
     await bCtx.close();
+  }
+
+  // ------------------------------------------------------- Erosion brush
+  section("Erosion brush on the Terrain view: undo, shared history, saved .terrane");
+  {
+    const ebErrors = [];
+    const { context: ebCtx, page: eb } = await boot(browser, base, { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 }, ebErrors);
+    const ebStatus = () => eb.evaluate(() => window.__terrane.status());
+    const ebIdle = async (ms = 250) => { await eb.waitForTimeout(ms); await eb.waitForFunction(() => !window.__terrane.status().busy); };
+    await eb.click('.tw-rail-btn[data-panel="brush"]');
+    await eb.click('.tw-view-tab[data-view="terrain"]');
+    await eb.waitForTimeout(300);
+    await eb.selectOption("#brush-tool", "erode");
+    await setNumber(eb, "brush-radius", 0.18);
+    await setNumber(eb, "brush-strength", 1.0);
+    const ebBefore = await eb.evaluate(() => window.__terrane.heightSum());
+    const ebBeforeSq = await eb.evaluate(() => window.__terrane.heightSqSum());
+    const eb0 = await ebStatus();
+    const eA = await eb.evaluate(() => window.__terrane.viewportPoint(0.44, 0.5));
+    const eB = await eb.evaluate(() => window.__terrane.viewportPoint(0.56, 0.56));
+    await eb.mouse.move(eA.x, eA.y);
+    await eb.mouse.down();
+    for (let i = 1; i <= 6; i++) {
+      await eb.mouse.move(eA.x + ((eB.x - eA.x) * i) / 6, eA.y + ((eB.y - eA.y) * i) / 6);
+      await eb.waitForTimeout(70);
+    }
+    await eb.mouse.up();
+    await eb.waitForFunction((b) => {
+      const s = window.__terrane.status();
+      return s.stats.undo === b && !s.busy && /Brush erode/.test(s.message);
+    }, eb0.stats.undo + 1, { timeout: 30000 });
+    await ebIdle(200);
+    const ebAfter = await eb.evaluate(() => window.__terrane.heightSum());
+    const ebAfterSq = await eb.evaluate(() => window.__terrane.heightSqSum());
+    const stEb = await ebStatus();
+    const ebText = await eb.locator("#brush-report").innerText().catch(() => "");
+    // Erosion moves material downslope inside the brush footprint: total height
+    // (mass) is conserved, so the height check uses the sum of squares, which
+    // drops when relief is smoothed.
+    ok("erosion brush drag on the Terrain view changes heights, writes the erosion and deposition layers and is one undo step",
+      /erode/.test(ebText) && Math.abs(ebAfterSq - ebBeforeSq) > 1e-6 && stEb.stats.maxErosion > 0 && stEb.stats.maxDeposition > 0 && stEb.stats.undo === eb0.stats.undo + 1,
+      `height sum of squares ${ebBeforeSq.toFixed(4)} → ${ebAfterSq.toFixed(4)} (sum ${ebAfter.toFixed(4)}), max erosion ${Number(stEb.stats.maxErosion).toFixed(5)}, max deposition ${Number(stEb.stats.maxDeposition).toFixed(5)}, undo ${eb0.stats.undo} → ${stEb.stats.undo}, report "${ebText.replace(/\s+/g, " ").slice(0, 90)}"`);
+    // Undo restores heights and clears the marker maps; redo restores both.
+    await eb.click("#btn-undo");
+    await eb.waitForFunction((u) => { const s = window.__terrane.status(); return s.stats.undo === u && !s.busy; }, eb0.stats.undo, { timeout: 30000 });
+    await ebIdle(150);
+    const ebUndone = await eb.evaluate(() => window.__terrane.heightSum());
+    const ebUndoneSq = await eb.evaluate(() => window.__terrane.heightSqSum());
+    ok("erosion brush undo restores the pre-brush heights and redo replays the erosion",
+      Math.abs(ebUndone - ebBefore) < 1e-4 && Math.abs(ebUndoneSq - ebBeforeSq) < 1e-4,
+      `height sum back to ${ebUndone.toFixed(4)} (was ${ebBefore.toFixed(4)}), sum of squares ${ebUndoneSq.toFixed(4)} (was ${ebBeforeSq.toFixed(4)})`);
+    await eb.click("#btn-redo");
+    await eb.waitForFunction((u) => { const s = window.__terrane.status(); return s.stats.undo === u && !s.busy; }, eb0.stats.undo + 1, { timeout: 30000 });
+    await ebIdle(150);
+    const ebRedone = await eb.evaluate(() => window.__terrane.heightSum());
+    const ebRedoneSq = await eb.evaluate(() => window.__terrane.heightSqSum());
+    const ebRedoSt = await ebStatus();
+    ok("erosion brush redo restores the eroded heights and the erosion/deposition maps",
+      Math.abs(ebRedone - ebAfter) < 1e-4 && Math.abs(ebRedoneSq - ebAfterSq) < 1e-4 && ebRedoSt.stats.maxErosion > 0 && ebRedoSt.stats.maxDeposition > 0,
+      `height sum ${ebRedone.toFixed(4)} (eroded ${ebAfter.toFixed(4)}), sum of squares ${ebRedoneSq.toFixed(4)} (eroded ${ebAfterSq.toFixed(4)}), max erosion ${Number(ebRedoSt.stats.maxErosion).toFixed(5)}`);
+    // Shared history stack: a path edit lands on top of the erosion dab; undo
+    // removes the path edit first, then the erosion dab.
+    await eb.click('.tw-rail-btn[data-panel="paths"]');
+    await eb.waitForTimeout(200);
+    const pA = await eb.evaluate(() => window.__terrane.viewportPoint(0.24, 0.24));
+    const pB = await eb.evaluate(() => window.__terrane.viewportPoint(0.62, 0.66));
+    await eb.mouse.click(pA.x, pA.y);
+    await ebIdle(250);
+    await eb.mouse.click(pB.x, pB.y);
+    await eb.waitForFunction((u) => {
+      const s = window.__terrane.status();
+      const pts = s.paths && s.paths.rivers && s.paths.rivers[0] ? s.paths.rivers[0].points.length : 0;
+      return s.stats.undo === u && pts === 2 && !s.busy;
+    }, eb0.stats.undo + 2, { timeout: 30000 });
+    const sharedSt = await ebStatus();
+    ok("a river path edit shares the same undo stack with the erosion brush dab",
+      sharedSt.stats.undo === eb0.stats.undo + 2 && sharedSt.paths.rivers[0].points.length === 2,
+      `undo ${sharedSt.stats.undo}, river points ${sharedSt.paths.rivers[0].points.length}`);
+    await eb.click("#btn-undo");
+    await eb.waitForFunction((u) => { const s = window.__terrane.status(); return s.stats.undo === u && !s.busy; }, eb0.stats.undo + 1, { timeout: 30000 });
+    await ebIdle(200);
+    const stUndoPath = await ebStatus();
+    const ebAfterUndoPath = await eb.evaluate(() => window.__terrane.heightSum());
+    ok("first undo removes the path edit and keeps the erosion brush edit",
+      stUndoPath.paths.rivers.length === 0 && Math.abs(ebAfterUndoPath - ebAfter) < 1e-4,
+      `rivers ${stUndoPath.paths.rivers.length}, height sum ${ebAfterUndoPath.toFixed(4)}`);
+    await eb.click("#btn-undo");
+    await eb.waitForFunction((u) => { const s = window.__terrane.status(); return s.stats.undo === u && !s.busy; }, eb0.stats.undo, { timeout: 30000 });
+    await ebIdle(200);
+    const ebAfterUndoAll = await eb.evaluate(() => window.__terrane.heightSum());
+    const ebAfterUndoAllSq = await eb.evaluate(() => window.__terrane.heightSqSum());
+    ok("second undo reaches the erosion brush dab and restores the original terrain",
+      Math.abs(ebAfterUndoAll - ebBefore) < 1e-4 && Math.abs(ebAfterUndoAllSq - ebBeforeSq) < 1e-4,
+      `height sum ${ebAfterUndoAll.toFixed(4)} (original ${ebBefore.toFixed(4)}), sum of squares ${ebAfterUndoAllSq.toFixed(4)} (original ${ebBeforeSq.toFixed(4)})`);
+    await eb.click("#btn-redo");
+    await eb.waitForFunction((u) => { const s = window.__terrane.status(); return s.stats.undo === u && !s.busy; }, eb0.stats.undo + 1, { timeout: 30000 });
+    await ebIdle(200);
+    // Save .terrane, regenerate (clears the terrain), reopen: eroded heights and maps survive.
+    const ebDl = await grabDownload(eb, () => eb.click("#tb-save"), 120000);
+    await eb.click('.tw-rail-btn[data-panel="generate"]');
+    await ebIdle(200);
+    await eb.click("#btn-generate");
+    await waitStats(eb, () => /^Generated 256/.test(window.__terrane.status().message) && !window.__terrane.status().busy, 90000);
+    const ebRegenSum = await eb.evaluate(() => window.__terrane.heightSum());
+    const ebRegenSq = await eb.evaluate(() => window.__terrane.heightSqSum());
+    await eb.setInputFiles("#file-open", ebDl.path);
+    await waitStats(eb, () => /^Opened /.test(window.__terrane.status().message) && !window.__terrane.status().busy, 60000);
+    await ebIdle(300);
+    const ebOpenedSum = await eb.evaluate(() => window.__terrane.heightSum());
+    const ebOpenedSq = await eb.evaluate(() => window.__terrane.heightSqSum());
+    const ebOpened = await ebStatus();
+    ok("saved .terrane keeps the erosion brush heights and the erosion/deposition map layers through regenerate + open",
+      ebDl.name.endsWith(".terrane") && Math.abs(ebRegenSq - ebAfterSq) > 1e-4 && Math.abs(ebOpenedSq - ebAfterSq) < 1e-4 && Math.abs(ebOpenedSum - ebAfter) < 1e-4
+        && ebOpened.stats.maxErosion > 0 && ebOpened.stats.maxDeposition > 0 && ebOpened.stats.undo === 0,
+      `${ebDl.name}, ${ebDl.buf.length.toLocaleString("en-US")} bytes; regenerated sum of squares ${ebRegenSq.toFixed(2)}, opened sum of squares ${ebOpenedSq.toFixed(4)} (saved eroded ${ebAfterSq.toFixed(4)}), max erosion ${Number(ebOpened.stats.maxErosion).toFixed(5)}, max deposition ${Number(ebOpened.stats.maxDeposition).toFixed(5)}, undo ${ebOpened.stats.undo}`);
+    numbers.erosionBrush = {
+      heightSumBefore: Number(ebBefore.toFixed(4)),
+      heightSumAfter: Number(ebAfter.toFixed(4)),
+      heightSqSumBefore: Number(ebBeforeSq.toFixed(4)),
+      heightSqSumAfter: Number(ebAfterSq.toFixed(4)),
+      maxErosion: ebOpened.stats.maxErosion,
+      maxDeposition: ebOpened.stats.maxDeposition,
+      projectBytes: ebDl.buf.length,
+    };
+    ok("erosion brush page has no console errors", ebErrors.length === 0, ebErrors.join(" | ").slice(0, 220));
+    await ebCtx.close();
   }
 
   // ------------------------------------------------------ Rivers and roads
