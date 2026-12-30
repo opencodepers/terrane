@@ -1706,7 +1706,7 @@ try {
     const bakedPng = await grabDownload(mpage, () => mpage.click("#btn-export-height-png16"), 60000);
     const pngMsg = await mpage.evaluate(() => window.__terrane.status().message || "");
     ok("export: baked height PNG16 drops masks and splats and says so",
-      bakedPng.name === "terrane-height-16bit.png" && pngMsg.includes("dropped") && pngMsg.includes("mask:inv") && pngMsg.includes("splat:grass"),
+      bakedPng.name === "terrane-height-16bit.png" && pngMsg.includes("drops") && pngMsg.includes("mask:inv") && pngMsg.includes("splat:grass"),
       `${bakedPng.name}, message "${pngMsg.slice(0, 160)}"`);
     await mpage.uncheck("#export-bake-layers");
     numbers.bakedExport = {
