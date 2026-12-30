@@ -171,3 +171,26 @@ Measured in this turn's runs only.
   web/scripts/check-spectrum2.mjs` passed; `node web/scripts/check-library.mjs`
   20/20 checks passed. Local Playwright Chromium cannot start in this VM (missing
   system libs, no root), so browser counts above are CI evidence only.
+
+- **Final v1.6.0 release CI (run 52683981545 on release PR head `5f3da74` and
+  run 52685108757 on main merge commit `1eda5b5`):** all jobs green; Chromium
+  161.0.8219.4 146/146, Firefox 162.0.1 headed under Xvfb with llvmpipe 15/15,
+  Playwright WebKit 27.2 on Linux headed under Xvfb 12/12 (`untested: false`,
+  not Safari), Linux real-window pixel compare under Xvfb/lavapipe, Windows
+  desktop build/CPU tests/PNG format check, headless snapshots and windowed
+  smoke.
+- **Release workflow run 52685128030 (tag `v1.6.0`, commit `1eda5b5`):**
+  completed success: `Build linux-x86_64`, `Build macos-arm64`,
+  `Build windows-x86_64`, and `Checksums, notes and release assets`.
+- **Live Pages `build.json` after release deploy (measured 2026-12-30):**
+  version `1.6.0`, coreVersion `1.6.0`, commit `1eda5b5`, wasmBytes 1,838,722,
+  sha256 `497b5f09e24a441e0eea2faa4da43a51fd706424e87aa68d27a42711324d4a84`,
+  builtAt `2026-12-30T05:15:27.196Z`; Pages run 52685108769 succeeded.
+- **Disk before/after cleanup (measured 2026-12-30 in the chat VM):**
+  `/workspace` before: 16,797,093,888 bytes total, 7,116,304,384 used,
+  9,664,012,288 available (43%; `df -h`: 16G / 6.7G used / 9.1G avail).
+  Removed: `cargo clean` (7,014 files, 4.8 GiB), `target`,
+  `web/node_modules` (19M), `tools/spectrum2/node_modules` (164M), `web/dist`
+  (2.6M), `~/.cache/ms-playwright` (722M), temporary logs. After: 1,323,343,872
+  used, 15,456,972,800 available (8%; `df -h`: 16G / 1.3G used / 15G avail);
+  workspace content 97M. Committed evidence, docs and goldens kept.
