@@ -12,7 +12,7 @@
 ## Try it in your browser
 
 **Live web app:** <https://opencodepers.github.io/terrane/> — free, no account,
-no install. It runs this repository's own `terrane-core` 1.5.0 compiled to
+no install. It runs this repository's own `terrane-core` 1.6.0 compiled to
 WebAssembly and draws with WebGL 2 (WebGL 1 fallback with
 `?gl=1`): the real generators, hydraulic and thermal erosion, brush edits with
 undo/redo, map layers, mesh views, PNG/OBJ/STL export and `.terrane` project
@@ -41,9 +41,10 @@ desktop app: the wgpu renderer, node graph, masks, splat maps, material layers,
 material layers, colour stacks, textures, pads, protect masks, mesh objects
 and CSG, extended erosion processes, EXR/TIFF/GeoTIFF/glTF exports,
 OBJ/STL/glTF import, native file dialogs, CLI and MCP server are missing and
-listed in the app's Status dialog. The browser build has masks and splat maps
-(session state), rivers and roads with carved masks saved in `.terrane`,
-folders and tags over its named slots, and a separate Firefox check in CI;
+listed in the app's Status dialog. The browser build has masks and splat maps saved in `.terrane` and local slots,
+rivers and roads with carved masks saved in `.terrane`, an erosion brush on the
+Terrain view, baked mask/splat channels in EXR height exports, folders and tags
+over its named slots, and separate Firefox and Linux WebKit checks in CI;
 hardware GPU, Safari on macOS, iOS and a physical phone are not tested; CI runs a Linux Playwright WebKit check (not Safari) whose report is `web/checks/webkit.json`, and `docs/PLATFORMS.md` lists what each CI job proves.
 
 
@@ -53,7 +54,7 @@ Terrane is a terrain tool in the class of World Machine, Gaea and World Creator,
 built as a native desktop editor, a command line program and a stdio MCP server
 in one Rust workspace of five crates.
 
-Version 1.5.0 is **Browser persistence and platform evidence**: `.terrane` envelope 7 and `.tses` version 3 save masks and splat weights; Terrain-view pointer path editing with snapping, drafts and undo; Windows desktop CI; Playwright WebKit check; desktop and web release 1.5.0.
+Version 1.6.0 is **Simulation brush, baked exports and save-slot transparency**: an Erode brush on the Terrain view whose edits share one undo stack and save path with path edits; height exports that bake mask and splat layers into EXR/TIFF/GeoTIFF channels where the format allows and report dropped layers for single-plane formats, with a pre-allocation refusal at the 1,024 MiB web ceiling; web slot cards that list mask and splat contents and persistent refusal alerts at large grids; a real-window Linux pixel check against the committed 1440×900 golden under a software rasterizer (not a GPU driver); desktop and web release 1.6.0.
 
 Version 1.4.0 was **Heightfield and erosion export, larger grids, desktop window tests**.
 
@@ -290,16 +291,16 @@ hardware GPU**; offscreen snapshots and renders ran on llvmpipe.
 
 ## Install
 
-Prebuilt archives are on the [Releases page](https://github.com/opencodepers/terrane/releases/tag/v1.3.0):
+Prebuilt archives are on the [Releases page](https://github.com/opencodepers/terrane/releases/tag/v1.6.0):
 
 | Platform | Asset | Contents |
 | --- | --- | --- |
-| Linux x86_64 | `terrane-v1.3.0-linux-x86_64.tar.gz` | CLI, MCP server, editor |
-| macOS arm64 (Apple silicon) | `terrane-v1.5.0-macos-arm64.tar.gz` | CLI, MCP server, editor |
-| Windows x86_64 | `terrane-v1.5.0-windows-x86_64.zip` | CLI, MCP server, editor |
-| Source | `terrane-v1.3.0-source.tar.gz` | full Rust workspace |
+| Linux x86_64 | `terrane-v1.6.0-linux-x86_64.tar.gz` | CLI, MCP server, editor |
+| macOS arm64 (Apple silicon) | `terrane-v1.6.0-macos-arm64.tar.gz` | CLI, MCP server, editor |
+| Windows x86_64 | `terrane-v1.6.0-windows-x86_64.zip` | CLI, MCP server, editor |
+| Source | `terrane-v1.6.0-source.tar.gz` | full Rust workspace |
 
-Each archive has a `.sha256` file, and `terrane-v1.3.0-SHA256SUMS.txt` lists all
+Each archive has a `.sha256` file, and `terrane-v1.6.0-SHA256SUMS.txt` lists all
 four. Check hashes, unpack, then check the binaries:
 
 ```bash

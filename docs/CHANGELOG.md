@@ -2,6 +2,55 @@
 
 ## [Unreleased]
 
+## [1.6.0] and [1.6.0-web] - 2026-12-30
+
+**v1.6.0 release:** desktop, crates and web share version 1.6.0 and core
+1.6.0. Erode simulation brush with shared undo and save path; baked mask/splat
+height exports with dropped-layer reporting and memory guard; web slot cards
+with mask/splat contents and visible large-grid save refusals; real-window
+pixel comparison under a software rasterizer; Linux CI triggers narrowed to
+code paths.
+
+### Added (2026-12-30, v1.6.0)
+
+- **Erosion brush (PR #22):** `terrane-core::brush` adds deterministic `erode`
+  (aliases `erosion`, `simulate`, `simulation`): six passes in the brush
+  footprint move material to the lowest neighbour, conserve total height,
+  accumulate `maps.erosion` and `maps.deposition`, and initialize all four map
+  planes so `.terrane` keeps the maps. Desktop toolbar Erode (key `E`), CLI and
+  MCP brush tools, and a Terrain-view erosion brush in the web app; one drag is
+  one undo step in the same history stack as path edits and saves through the
+  shared `.terrane`/slot path. Browser checks assert height sum-of-squares
+  change, undo/redo, shared stack with a river path edit, and save/reopen.
+- **Baked height exports (PR #23):** CLI `--bake-layers`, MCP `bake_layers`,
+  and web Export panel S2 switch "Bake mask and splat layers". EXR16/EXR32,
+  TIFF16/TIFF32 and GeoTIFF16/GeoTIFF32 height exports add one `mask_<name>` or
+  `splat_<material>` channel per layer and list them in `baked_layers`.
+  Single-plane PNG16, PNG8, RAW16 and RAW32 drop masks/splats and list the
+  dropped names in `dropped_layers` (and in the web status message). The web
+  export prices the combined export against the 1,024 MiB resident plan and
+  refuses before allocation with the breakdown when it would cross it.
+  Documented in `docs/INTERCHANGE.md`.
+- **Web save slots (PR #24):** folder/tag grouping stays; `session_plan` and
+  persisted slot metadata now carry mask layers (name, cells, bytes) and splat
+  materials/plane cells/bytes, and slot cards show them as S2 badges and meta
+  text (old slot records show no layers). Mask and splat edits now schedule
+  the same local save path as height edits. A 4096² local save refusal shows a
+  persistent S2 `InlineAlert` in both the Local save and Project library
+  panels with the resident-memory breakdown, not only the status line.
+- **Real-window pixel check (PR #25):** the existing real-winit-window test
+  at 1440×900 compares the rendered frame with the committed
+  `window-1440x900-dark.png` under Xvfb with lavapipe/llvmpipe. `docs/PLATFORMS.md`
+  states this uses a software rasterizer, not a GPU driver, and keeps the
+  Windows format-only and untested platform list current. CI `push` and
+  `pull_request` triggers now use a code-path allow-list so docs-only changes
+  do not start CI.
+- **Version alignment and release:** workspace crates and web `package.json` at
+  1.6.0, web build and Pages `build.json` at 1.6.0 (core 1.6.0), release notes
+  in `docs/releases/v1.6.0.md`, README/ROADMAP/PARITY/PLATFORMS/MEASUREMENTS/
+  FORMAT/COMPATIBILITY/web README updated; `.terrane` stays envelope 7 and
+  `.tses` stays version 3.
+
 ## [1.5.0] and [1.5.0-web] - 2026-12-29
 
 **v1.5.0 release:** desktop and web share version 1.5.0 and core 1.5.0.

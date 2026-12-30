@@ -45,8 +45,8 @@ Consumers should ignore unknown fields.
 
 - The stable project format is **v2**: envelope version **7** (writers from
   1.5.0; envelope 6 files still load) with `schema_version: 2` in the JSON
-  header. Terrane 1.5.0 reads envelopes **1 to 7** and writes envelope 7 /
-  project schema v2. The documented JSON schema is
+  header. Terrane 1.6.0 reads envelopes **1 to 7** and writes envelope 7 /
+  project schema v2 (the same format as 1.5.0; no envelope or schema change). The documented JSON schema is
   [FORMAT.md](FORMAT.md).
 - **Stability promise:** Terrane 1.0.x and all later 1.x releases read and
   write project schema v2. An existing v2 file must never fail to load in a
@@ -66,6 +66,10 @@ Consumers should ignore unknown fields.
   unknown graph node types and fields that change existing payload semantics
   are not additive; they are rejected with clear errors until a newer schema
   version is defined.
+- Terrane 1.6.0 keeps envelope 7, project schema v2, the header schema and the
+  payload layout unchanged; `.tses` stays version 3. New export options
+  (`--bake-layers`) change interchange files (EXR/TIFF extra channels), not
+  `.terrane` or `.tses` project files.
 - Terrane 1.5.0 bumps the `.terrane` envelope from 6 to 7 while keeping
   `schema_version: 2`, the header schema and the payload layout unchanged.
   The bump marks files whose browser masks and splat weights are saved in the

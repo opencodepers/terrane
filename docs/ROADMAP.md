@@ -279,7 +279,15 @@ No feature work on any UI surface until the component workbench exists for that 
 - [x] Playwright WebKit check beside Chromium and Firefox with named-untested fallback (`web/checks/webkit.json`; CI WebKit 27.2 Linux, WebGL 2, 12/12) and local-VM winit limitation + CI substitute in `docs/LOCAL_DEVELOPMENT.md` (PR #19)
 - [x] Release alignment: desktop/crates/web/Pages at 1.5.0 (core 1.5.0), release notes `docs/releases/v1.5.0.md`, tag `v1.5.0`
 
-## Browser application (shipped web build 1.5.0; see evidence below)
+## v1.6.0 - Erosion brush, baked exports, save-slot layer contents, real-window pixel evidence (completed 2026-12-30)
+
+- [x] Real-window pixel test on Linux: `crates/terrane-app/tests/window_pixel.rs` compares the real winit frame at 1440×900 with the committed golden under Xvfb + lavapipe; `docs/PLATFORMS.md` says it uses a software rasterizer (Mesa lavapipe/llvmpipe), not a GPU driver; Windows job stays format-only; CI triggers are a narrow code-path allow-list (PR #25)
+- [x] Erosion/simulation brush on the Terrain view: core `erode` brush with deterministic passes writing height plus erosion/deposition maps, desktop toolbar key `E`, CLI/MCP, web brush; one drag is one undo step sharing the history stack and `.terrane`/slot save path with path edits (PR #22; core + editor + browser checks)
+- [x] Baked height export: `--bake-layers` / MCP `bake_layers` / web Export switch writes `mask_*` and `splat_*` channels into EXR, TIFF and GeoTIFF where supported; PNG16/PNG8/RAW16/RAW32 report `dropped_layers`; docs/INTERCHANGE.md lists formats that drop masks; web combined export priced against the 1,024 MiB resident plan and refused before allocation (PR #23)
+- [x] Web save slots: folder/tag grouping kept, slot cards list mask layers and splat materials/bytes from slot metadata, mask/splat edits schedule local save, 4096² save refusals show persistent S2 InlineAlert in Local save and Project library panels (PR #24)
+- [x] Release alignment: desktop/crates/web/Pages at 1.6.0 (core 1.6.0), release notes `docs/releases/v1.6.0.md`, tag `v1.6.0`; browser checks on Chromium, Firefox and Linux Playwright WebKit; untested cases named in `docs/PLATFORMS.md` and release notes
+
+## Browser application (shipped web build 1.6.0; see evidence below)
 
 The native desktop application remains the primary full-capability product. A continuously updated browser version is also a product goal, not merely a marketing page or static demo.
 

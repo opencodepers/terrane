@@ -311,3 +311,13 @@ web surfaces use the existing S2 primitives and tokens only:
   separately in `web/checks/webkit.json` and keeps hardware GPU, macOS Safari,
   iOS and a physical phone as untested. `node web/scripts/check-spectrum2.mjs`
   passes on the final release branch; generated token files were not edited.
+
+## v1.6.0 additions
+
+- Web save-slot cards show mask layers and splat materials as S2 `Badge`
+  elements (`.tw-lib-slot-layers`, `.tw-slot-layer-mask`,
+  `.tw-slot-layer-splat`) using Spectrum 2 tokens and primitives; large-grid
+  save refusals use S2 `InlineAlert` elements `#persist-refusal` (Local save
+  panel) and `#lib-persist-refusal` (Project library panel). Export panel adds
+  an S2 switch `#export-bake-layers`. `node web/scripts/check-spectrum2.mjs`
+  passes on the final release branch.
