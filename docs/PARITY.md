@@ -1,6 +1,6 @@
 # Parity checklist
 
-This is the honest feature checklist for Terrane 1.5.0 against the big terrain
+This is the honest feature checklist for Terrane 1.6.0 against the big terrain
 tools (World Machine, Gaea, World Creator) and the EmberGen-style simulation
 expectations users bring to terrain tools. **Yes** means implemented, tested and
 documented in this repository; **No** means not built or not measured, and is
@@ -14,7 +14,10 @@ listed as a known gap. It is not a marketing comparison.
 | fBm, ridged, billow, domain warp, island, terraces, gradient generators | Yes | `docs/SPEC.md` section 3, `terrane gen` |
 | Add, multiply, blend, min, max, clamp, curve, levels, invert, autolevel operations | Yes | `docs/SPEC.md` section 3, `tests/generator.rs` |
 | Node graph with generator, operation, erosion, process, plugin, mask, tile and output nodes | Yes | `terrane-core::graph`, `docs/SPEC.md` section 2.1, `tests/graph.rs`, `tests/graph_tile.rs` |
-| Brush tools (raise, lower, smooth, flatten, mask, splat paint) in CLI, MCP and editor | Yes | `terrane brush`, `docs/SPEC.md` section 2.2, editor brush tests |
+| Brush tools (raise, lower, smooth, flatten, erode/simulation, mask, splat paint) in CLI, MCP, desktop and web editor | Yes | `terrane brush` (`--tool erode`), `docs/SPEC.md` section 2.2, `crates/terrane-core/tests/brush.rs`, editor brush tests, `check-web.mjs` erosion brush checks |
+| Baked mask/splat channels in height exports where the container allows; single-plane formats report dropped layers | Yes | `--bake-layers`, MCP `bake_layers`, `docs/INTERCHANGE.md`, `crates/terrane-core/src/interchange.rs` tests, CLI test, browser baked EXR/PNG16 checks; web combined export priced against the 1,024 MiB resident plan before allocation |
+| Web save slots show mask and splat contents; large-grid save refusals shown as persistent alerts | Yes | slot metadata in `session_plan`, `web/src/persist.js`, slot cards and S2 InlineAlert in `web/src/app.js`, `crates/terrane-web` tests and `check-web.mjs` checks |
+| Real-window pixel comparison at 1440×900 on Linux under Xvfb with a software rasterizer | Yes | `crates/terrane-app/tests/window_pixel.rs`, golden `window-1440x900-dark.png`, CI job `Window pixel baseline (Xvfb)`; software rasterizer (lavapipe/llvmpipe), not a GPU driver; see `docs/PLATFORMS.md` |
 | Tiled large worlds, seamless borders, split/combine, resumable tile render farm | Yes | `terrane tile`, `tests/tile.rs`, `docs/INTERCHANGE.md` |
 | Georeferenced GeoTIFF and EXR/TIFF 16/32-bit exports | Yes | `tests/interchange.rs`, `docs/INTERCHANGE.md` |
 
@@ -93,7 +96,7 @@ listed as a known gap. It is not a marketing comparison.
   BIN chunk (`.glb`). It is a static scene export (no animation, skins, cameras
   or lights); import bakes node transforms and ignores materials on imported
   meshes.
-- Project schema v2 is unchanged; envelope 7 (v1.5.0) writes the same schema and makes browser mask layers and splat weights durable in `.terrane` and `.tses` version 3, with old envelopes 1–6 and old `.tses` v1/v2 still read. New metadata lives in additive top-level `materials` and `pads` header fields, uses existing `mask:<name>`/`splat:<name>` planes, and derives the sediment map on load. WebKit is reported from Linux Playwright WebKit, not Safari on macOS or iOS; see `docs/PLATFORMS.md`.
+- Project schema v2 is unchanged; envelope 7 (v1.5.0 and v1.6.0) writes the same schema and makes browser mask layers and splat weights durable in `.terrane` and `.tses` version 3, with old envelopes 1–6 and old `.tses` v1/v2 still read. New metadata lives in additive top-level `materials` and `pads` header fields, uses existing `mask:<name>`/`splat:<name>` planes, and derives the sediment map on load. WebKit is reported from Linux Playwright WebKit, not Safari on macOS or iOS; see `docs/PLATFORMS.md`.
 
 ## Full workflow and surface parity ledger
 

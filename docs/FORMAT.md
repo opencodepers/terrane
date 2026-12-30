@@ -7,12 +7,12 @@ RGBA8 payload and a CRC32 checksum. Older v1-v5 files still open and are
 migrated one-way to v2 on the next save (or immediately with
 `terrane migrate` / `terrane_migrate`).
 
-The envelope version written by Terrane 1.5.0 is **7**. Envelopes 6 and 7 add
+The envelope version written by Terrane 1.5.0 and 1.6.0 is **7**. Envelopes 6 and 7 add
 `schema_version: 2` to the JSON header; envelope versions 1 to 5 are the same
 container without that field. Do not confuse the envelope version in the
 binary prefix (7) with the project schema version in the header (2).
 
-Terrane 1.5.0 writes envelope 7 so readers can tell a file whose masks and
+Terrane 1.5.0 and 1.6.0 write envelope 7 so readers can tell a file whose masks and
 splat weights were saved by the browser build (project masks and splat are
 now written by web `.terrane` save and `.tses` snapshots too). Envelope 6
 files load unchanged and migrate to envelope 7 on the next save; envelope 7
@@ -186,6 +186,7 @@ per input, and no cycles. Full node parameter schemas are in
   limits as `obj`) and the `protect` mask generator (`margin_m`, `feather_m`),
   both inside existing fields, so v1.0.0 files load in 1.1.0 and 1.1.0 files
   without those additions load in 1.0.0.
+- **Terrane 1.6.0** keeps envelope 7, `schema_version: 2` and the payload layout unchanged (no `.terrane` format change).
 - **Terrane 1.5.0** bumps the envelope to 7 and keeps `schema_version: 2`.
   Masks and splat maps created in the browser panel are written into the
   project (`masks` + `mask:<name>` channels, `splat` + `splat:<material>`

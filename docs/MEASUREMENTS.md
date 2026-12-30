@@ -149,3 +149,25 @@ Measured in this turn's runs only.
   `/usr/share/X11/xkb` and no root to install `xkb-data`, so libxkbcommon
   cannot start a winit window under Xvfb; the CI `Window pixel baseline
   (Xvfb)` job is the substitute (details in `docs/LOCAL_DEVELOPMENT.md`).
+
+
+## v1.6.0 turn (2026-12-30)
+
+Measured in this turn's runs only.
+
+- **Feature CI run 52681114070 (head `527f6a2`, items 2, 3 and 4 combined),
+  GitHub ubuntu-24.04 runner, software rendering:** Chromium 161.0.8219.4
+  passed 146/146 checks (`web-checks` artifact `report.json`); Firefox 162.0.1
+  headed under Xvfb with llvmpipe passed 15/15 (`firefox-checks`,
+  `firefox.json`); Playwright WebKit 27.2 on Linux headed under Xvfb passed
+  12/12 (`webkit-checks`, `webkit.json`, `untested: false`; not Safari).
+- **Erosion brush feature run 52677529259 (head `9ec36a8`):** all jobs green;
+  core brush tests 6 passed, wasm/workspace checks green, browser check
+  included the erosion height sum-of-squares change/undo/redo/save assertions.
+- **Save-slot feature run 52679756549 (head `c10f271`):** all jobs green;
+  Chromium 144/144, Firefox 15/15, WebKit 12/12.
+- **Local checks in this turn (unprivileged chat VM):**
+  `cargo test -p terrane-web --locked` 14/14 passed; `node
+  web/scripts/check-spectrum2.mjs` passed; `node web/scripts/check-library.mjs`
+  20/20 checks passed. Local Playwright Chromium cannot start in this VM (missing
+  system libs, no root), so browser counts above are CI evidence only.

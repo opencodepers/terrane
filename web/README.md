@@ -63,8 +63,10 @@ No install, no account, no server: a static site that runs the repository's own
   stores its maps and they appear in the Map view. Hydraulic erosion runs wave
   by wave through `terrane_core::HydraulicErosion`, so the busy label shows the
   core's finished droplet and wave counts (and the thermal phase).
-- **Brush:** raise, lower, smooth and flatten with radius and strength, painted
-  by dragging on the Terrain or Map view; stroke-level undo and redo.
+- **Brush:** raise, lower, smooth, flatten and Erode (deterministic local
+  erosion simulation writing the erosion and deposition maps) with radius and
+  strength, painted by dragging on the Terrain or Map view; stroke-level undo
+  and redo in the same history stack as path edits.
 - **Masks and splat:** mask layers from `terrane-core` generators (slope,
   height, curvature, flow, wetness, noise, painted) with invert, blur, erode,
   dilate, levels and combine operations and painted dabs; a splat map with one
@@ -101,7 +103,11 @@ No install, no account, no server: a static site that runs the repository's own
   of the height and erosion maps (also flow, deposition, wetness, sediment and
   shaded), OBJ and binary STL with a vertex-budget stride, and the `.terrane`
   project save (schema v2) and open through the core's own project
-  reader/writer.
+  reader/writer. The Export panel's S2 switch "Bake mask and splat layers"
+  writes `mask_*` / `splat_*` channels into height EXR16/EXR32 exports; PNG16
+  cannot carry extra channels and reports the dropped layer names. The combined
+  export is priced against the 1,024 MiB resident plan before allocation and
+  refused with the breakdown when it would cross the ceiling.
 - **Import heightmap:** the Generate panel imports a heightfield from a 16-bit
   or 8-bit grayscale PNG (samples 0–65535 map to 0–1) or an uncompressed
   single-channel OpenEXR (half or float) through `tw_import_heightmap`. The
@@ -780,3 +786,25 @@ Not tested: a hardware GPU, Safari on macOS, iOS or a physical phone.
 - Browser evidence: Chromium (SwiftShader), Firefox 162.0.1 (Xvfb + llvmpipe)
   and Linux Playwright WebKit 27.2 (not Safari) have separate reports under
   `web/checks/`. See `docs/PLATFORMS.md`.
+
+
+## v1.6.0 web notes
+
+- Build version shown on the site and in `build.json` is `1.6.0` with core
+  `1.6.0`, matching the desktop release and the repository.
+- Erode brush on the Terrain view runs the core erosion brush inside the brush
+  footprint, writes height plus erosion/deposition maps, and shares one undo
+  stack and `.terrane`/slot save path with path edits.
+- Export panel "Bake mask and splat layers" switch adds `mask_*` and `splat_*`
+  channels to EXR16/EXR32 height exports; PNG16 drops them and reports the
+  dropped layer names. A combined export that would cross the 1,024 MiB
+  resident plan is refused before allocation.
+- Project library slot cards list saved mask layers (name and bytes) and splat
+  materials/weight bytes from slot metadata; mask/splat edits now schedule the
+  same local save path as height edits. Large-grid local save refusals show a
+  persistent S2 `InlineAlert` in the Local save and Project library panels.
+- Browser evidence on the combined v1.6 feature branch (CI run 52681114070 on
+  head `527f6a2`): Chromium 161.0.8219.4 146/146 checks, Firefox 162.0.1
+  headed under Xvfb with llvmpipe 15/15, Playwright WebKit 27.2 on Linux
+  headed under Xvfb 12/12 (not Safari). Hardware GPU, Safari on macOS/iOS, iOS
+  and a physical phone remain untested; see `docs/PLATFORMS.md`.
