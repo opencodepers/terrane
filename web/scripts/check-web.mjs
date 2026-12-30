@@ -1688,7 +1688,12 @@ try {
       splatPlanePng: { name: splatPlane.name, bytes: splatPlane.buf.length, width: planeInfo?.width, height: planeInfo?.height, depth: planeInfo?.depth, colour: planeInfo?.colour },
     };
     // 10b. Slot card in the Project library shows the mask and splat contents.
-    await mwait(() => { const st = window.__terrane.status(); return st.persist.state === "saved" && !st.busy; }, null, 30000);
+    await mwait(() => {
+      const st = window.__terrane.status();
+      const slot = (st.persist.slots || []).find((x) => x.slot === 1);
+      return st.persist.state === "saved" && !st.busy && slot && slot.splat && slot.splat.materials && slot.splat.materials.includes("mud")
+        && Array.isArray(slot.masks) && slot.masks.length === window.__terrane.status().aux.masks.length;
+    }, null, 60000);
     await mpage.click('.tw-rail-btn[data-panel="library"]');
     await mpage.waitForSelector('#lib-slot-list [data-slot-card="1"] .tw-lib-slot-layers');
     const slotLayerInfo = await mpage.evaluate(() => {
@@ -1813,6 +1818,8 @@ try {
       await bpage.waitForFunction(() => /local save refused before encoding/.test(window.__terrane.status().message), null, { timeout: 30000 });
       bp = await bpage.evaluate(() => ({ state: window.__terrane.status().persist.state, msg: window.__terrane.status().message }));
     } catch (e) { bp = { state: "timeout", msg: String(e.message || e).slice(0, 120) }; }
+    await bpage.click('.tw-rail-btn[data-panel="export"]');
+    await bpage.waitForSelector("#persist-refusal");
     const refusalUi = await bpage.evaluate(() => {
       const box = document.getElementById("persist-refusal");
       return { hidden: !box || box.hidden, text: box ? box.textContent : "", panel: window.__terrane.status().panel };

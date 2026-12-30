@@ -2147,6 +2147,9 @@ function applyAuxResult(res) {
   }
   if (res.message) setMessage(res.message);
   updateLayerCards();
+  // Mask and splat edits are part of the saved project: schedule the same
+  // local save path as height edits (and the same large-grid refusal alert).
+  if (!state.persist.suppress) schedulePersist();
 }
 
 async function auxCall(kind, payload, label) {
