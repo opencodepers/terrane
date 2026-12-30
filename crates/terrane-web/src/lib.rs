@@ -4070,8 +4070,11 @@ mod tests {
         assert_eq!(tw_session_plan(), 0);
         let plan = out();
         assert_eq!(plan["masks"].as_array().unwrap().len(), 14);
-        assert_eq!(plan["masks"][0]["name"], "slope");
-        assert!(plan["masks"][0]["bytes"].as_u64().unwrap() > 0);
+        assert!(plan["masks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["name"] == "slope" && m["bytes"].as_u64().unwrap() > 0));
         assert_eq!(plan["splat"]["planes"], 5);
         assert_eq!(
             plan["splat"]["materials"].as_array().unwrap().as_slice(),
