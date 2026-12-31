@@ -1803,10 +1803,19 @@ try {
     await xp.click('.tw-rail-btn[data-panel="export"]');
     await xp.waitForTimeout(200);
     const exportText = await xp.locator("#panel-body").innerText();
+    // Section headers render uppercase (text-transform on .s2-Section-header), so read the
+    // labels case-insensitively.
+    const hasTiff = /TIFF16/i.test(exportText);
+    const hasGeoTiff = /GeoTIFF16/i.test(exportText);
+    const hasMeshHeader = /import mesh \(OBJ and STL\)/i.test(exportText);
+    const buttonCounts = [
+      await xp.locator("#btn-export-height-tiff16").count(),
+      await xp.locator("#btn-export-height-geotiff16").count(),
+      await xp.locator("#btn-import-mesh").count(),
+    ];
     ok("export panel has 16-bit TIFF, 16-bit GeoTIFF and mesh import controls",
-      /TIFF16/.test(exportText) && /GeoTIFF16/.test(exportText) && /Import mesh \(OBJ and STL\)/.test(exportText)
-      && await xp.locator("#btn-export-height-tiff16").count() === 1 && await xp.locator("#btn-export-height-geotiff16").count() === 1 && await xp.locator("#btn-import-mesh").count() === 1,
-      "buttons present");
+      hasTiff && hasGeoTiff && hasMeshHeader && buttonCounts.every((count) => count === 1),
+      `text TIFF16 ${hasTiff}, GeoTIFF16 ${hasGeoTiff}, mesh header ${hasMeshHeader}; buttons TIFF16 ${buttonCounts[0]}, GeoTIFF16 ${buttonCounts[1]}, import ${buttonCounts[2]}`);
     const tiffDl = await grabDownload(xp, () => xp.click("#btn-export-height-tiff16"), 120000);
     const tTags = tiffTags(tiffDl.buf);
     const tMsg = (await xStatus()).message;
