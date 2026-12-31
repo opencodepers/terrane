@@ -1687,6 +1687,93 @@ try {
     await emCtx.close();
   }
 
+  // ------------------------- Browser interchange: EXR, TIFF, GeoTIFF, RAW, glTF/GLB
+  section("Browser interchange formats: EXR, TIFF, GeoTIFF, RAW import and glTF/GLB scene export");
+  {
+    const iErrors = [];
+    const { context: iCtx, page: ip } = await boot(browser, base, { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 }, iErrors);
+    const iStatus = () => ip.evaluate(() => window.__terrane.status());
+    const fx = (name) => path.join(CHECKS, "fixtures", name);
+    const fixtureSums = {};
+    await ip.click('.tw-rail-btn[data-panel="generate"]');
+    const importFixture = async (name, format = "auto", dims = null) => {
+      await ip.selectOption("#import-format", format);
+      if (dims) {
+        await ip.fill("#import-width", String(dims[0]));
+        await ip.fill("#import-height", String(dims[1]));
+      }
+      await ip.setInputFiles("#file-heightmap", fx(name));
+      await ip.waitForFunction((name) => { const s = window.__terrane.status(); return !s.busy && s.message.includes(`Heightfield imported from ${name}`); }, name, { timeout: 30000 });
+      const st = await iStatus();
+      const sum = await ip.evaluate(() => window.__terrane.heightSum());
+      return { st, sum };
+    };
+    for (const [name, format, dims] of [
+      ["height-64.tiff16.tiff", "auto", null],
+      ["height-64.geotiff32.tif", "auto", null],
+      ["height-64.exr32.exr", "auto", null],
+      ["height-64.raw16.raw", "raw16", [64, 64]],
+      ["height-64.raw32.raw", "raw32", [64, 64]],
+    ]) {
+      const r = await importFixture(name, format, dims);
+      fixtureSums[name] = Number(r.sum.toFixed(4));
+      ok(`committed ${name} imports as a 64×64 heightfield through the Generate panel`,
+        r.st.gridW === 64 && r.st.gridH === 64 && r.st.cells === 4096 && r.st.stats.undo === 0 && r.st.stats.redo === 0
+          && Math.abs(r.sum - 2212.0057) < 0.05,
+        `grid ${r.st.gridW}×${r.st.gridH}, height sum ${r.sum.toFixed(4)} (fixture 2212.0057), message "${r.st.message}"`);
+    }
+    const beforeRefuse = await iStatus();
+    const beforeSum = await ip.evaluate(() => window.__terrane.heightSum());
+    await ip.selectOption("#import-format", "auto");
+    await ip.setInputFiles("#file-heightmap", fx("compressed-lzw.tiff"));
+    await ip.waitForFunction(() => { const s = window.__terrane.status(); return !s.busy && /Could not import compressed-lzw\.tiff/.test(s.message); }, null, { timeout: 30000 });
+    const refused = await iStatus();
+    const afterSum = await ip.evaluate(() => window.__terrane.heightSum());
+    ok("compressed LZW TIFF is refused with a clear message and the current terrain stays",
+      /TIFF compression LZW is not supported/.test(refused.message) && refused.gridW === beforeRefuse.gridW && refused.gridH === beforeRefuse.gridH && Math.abs(afterSum - beforeSum) < 1e-6,
+      `message "${refused.message}"`);
+    await ip.click('.tw-rail-btn[data-panel="export"]');
+    const gltfDl = await grabDownload(ip, () => ip.click("#btn-export-gltf"), 120000);
+    let g = null; try { g = JSON.parse(gltfDl.buf.toString("utf8")); } catch (e) { g = null; }
+    const uri = g && g.buffers && g.buffers[0] && typeof g.buffers[0].uri === "string" ? g.buffers[0].uri : "";
+    const binLen = uri.startsWith("data:application/octet-stream;base64,") ? Buffer.from(uri.split(",")[1], "base64").length : -1;
+    ok("glTF scene export downloads a self-contained .gltf with terrain mesh, material maps and data-URI buffer",
+      gltfDl.name === "terrane.gltf" && g && g.asset && g.asset.version === "2.0" && /^Terrane /.test(g.asset.generator || "")
+        && Array.isArray(g.meshes) && g.meshes[0].name === "terrain" && g.meshes[0].primitives[0].mode === 4
+        && g.images && g.images.length === 3 && g.images.every((im) => im.mimeType === "image/png")
+        && g.accessors && g.accessors.length >= 4 && binLen === g.buffers[0].byteLength && binLen > 1000,
+      `${gltfDl.buf.length.toLocaleString("en-US")} bytes, meshes ${g ? g.meshes.length : "?"}, images ${g ? g.images.length : "?"}, buffer ${binLen} bytes, accessors ${g ? g.accessors.length : "?"}`);
+    await ip.click('.tw-rail-btn[data-panel="export"]');
+    const glbDl = await grabDownload(ip, () => ip.click("#btn-export-glb"), 120000);
+    const b = glbDl.buf;
+    const magic = b.length >= 12 ? b.subarray(0, 4).toString("latin1") : "";
+    const version = b.length >= 12 ? b.readUInt32LE(4) : 0;
+    const total = b.length >= 12 ? b.readUInt32LE(8) : 0;
+    const jsonLen = b.length >= 20 ? b.readUInt32LE(12) : 0;
+    let gj = null; try { gj = JSON.parse(b.subarray(20, 20 + jsonLen).toString("utf8")); } catch (e) { gj = null; }
+    ok("GLB scene export downloads a binary glTF container whose JSON chunk parses back to the same scene",
+      glbDl.name === "terrane.glb" && magic === "glTF" && version === 2 && total === b.length
+        && gj && gj.asset && gj.asset.version === "2.0" && gj.meshes && gj.meshes[0].name === "terrain"
+        && gj.buffers && gj.buffers[0].uri === undefined && gj.buffers[0].byteLength + 20 + jsonLen + 8 + ((4 - (gj.buffers[0].byteLength % 4)) % 4) === b.length,
+      `${b.length.toLocaleString("en-US")} bytes, magic ${magic}, version ${version}, json ${jsonLen} bytes, buffer ${gj && gj.buffers ? gj.buffers[0].byteLength : "?"}`);
+    await ip.screenshot({ path: path.join(CHECKS, "desktop-interchange-1440.png") });
+    ok("interchange page has no console errors", iErrors.length === 0, iErrors.join(" | ").slice(0, 220));
+    numbers.interchange = {
+      fixtures: {
+        exr: fs.statSync(fx("height-64.exr32.exr")).size,
+        tiff16: fs.statSync(fx("height-64.tiff16.tiff")).size,
+        geotiff32: fs.statSync(fx("height-64.geotiff32.tif")).size,
+        raw16: fs.statSync(fx("height-64.raw16.raw")).size,
+        raw32: fs.statSync(fx("height-64.raw32.raw")).size,
+        compressed: fs.statSync(fx("compressed-lzw.tiff")).size,
+      },
+      fixtureSums,
+      gltfBytes: gltfDl.buf.length,
+      glbBytes: b.length,
+    };
+    await iCtx.close();
+  }
+
   // ------------------------------------------------------------------ phone
   section("Phone 390 x 844");
   const pErrors = [];
