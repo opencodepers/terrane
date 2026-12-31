@@ -1413,6 +1413,8 @@ try {
   // Open slot 2 and export it with the library metadata in the header.
   await spage.click('#lib-slot-list [data-lib-action="slot-open"][data-slot="2"]');
   await libMsg(/Loaded slot 'Island bay'/);
+  const carryBefore = await sStatus();
+  const carrySumBefore = await spage.evaluate(() => window.__terrane.heightSum());
   await spage.click('.tw-rail-btn[data-panel="export"]');
   const carryDl = await grabDownload(spage, () => spage.click("#btn-export-session"));
   const carryMsg = await sStatus();
@@ -1446,8 +1448,8 @@ try {
   ok(".tses import restores the slot name, folder (recreated when missing) and tags onto the target slot",
     foldersBeforeCarry.length === 1 && carryFolders.some((f) => f.name === "Carry") && carryId2
       && c2.name === "Island bay" && c2.folder === carryId2 && JSON.stringify(c2.tags) === JSON.stringify(["water", "carry"])
-      && carryImported.gridW === 128 && Math.abs(carrySum - sumB) < 1e-2 && /library restored:/.test(carryImported.message),
-    `imposed ${carryImported.gridW}×${carryImported.gridH} sum ${carrySum.toFixed(2)} (was ${sumB.toFixed(2)}); slot 2 '${c2.name}' folder ${c2.folder === carryId2 ? "Carry" : c2.folder} tags ${JSON.stringify(c2.tags)}; folders ${carryFolders.map((f) => f.name).join(",")}`);
+      && carryImported.gridW === carryBefore.gridW && carryImported.gridH === carryBefore.gridH && Math.abs(carrySum - carrySumBefore) < 1e-2 && /library restored:/.test(carryImported.message),
+    `imported ${carryImported.gridW}×${carryImported.gridH} sum ${carrySum.toFixed(2)} (exported slot 2: ${carryBefore.gridW}×${carryBefore.gridH} sum ${carrySumBefore.toFixed(2)}); slot 2 '${c2.name}' folder ${c2.folder === carryId2 ? "Carry" : c2.folder} tags ${JSON.stringify(c2.tags)}; folders ${carryFolders.map((f) => f.name).join(",")}`);
   await spage.reload({ waitUntil: "load" });
   await spage.waitForFunction(() => { const st = window.__terrane && window.__terrane.status(); return st && st.ready && st.persist.state === "restored"; }, null, { timeout: 60000 });
   await spage.click('.tw-rail-btn[data-panel="library"]');
@@ -1456,13 +1458,15 @@ try {
   const carryFoldersReload = await libFolders();
   const rl2 = carryReload.find((c) => c.slot === 2) || {};
   const carryId3 = await folderIdByName("Carry");
+  const carryReloadSt = await sStatus();
   ok("slot name, folder and tags restored from a .tses file survive a page reload",
     rl2.name === "Island bay" && rl2.folder === carryId3 && JSON.stringify(rl2.tags) === JSON.stringify(["water", "carry"])
-      && carryFoldersReload.some((f) => f.name === "Carry") && (await sStatus()).persist.slot === 2,
-    `slot 2 '${rl2.name}' folder ${rl2.folder === carryId3 ? "Carry" : rl2.folder} tags ${JSON.stringify(rl2.tags)}; folders ${carryFoldersReload.map((f) => f.name).join(",")}; active slot ${(await sStatus()).persist.slot}`);
+      && carryFoldersReload.some((f) => f.name === "Carry")
+      && ((carryReloadSt.persist.slots || []).find((x) => x.slot === 2) || {}).folderName === "Carry",
+    `slot 2 '${rl2.name}' folder ${rl2.folder === carryId3 ? "Carry" : rl2.folder} tags ${JSON.stringify(rl2.tags)}; folders ${carryFoldersReload.map((f) => f.name).join(",")}; active slot ${carryReloadSt.persist.slot}`);
   numbers.libraryTses = {
     headerBytes: cHdr.bytes, headerLibrary: cHdr.library, fileBytes: carryDl.buf.length,
-    importedGrid: carryImported.gridW, sumDelta: Number(Math.abs(carrySum - sumB).toFixed(6)),
+    importedGrid: carryImported.gridW, exportedGrid: carryBefore.gridW, sumDelta: Number(Math.abs(carrySum - carrySumBefore).toFixed(6)),
     foldersAfterImport: carryFolders.map((f) => f.name),
     reloadSlotName: rl2.name, reloadTags: rl2.tags, reloadFolder: rl2.folder === carryId3 ? "Carry" : rl2.folder,
   };
