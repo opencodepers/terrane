@@ -2,6 +2,53 @@
 
 ## [Unreleased]
 
+### Added (2026-12-31, v1.7.0 round)
+
+- **Item 1 triage:** 0 open issues; 88 comments since 2026-12-21 read (86 bot
+  status/limit notices, 2 owner CI watch notes on closed PRs #23/#24); no
+  unanswered human question, nothing closed or kept, no new issue
+  (`docs/measurements/v1.7.0-item1.md`).
+- **Item 2 swapped (already shipped):** the desktop design-audit panels and
+  non-ASCII text atlas shipped in v1.4.0 (PR #5), so item 2 was swapped for
+  ROADMAP line 324 (browser extended erosion processes): wasm `tw_process` /
+  `apply_process` runs `terrane_core::erosion_extra::ProcessParams::apply_masked`
+  for fluvial, coastal, wind, glacial, snow and debris with the same mask layer
+  and protect mask (one undo step, report in `stats.erosion.process`), Erosion
+  panel "Extended processes" section, 7 browser checks; measured on 256² alpine
+  (`docs/measurements/v1.7.0-item2.md`).
+- **Item 3 browser interchange:** TIFF (16-bit uint, 32-bit float), GeoTIFF
+  (GeoKeys detected) and RAW (raw16/raw32 with width/height) import plus EXR
+  fixture read-back through `terrane_core::interchange`
+  (`tw_import_heightmap_ex`), glTF/GLB scene export through
+  `terrane_core::gltf::export_scene_bytes` (`tw_export_scene`), clear refusals
+  for compressed/tiled/colour TIFF and compressed EXR, committed real fixtures
+  in `web/checks/fixtures/` (`height-64.exr32.exr`, `height-64.tiff16.tiff`,
+  `height-64.geotiff32.tif`, `height-64.raw16.raw`, `height-64.raw32.raw`,
+  `compressed-lzw.tiff`), 8 new browser checks
+  (`docs/measurements/v1.7.0-item3.md`).
+- **Item 4 browser library:** additive `library` object (slot name, folder,
+  tags) in the `.tses` version 3 header, validated by the core; Import session
+  restores name/folder/tags, recreating a missing folder; browser-local note in
+  the UI; 3 new browser checks including reload
+  (`docs/measurements/v1.7.0-item4.md`).
+- **Item 5 erosion depth:** mask layers and protect masks from the desktop graph
+  in the browser through `project_protect_mask` + `combine_with_mask` and
+  `HydraulicErosion` / `erode_thermal_masked` masks, `protect` mask generator in
+  the Masks panel, mask picker and Protect switch in the Erosion panel, 9 new
+  browser checks, measured cost per mask at 1024² and 2048² with medians and
+  min/max (`docs/measurements/v1.7.0-item5.md`).
+- **Item 6 docs:** README, `web/README.md`, ROADMAP, CHANGELOG,
+  `docs/DESIGN_AUDIT.md` and `docs/measurements/v1.7.0-item{1..6}.md`.
+
+### Fixed (2026-12-31, v1.7.0 round)
+
+- `check-web.mjs`: the item 4 library checks compared the imported `.tses`
+  terrain with a fixed 128² sum instead of the exported slot, and expected a
+  transient "Loaded slot" message; both now use the exported slot snapshot and
+  the final "Opened slot" message. Two CI reruns failed on pre-existing browser
+  timing checks before this fix (rerun log recorded in
+  `docs/measurements/v1.7.0-item6.md`).
+
 ### Fixed
 
 - **Web 3D viewport went black after a window resize (post-1.6.0 fix, PR #28):**

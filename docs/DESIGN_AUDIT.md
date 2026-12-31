@@ -43,15 +43,22 @@ app-*.png` and `docs/measurements/workbench-*.png` (after).
 
 ### Still open, listed plainly
 
-- Old desktop panels in `main.rs` / `editor.rs` (materials, objects, maps,
-  export dialogs, masks) are still drawn by the original immediate-mode code.
-  They take S2 colours and spacing from `theme.rs` and pass the no-hard-coded-
-  colour check, but their anatomy is not yet rebuilt from `primitives.rs`.
-- Desktop text atlas is ASCII-only, so "·", "×" and "—" render as "?" on
-  desktop; desktop strings use "|", "x" and "-". Web shows the real glyphs.
+Note: the list in this v1.3.2 section is historical. The first two items were
+fixed in v1.4.0 (PR #5): the desktop materials, objects, maps, export dialog
+and mask panels draw through `primitives::*` (`main.rs`), and the desktop text
+atlas has a non-ASCII glyph set (`font.rs` `EXTRA_CHARS`, hollow-box
+placeholder and `every_ui_string_literal_has_a_glyph`), with before/after
+captures `panel-before-*.png` / `panel-*.png` below.
+
+- Old desktop panels in `main.rs` / `editor.rs`: **shipped in v1.4.0 (PR #5)**,
+  see "Interface and export turn, v1.4.0" below.
+- Desktop text atlas ASCII-only: **shipped in v1.4.0 (PR #5)**, see the same
+  section.
 - The desktop app itself still uses its old select drawing; `picker`,
   `combobox` and `section` exist as primitives and in the workbench, but no
-  desktop panel calls them yet.
+  desktop panel calls them yet (v1.4.0 moved the panels listed above onto
+  shared panel/frame/field/button/list primitives; a picker rewrite is not
+  claimed).
 - Desktop workbench: the "Empty state and loading state" caption is drawn
   below the specimens (cosmetic order), and the workbench is a fixed 1440×1140
   specimen, not a live interactive screen.
@@ -192,6 +199,24 @@ sliders, Prompt panel and graph node/edge drawing still use their existing
 token-based drawing rather than the shared primitives; the path-dialog close
 icon is drawn but not clickable (modals are keyboard-only); an interactive
 winit window pixel baseline under Xvfb is still open (see `docs/ROADMAP.md`).
+
+## Browser feature turn, v1.7.0 (2026-12-31)
+
+No desktop UI code changed in this round; the desktop design-audit item was
+already shipped in v1.4.0 (PR #5), so it was swapped for browser extended
+erosion processes. The browser additions (mask layers and protect masks in
+erosion, six core extended processes, TIFF/GeoTIFF/RAW import, glTF/GLB export,
+`.tses` library metadata) use the existing Spectrum 2 primitives and tokens;
+the Erosion panel adds one section ("Extended processes") built from the same
+select, slider and button primitives, and the Masks/Generate/Export panels keep
+their existing anchors. Evidence: `web/scripts/check-web.mjs` (new checks in
+the erosion-masks and interchange sections, `report.json`) and
+`docs/measurements/v1.7.0-item{2,3,4,5}.md`.
+
+Not verified this round: no new desktop before/after captures were taken (the
+v1.4.0 `panel-*.png` captures were read, not re-shot); no hardware GPU, Mac,
+Safari, Firefox on desktop, or phone was available; mobile layout at 390×844
+runs in Chromium headless only.
 
 
 ## Browser feature turn, v1.5.0 (2026-12-29)

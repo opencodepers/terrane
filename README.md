@@ -14,9 +14,13 @@
 **Live web app:** <https://opencodepers.github.io/terrane/> — free, no account,
 no install. It runs this repository's own `terrane-core` 1.6.0 compiled to
 WebAssembly and draws with WebGL 2 (WebGL 1 fallback with
-`?gl=1`): the real generators, hydraulic and thermal erosion, brush edits with
-undo/redo, map layers, mesh views, PNG/OBJ/STL export and `.terrane` project
-save/open. Build steps and the honest missing list: [web/README.md](web/README.md).
+`?gl=1`): the real generators, hydraulic, thermal and extended erosion
+(fluvial, coastal, wind, glacial, snow, debris) with mask layers and protect
+masks, brush edits with undo/redo, rivers and roads, masks and splat, folders
+and tags over named browser-local slots with library metadata in `.tses`, map
+layers, mesh views, PNG/EXR/TIFF/GeoTIFF/RAW import, PNG/EXR/OBJ/STL/glTF/GLB
+export and `.terrane` project save/open. Build steps and the honest missing
+list: [web/README.md](web/README.md).
 
 ![Terrane Web in the dark theme: the generation panel, the 3D terrain viewport and the status line with solver version, grid, renderer and limits](web/checks/desktop-dark-1440.png)
 
@@ -37,15 +41,20 @@ comfortable and compact) is `web/workbench.html` on web and
 [web/checks/](web/checks/report.json). See
 [docs/releases/web-1.3.0-web.1.md](docs/releases/web-1.3.0-web.1.md) for the
 numbers from this machine. The browser build has no feature parity with the
-desktop app: the wgpu renderer, node graph, masks, splat maps, material layers,
-material layers, colour stacks, textures, pads, protect masks, mesh objects
-and CSG, extended erosion processes, EXR/TIFF/GeoTIFF/glTF exports,
-OBJ/STL/glTF import, native file dialogs, CLI and MCP server are missing and
-listed in the app's Status dialog. The browser build has masks and splat maps saved in `.terrane` and local slots,
-rivers and roads with carved masks saved in `.terrane`, an erosion brush on the
-Terrain view, baked mask/splat channels in EXR height exports, folders and tags
-over its named slots, and separate Firefox and Linux WebKit checks in CI;
-hardware GPU, Safari on macOS, iOS and a physical phone are not tested; CI runs a Linux Playwright WebKit check (not Safari) whose report is `web/checks/webkit.json`, and `docs/PLATFORMS.md` lists what each CI job proves.
+desktop app: the wgpu renderer, node graph, material layers, colour stacks,
+textures, pad editing, mesh objects and CSG, stratification hardness, GPU
+erosion, raster TIFF/GeoTIFF/RAW export, OBJ/STL/glTF import, native file
+dialogs, CLI and MCP server are missing and listed in the app's Status dialog.
+The browser build has masks and splat maps saved in `.terrane` and local slots,
+rivers and roads with carved masks saved in `.terrane`, mask layers and
+protect masks in erosion, the six extended erosion processes, an erosion brush
+on the Terrain view, baked mask/splat channels in EXR height exports, TIFF,
+GeoTIFF, RAW and EXR heightfield import, glTF/GLB scene export, folders, tags
+and `.tses` library metadata over its named slots, and separate Firefox and
+Linux WebKit checks in CI; hardware GPU, Safari on macOS, iOS and a physical
+phone are not tested; CI runs a Linux Playwright WebKit check (not Safari)
+whose report is `web/checks/webkit.json`, and `docs/PLATFORMS.md` lists what
+each CI job proves.
 
 
 ## What it is
