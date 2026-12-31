@@ -62,4 +62,4 @@ for (const block of [':root, [data-color-mode="light"]', '[data-color-mode="dark
 check(`generated Spectrum 2 token layer (${declared.size} custom properties, version 15.9.1, motion from @react-spectrum/s2 1.9.0)`, genProblems);
 
 // 2. No hard-coded colour, font size, spacing or radius outside the token file.
-const files = ["index.html", "gallery.html", "workbench.html", "src/s2.css", "src/app.css", "src/gallery.css", "src/workbench.css", "src/paths.css", "src/app.js", "src/workbench.js", "src/paths.js", "src/icons.js", "src/persist.js", "src/wasm.js", "src/engine-client.js", "src/engine-worker.js", "src/library.js"]
+const files = ["index.html", "gallery.html", "workbench.html", "src/s2.css", "src/app.css", "src/gallery.css", "src/workbench.css", "src/paths.css", "src/app.js", "src/workbench.js", "src/paths.js", "src/objects.js", "src/icons.js", "src/persist.js", "src/wasm.js", "src/engine-client.js", "src/engine-worker.js", "src/library.js"]
