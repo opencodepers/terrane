@@ -1412,6 +1412,7 @@ fn build_session_container_header(
     undo_lens: &[usize],
     redo_lens: &[usize],
     undo_limit: usize,
+    library: Option<&Value>,
 ) -> Result<(Vec<u8>, Value), String> {
     if current_len == 0 {
         return Err("session export has no current snapshot".to_string());
@@ -1447,6 +1448,75 @@ fn build_session_container_header(
         "droppedRedo": 0,
         "undoLimit": undo_limit,
     });
+    // Additive library metadata: the exported slot's name, folder name and
+    // tags. Browsers that do not send it write the same version 3 header as
+    // before; older readers ignore the extra key.
+    if let Some(lib) = library {
+        if !lib.is_null() {
+            let obj = lib
+                .as_object()
+                .ok_or_else(|| "session export library metadata must be an object".to_string())?;
+            let mut clean = serde_json::Map::new();
+            if let Some(v) = obj.get("name") {
+                if !v.is_null() {
+                    let name = v
+                        .as_str()
+                        .ok_or_else(|| "session export slot name must be a string".to_string())?
+                        .trim();
+                    if name.is_empty() || name.chars().count() > 64 {
+                        return Err(
+                            "session export slot name must be 1..=64 characters".to_string()
+                        );
+                    }
+                    clean.insert("name".to_string(), json!(name));
+                }
+            }
+            match obj.get("folder") {
+                None | Some(Value::Null) => {
+                    clean.insert("folder".to_string(), Value::Null);
+                }
+                Some(Value::String(s)) => {
+                    let folder = s.trim();
+                    if folder.is_empty() || folder.chars().count() > 48 {
+                        return Err(
+                            "session export folder name must be 1..=48 characters".to_string()
+                        );
+                    }
+                    clean.insert("folder".to_string(), json!(folder));
+                }
+                Some(_) => {
+                    return Err("session export folder must be a string or null".to_string());
+                }
+            }
+            let tags = match obj.get("tags") {
+                None | Some(Value::Null) => Vec::new(),
+                Some(Value::Array(arr)) => {
+                    if arr.len() > 8 {
+                        return Err("session export carries at most 8 tags".to_string());
+                    }
+                    let mut out: Vec<String> = Vec::new();
+                    for t in arr {
+                        let raw = t
+                            .as_str()
+                            .ok_or_else(|| "session export tags must be strings".to_string())?;
+                        let tag = raw.trim().trim_start_matches('#').trim();
+                        if tag.is_empty() || tag.chars().count() > 32 {
+                            return Err("session export tag must be 1..=32 characters".to_string());
+                        }
+                        if !out.iter().any(|x| x.eq_ignore_ascii_case(tag)) {
+                            out.push(tag.to_string());
+                        }
+                    }
+                    out
+                }
+                Some(_) => {
+                    return Err("session export tags must be a list".to_string());
+                }
+            };
+            clean.insert("tags".to_string(), json!(tags));
+            header["library"] = Value::Object(clean);
+        }
+    }
     let mut header_bytes = Vec::new();
     for _ in 0..4 {
         header_bytes = serde_json::to_vec(&header).map_err(|e| e.to_string())?;
@@ -2012,8 +2082,17 @@ pub extern "C" fn tw_session_container_header() -> u32 {
             ));
         }
         let grid = (s.height().width, s.height().height);
-        let (bytes, _) = build_session_container_header(grid, cur, &undo, &redo, limit)?;
-        s.message = format!("Session export header ({} bytes)", bytes.len());
+        let library = input.get("library");
+        let (bytes, header) =
+            build_session_container_header(grid, cur, &undo, &redo, limit, library)?;
+        if header.get("library").is_some() {
+            s.message = format!(
+                "Session export header ({} bytes) with slot library metadata",
+                bytes.len()
+            );
+        } else {
+            s.message = format!("Session export header ({} bytes)", bytes.len());
+        }
         s.last_export_bytes = bytes.len();
         s.output = bytes;
         Ok(())
@@ -3634,6 +3713,45 @@ mod tests {
         assert_eq!(tw_export_raster(), 1);
         send(r#"{"format":"tiff32","map":"height"}"#);
         assert_eq!(tw_export_raster(), 1);
+    }
+
+    #[test]
+    fn session_export_header_carries_and_validates_slot_library_metadata() {
+        let _guard = lock_tests();
+        send(r#"{"preset":"alpine","size":64,"seed":7,"name":"Carry"}"#);
+        assert_eq!(tw_new(), 0);
+        // Valid metadata is copied into the version 3 header; duplicate tags
+        // collapse case-insensitively and a leading '#' is dropped.
+        send(
+            r##"{"current":100,"undo":[],"redo":[],"library":{"name":"Island bay","folder":"Carry","tags":["water","#carry","WATER"]}}"##,
+        );
+        assert_eq!(tw_session_container_header(), 0, "{}", message());
+        let bytes = with_state(|s| Ok(s.output.clone())).unwrap();
+        let hl = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
+        let header: Value = serde_json::from_slice(&bytes[12..12 + hl]).unwrap();
+        assert_eq!(header["version"], SESSION_VERSION);
+        assert_eq!(header["library"]["name"], "Island bay");
+        assert_eq!(header["library"]["folder"], "Carry");
+        assert_eq!(header["library"]["tags"], json!(["water", "carry"]));
+        // Without library metadata the header stays readable and has no key.
+        send(r#"{"current":100,"undo":[],"redo":[]}"#);
+        assert_eq!(tw_session_container_header(), 0, "{}", message());
+        let bytes = with_state(|s| Ok(s.output.clone())).unwrap();
+        let hl = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
+        let header: Value = serde_json::from_slice(&bytes[12..12 + hl]).unwrap();
+        assert!(header.get("library").is_none());
+        // Invalid metadata is refused before a header is produced.
+        for bad in [
+            r#"{"current":100,"undo":[],"redo":[],"library":"x"}"#,
+            r#"{"current":100,"undo":[],"redo":[],"library":{"name":""}}"#,
+            r#"{"current":100,"undo":[],"redo":[],"library":{"folder":12}}"#,
+            r#"{"current":100,"undo":[],"redo":[],"library":{"tags":["a","b","c","d","e","f","g","h","i"]}}"#,
+        ] {
+            send(bad);
+            assert_eq!(tw_session_container_header(), 1, "accepted {bad}");
+            let msg = message();
+            assert!(msg.contains("session export"), "{bad}: {msg}");
+        }
     }
 
     #[test]

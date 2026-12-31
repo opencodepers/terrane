@@ -11,8 +11,9 @@ import {
   persistenceSupported, saveStoredParts, loadStoredSession, deleteSlot, createSlot, renameSlot,
   listStoredSessions, getActiveSlot, setActiveSlot, validSlot, SLOT_COUNT, SLOT_BUDGET_BYTES,
   getLibrary, createFolder, renameFolder, deleteFolder, moveSlotToFolder, addSlotTag, removeSlotTag,
+  setSlotTags,
 } from "./persist.js";
-import { filterSlots, allTags, folderCounts } from "./library.js";
+import { filterSlots, allTags, folderCounts, normalizeTags } from "./library.js";
 
 const enginePromise = createEngine();
 
@@ -1612,7 +1613,18 @@ async function exportSession() {
     await fetchPart("current", 0);
     for (let i = 0; i < plan.undo; i++) await fetchPart("undo", i);
     for (let i = 0; i < plan.redo; i++) await fetchPart("redo", i);
-    const header = await state.engine.sessionHeader({ current: lens.current, undo: lens.undo, redo: lens.redo });
+    // The exported .tses carries the slot's name, folder name and tags as an
+    // additive header field. It stays browser-local like the rest of the file.
+    const lib = await getLibrary();
+    const entry = lib.slots[String(p.slot)] || { folder: null, tags: [] };
+    const folder = entry.folder ? ((lib.folders.find((f) => f.id === entry.folder) || {}).name || null) : null;
+    const slotRec = (p.slots || []).find((x) => x.slot === p.slot);
+    const slotLibrary = {
+      name: p.slotName || (slotRec ? slotRec.name : `Slot ${p.slot}`),
+      folder,
+      tags: Array.isArray(entry.tags) ? entry.tags.slice() : [],
+    };
+    const header = await state.engine.sessionHeader({ current: lens.current, undo: lens.undo, redo: lens.redo, library: slotLibrary });
     const total = header.byteLength + lens.current + lens.undo.reduce((a, b) => a + b, 0) + lens.redo.reduce((a, b) => a + b, 0);
     const grid = `${plan.grid[0]}x${plan.grid[1]}`;
     const name = `terrane-session-slot${p.slot}-${grid}.tses`;
@@ -1620,7 +1632,7 @@ async function exportSession() {
     download(name, new Blob([header, ...parts], { type: "application/octet-stream" }));
     const ms = performance.now() - t0;
     await sampleMemory();
-    setMessage(`Session exported: ${name}, ${total.toLocaleString("en-US")} bytes (${lens.undo.length + lens.redo.length} undo/redo snapshots, part-based TSES v3) in ${ms.toFixed(0)} ms`);
+    setMessage(`Session exported: ${name}, ${total.toLocaleString("en-US")} bytes (${lens.undo.length + lens.redo.length} undo/redo snapshots, part-based TSES v3, slot '${slotLibrary.name}'${slotLibrary.folder ? ` in folder '${slotLibrary.folder}'` : ""} with ${slotLibrary.tags.length} tag${slotLibrary.tags.length === 1 ? "" : "s"}) in ${ms.toFixed(0)} ms`);
     // The worker usually sits at its highest linear-memory mark after an
     // export. Recycle it once the page is idle, reusing the parts already
     // fetched for the file so no snapshot is encoded twice.
@@ -1638,6 +1650,60 @@ async function exportSession() {
   }
 }
 
+// Apply the slot name, folder and tags carried in a .tses header to the slot
+// that received the import. Missing folders are created; invalid or clashing
+// values are skipped with a note so the terrain import still succeeds.
+async function applyImportedLibrary(slot, library) {
+  const notes = [];
+  const name = typeof library.name === "string" ? library.name.trim() : "";
+  if (name) {
+    const cur = (state.persist.slots || []).find((x) => x.slot === slot);
+    if (!cur || cur.name !== name) {
+      try {
+        const res = await renameSlot(slot, name);
+        if (slot === state.persist.slot) state.persist.slotName = res.name;
+        notes.push(`slot name '${res.name}'`);
+      } catch (err) {
+        notes.push(`slot name kept (${String(err.message || err)})`);
+      }
+    } else {
+      notes.push(`slot name '${name}'`);
+    }
+  }
+  const rawFolder = library.folder == null ? null : String(library.folder).trim();
+  let folderId = null;
+  if (rawFolder) {
+    try {
+      const lib = await getLibrary();
+      const found = lib.folders.find((f) => f.name.toLowerCase() === rawFolder.toLowerCase());
+      if (found) folderId = found.id;
+      else {
+        const created = await createFolder(rawFolder);
+        folderId = created.id;
+      }
+      await moveSlotToFolder(slot, folderId);
+      notes.push(`folder '${rawFolder}'`);
+    } catch (err) {
+      notes.push(`folder skipped (${String(err.message || err)})`);
+    }
+  } else {
+    try {
+      await moveSlotToFolder(slot, null);
+      notes.push("folder Unfiled");
+    } catch (err) { /* slot stays in its folder */ }
+  }
+  if (Array.isArray(library.tags)) {
+    const tags = normalizeTags(library.tags);
+    try {
+      await setSlotTags(slot, tags);
+      notes.push(`${tags.length} tag${tags.length === 1 ? "" : "s"}`);
+    } catch (err) {
+      notes.push(`tags skipped (${String(err.message || err)})`);
+    }
+  }
+  return notes.length ? `; library restored: ${notes.join(", ")}` : "";
+}
+
 async function importSession(file) {
   const p = state.persist;
   if (!p.supported) { setMessage("Session import needs IndexedDB", true); return null; }
@@ -1648,6 +1714,7 @@ async function importSession(file) {
     const t0 = performance.now();
     let stats;
     let format = "single";
+    let library = null;
     const byteLen = file.size;
     if (byteLen < 12) throw new Error("saved session is not a Terrane session blob");
     const pre = new Uint8Array(await file.slice(0, 12).arrayBuffer());
@@ -1686,6 +1753,10 @@ async function importSession(file) {
       try { header = JSON.parse(new TextDecoder().decode(headerBytes)); } catch (e) { throw new Error(`saved session header is invalid: ${e.message}`); }
       if (!header || typeof header !== "object" || Array.isArray(header)) throw new Error("saved session header is invalid");
       if (header.version !== version) throw new Error("saved session header version does not match the file");
+      if (header.library !== undefined) {
+        if (!header.library || typeof header.library !== "object" || Array.isArray(header.library)) throw new Error("saved session header library metadata is invalid");
+      }
+      library = header.library || null;
       const lensOf = (key) => {
         const arr = header[key];
         if (!Array.isArray(arr)) throw new Error(`saved session header has no '${key}' list`);
@@ -1753,7 +1824,13 @@ async function importSession(file) {
     // Save the imported terrain into the active slot so a reload keeps it.
     setBusy(null);
     await persistNow();
-    setMessage(`Session ${file.name} imported: ${stats.width}×${stats.height}, ${p.undo} undo / ${p.redo} redo (${byteLen.toLocaleString("en-US")} bytes, ${format === "parts" ? "part-based TSES v3" : "old single-blob TSES v1"}) in ${ms.toFixed(0)} ms`);
+    let libNote = "";
+    if (library && format === "parts") {
+      libNote = await applyImportedLibrary(p.slot, library);
+      await refreshSlots();
+      if (state.panel === "library") renderLibraryPanel();
+    }
+    setMessage(`Session ${file.name} imported: ${stats.width}×${stats.height}, ${p.undo} undo / ${p.redo} redo (${byteLen.toLocaleString("en-US")} bytes, ${format === "parts" ? "part-based TSES v3" : "old single-blob TSES v1"}) in ${ms.toFixed(0)} ms${libNote}`);
     // A large import raises the worker's linear memory. Recycle it once the
     // imported state is saved and the page is idle; the old worker encodes the
     // parts again for the new worker.
@@ -1797,7 +1874,7 @@ function updateStatus() {
     $("status-grid").innerHTML = `grid <b>${s.width}×${s.height}</b> (${Number(s.cells).toLocaleString("en-US")} cells)`;
     $("status-backend").innerHTML = `renderer <b>${esc(state.backend)}</b>`;
     const res = state.lastExportBytes ? ` · last export buffer ${mibOf(state.lastExportBytes)} resident` : "";
-    $("status-limits").innerHTML = `limits: grid 64–4096 (8192 refused by the 1,024 MiB resident plan; the last export buffer counts toward it${res}) · hydraulic + thermal erosion only (hydraulic waves report real progress) · core calls run in a Web Worker · undo ${s.undoLimit} steps · named local save slots in IndexedDB (512 MiB budget each, separate snapshots) with folders and tags + part-based .tses export/import (v2, 512 MiB budget; reads old v1 files) · rivers and roads with carved-river and road masks · masks and splat maps (browser session) · no materials, objects, node graph or extended processes in the browser`;
+    $("status-limits").innerHTML = `limits: grid 64–4096 (8192 refused by the 1,024 MiB resident plan; the last export buffer counts toward it${res}) · hydraulic + thermal erosion only (hydraulic waves report real progress) · core calls run in a Web Worker · undo ${s.undoLimit} steps · named local save slots in IndexedDB (512 MiB budget each, separate snapshots) with folders and tags + part-based .tses export/import (v3 header keeps slot name, folder and tags; 512 MiB budget; reads old v1/v2 files) · rivers and roads with carved-river and road masks · masks and splat maps (browser session) · no materials, objects, node graph or extended processes in the browser`;
   } else {
     $("status-grid").textContent = "grid —";
     $("status-backend").innerHTML = `renderer <b>${esc(state.backend)}</b>`;
@@ -3108,7 +3185,7 @@ function renderPanel() {
           <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-export-session" type="button"><span data-icon="download"></span> Export session</button>
           <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-import-session" type="button"><span data-icon="upload"></span> Import session</button>
         </div>
-        <p class="s2-Section-note">Export session downloads the active slot's terrain and undo history as a part-based <code>.tses</code> file (format version 3: a JSON header plus the current, undo and redo snapshots encoded and written one at a time; same 512 MiB budget as the local slots, priced before encoding, so an over-budget session is refused with a message and nothing is downloaded). A 2048² session with four map-bearing undo snapshots (about 400 MiB) exports and imports. Import session reads both version 3 and version 2 part-based files (each snapshot staged through the worker validator) and old version 1 single-blob <code>.tses</code> files (128 MiB cap), and restores the result into the active slot; bad or truncated files are refused with the current terrain intact. After a large export or import finishes and the engine is idle, the page recycles the Web Worker: it drops it, starts a new one and re-imports the current terrain and undo/redo stacks through the same part-based path, so idle wasm memory drops back to the live session footprint (the import peak itself is not lowered). Folders and tags group, search and filter the named slots in the Project library panel and stay in this browser profile; local saves are not synced between browsers or devices.</p>
+        <p class="s2-Section-note">Export session downloads the active slot's terrain and undo history as a part-based <code>.tses</code> file (format version 3: a JSON header plus the current, undo and redo snapshots encoded and written one at a time; same 512 MiB budget as the local slots, priced before encoding, so an over-budget session is refused with a message and nothing is downloaded). A 2048² session with four map-bearing undo snapshots (about 400 MiB) exports and imports. Import session reads both version 3 and version 2 part-based files (each snapshot staged through the worker validator) and old version 1 single-blob <code>.tses</code> files (128 MiB cap), and restores the result into the active slot; bad or truncated files are refused with the current terrain intact. After a large export or import finishes and the engine is idle, the page recycles the Web Worker: it drops it, starts a new one and re-imports the current terrain and undo/redo stacks through the same part-based path, so idle wasm memory drops back to the live session footprint (the import peak itself is not lowered). Export session also writes the active slot's name, folder name and tags into the .tses header, and Import session restores them onto the target slot (creating a missing folder). Slot cards, folders, tags and .tses files stay in this browser profile unless you export the .tses yourself; local saves are not synced between browsers or devices and nothing is uploaded.</p>
       </div>`;
     $("btn-rename-slot").addEventListener("click", () => renameActiveSlot());
     $("btn-save-as-slot").addEventListener("click", () => saveAsNewSlot());
