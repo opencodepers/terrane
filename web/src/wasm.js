@@ -80,6 +80,11 @@ export async function loadEngine(url) {
     brush(params) {
       return jsonCall(ex.tw_brush, JSON.stringify(params));
     },
+    // Extended erosion processes (fluvial, coastal, wind, glacial, snow, debris)
+    // through core ProcessParams::apply_masked with optional mask and protect.
+    process(params) {
+      return jsonCall(ex.tw_process, JSON.stringify(params));
+    },
     // Rivers and roads: get/set paths, carve, render a carved-corridor mask.
     // Returns the JSON reply; actions that render a mask also carry `raster`.
     paths(input) {
