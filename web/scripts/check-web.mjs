@@ -1552,6 +1552,92 @@ try {
     await cappedBrowser.close();
   }
 
+  // ------------------------------- Erosion mask layers and protect masks
+  section("Erosion mask layers and protect masks: same core evaluation, painted protect, zero mask");
+  {
+    const emErrors = [];
+    const { context: emCtx, page: em } = await boot(browser, base, { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 }, emErrors);
+    const emStatus = () => em.evaluate(() => window.__terrane.status());
+    const emSum = () => em.evaluate(() => window.__terrane.heightSum());
+    const emWait = (re, timeout = 30000) => em.waitForFunction((src) => { const s = window.__terrane.status(); return new RegExp(src).test(s.message) && !s.busy; }, re.source, { timeout });
+    const emSet = (id, v) => em.evaluate(({ id, v }) => { const n = document.getElementById(id + "-n"); n.value = String(v); n.dispatchEvent(new Event("change", { bubbles: true })); }, { id, v });
+    await em.click('.tw-rail-btn[data-panel="masks"]');
+    await em.selectOption("#mask-gen", "painted");
+    await em.fill("#mask-painted-name", "zero");
+    await emSet("mask-create-value", 0);
+    await em.click("#btn-mask-create");
+    await emWait(/Mask 'zero' created/);
+    await em.fill("#mask-painted-name", "protect");
+    await emSet("mask-create-value", 1);
+    await em.click("#btn-mask-create");
+    await emWait(/Mask 'protect' created/);
+    await em.selectOption("#mask-gen", "protect");
+    const protectOpts = await em.locator("#mask-gen option").evaluateAll((els) => els.map((o) => o.value));
+    ok("masks panel offers the core protect generator alongside the browser generators",
+      protectOpts.includes("protect") && (await em.locator("#mask-protect-margin").count()) === 1 && (await em.locator("#mask-protect-feather").count()) === 1,
+      `generators ${protectOpts.join(", ")}`);
+    await em.click('.tw-rail-btn[data-panel="erosion"]');
+    const emOpts = await em.locator("#ero-mask option").evaluateAll((els) => els.map((o) => o.value));
+    ok("erosion panel lists the mask layers and has the protect switch with margin and feather",
+      emOpts.includes("zero") && emOpts.includes("protect") && (await em.locator("#ero-protect").count()) === 1 && (await em.locator("#ero-protect-margin").count()) === 1,
+      `mask options ${emOpts.join(", ")}`);
+    await em.uncheck("#ero-thermal");
+    await emSet("ero-droplets", 4000);
+    const emS0 = await emSum();
+    await em.click("#btn-erode");
+    await emWait(/^Erosion done/);
+    const emS1 = await emSum();
+    const emR1 = await emStatus();
+    ok("unmasked erosion run changes heights and reports no mask layer or protect",
+      Math.abs(emS1 - emS0) > 0.001 && emR1.stats.erosion && emR1.stats.erosion.maskLayer === null && emR1.stats.erosion.protect === false,
+      `height sum ${emS0.toFixed(2)} → ${emS1.toFixed(2)}, erosion ${JSON.stringify(emR1.stats.erosion)}`);
+    await em.selectOption("#ero-mask", "zero");
+    const emS2 = await emSum();
+    await em.click("#btn-erode");
+    await emWait(/applied mask 'zero'/);
+    const emS3 = await emSum();
+    const emR2 = await emStatus();
+    ok("mask layer 'zero' scales the core hydraulic erosion to nothing and reports maskLayer",
+      Math.abs(emS3 - emS2) < 1e-6 && emR2.stats.erosion && emR2.stats.erosion.maskLayer === "zero" && emR2.stats.erosion.protect === false
+      && /applied mask 'zero'/.test(emR2.message),
+      `height sum delta ${(emS3 - emS2).toFixed(6)}, erosion ${JSON.stringify(emR2.stats.erosion)}, message "${emR2.message}"`);
+    await em.selectOption("#ero-mask", "");
+    await em.check("#ero-protect");
+    const emS4 = await emSum();
+    await em.click("#btn-erode");
+    await emWait(/applied protect mask/);
+    const emS5 = await emSum();
+    const emR3 = await emStatus();
+    ok("protect combine (base * (1 - protect)) stops erosion when the painted protect layer covers every cell",
+      Math.abs(emS5 - emS4) < 1e-6 && emR3.stats.erosion && emR3.stats.erosion.maskLayer === null && emR3.stats.erosion.protect === true
+      && /applied protect mask/.test(emR3.message),
+      `height sum delta ${(emS5 - emS4).toFixed(6)}, erosion ${JSON.stringify(emR3.stats.erosion)}, message "${emR3.message}"`);
+    await em.click('.tw-rail-btn[data-panel="masks"]');
+    await em.selectOption("#mask-active", "protect");
+    await em.click("#btn-mask-delete");
+    await emWait(/Mask 'protect' deleted/);
+    await em.click('.tw-rail-btn[data-panel="erosion"]');
+    await em.check("#ero-protect");
+    const emS6 = await emSum();
+    await em.click("#btn-erode");
+    await emWait(/applied protect mask/);
+    const emS7 = await emSum();
+    const emR4 = await emStatus();
+    ok("with no protect layer and no corridors, protect still marks the run but erosion changes heights",
+      emR4.stats.erosion && emR4.stats.erosion.protect === true && Math.abs(emS7 - emS6) > 0.001,
+      `height sum ${emS6.toFixed(2)} → ${emS7.toFixed(2)}, erosion ${JSON.stringify(emR4.stats.erosion)}`);
+    const emUndo0 = emR4.stats.undo;
+    await em.click("#tb-undo");
+    await em.waitForFunction((u) => window.__terrane.status().stats.undo === u - 1 && !window.__terrane.status().busy, emUndo0, { timeout: 30000 });
+    const emS8 = await emSum();
+    ok("undo restores the heights from before the masked erosion run", Math.abs(emS8 - emS6) < 1e-3,
+      `height sum ${emS8.toFixed(2)} vs before run ${emS6.toFixed(2)}, undo ${emUndo0} → ${emUndo0 - 1}`);
+    await em.screenshot({ path: path.join(CHECKS, "desktop-erosion-masks-1440.png") });
+    ok("erosion masks page has no console errors", emErrors.length === 0, emErrors.join(" | ").slice(0, 220));
+    numbers.erosionMasks = { maskOptions: emOpts.filter(Boolean), deltaMaskZero: Number((emS3 - emS2).toFixed(6)), deltaProtectAllOne: Number((emS5 - emS4).toFixed(6)), deltaUnmasked: Number((emS1 - emS0).toFixed(6)) };
+    await emCtx.close();
+  }
+
   // ------------------------------------------------------------------ phone
   section("Phone 390 x 844");
   const pErrors = [];
@@ -2188,6 +2274,34 @@ try {
     rs = await rpStatus();
     ok("road mask view renders the stored road mask in the Map view", rs.view === "map" && rs.mapBytes === 256 * 256 * 4 && rs.mapMean > 0.5,
       `view ${rs.view}, map mean ${rs.mapMean.toFixed(2)}`);
+    // Protect mask from the carved river and road corridors, then use it in erosion.
+    await rp.click('.tw-rail-btn[data-panel="masks"]');
+    await rp.selectOption("#mask-gen", "protect");
+    await rp.fill("#mask-name", "protect-corridor");
+    await rp.click("#btn-mask-generate");
+    await rp.waitForFunction(() => /Mask 'protect-corridor' generated with protect/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 30000 });
+    await rpIdle(300);
+    rs = await rpStatus();
+    const corridor = (rs.aux.masks || []).find((m) => m.name === "protect-corridor");
+    ok("protect generator marks the carved river and road corridors in a mask layer",
+      corridor && corridor.max > 0.2 && corridor.mean > 0 && corridor.mean < 0.9 && rs.stats.maskNames.includes("protect-corridor"),
+      corridor ? `${corridor.name} min ${corridor.min.toFixed(3)} mean ${corridor.mean.toFixed(4)} max ${corridor.max.toFixed(3)}` : `masks ${rs.stats.maskNames.join(", ")}`);
+    await rp.click('.tw-rail-btn[data-panel="erosion"]');
+    await rp.uncheck("#ero-thermal");
+    await rp.evaluate(() => { const n = document.getElementById("ero-droplets-n"); n.value = "4000"; n.dispatchEvent(new Event("change", { bubbles: true })); });
+    await rp.check("#ero-protect");
+    const rpEroBefore = await rp.evaluate(() => window.__terrane.heightSum());
+    await rp.click("#btn-erode");
+    await rp.waitForFunction(() => /^Erosion done/.test(window.__terrane.status().message) && /applied protect mask/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 60000 });
+    await rpIdle(300);
+    rs = await rpStatus();
+    const rpEroAfter = await rp.evaluate(() => window.__terrane.heightSum());
+    ok("erosion with Protect on uses the core project protect mask over the carved corridors",
+      rs.stats.erosion && rs.stats.erosion.protect === true && rs.stats.erosion.maskLayer === null && Math.abs(rpEroAfter - rpEroBefore) > 0.001
+      && /applied protect mask/.test(rs.message),
+      `height sum ${rpEroBefore.toFixed(2)} → ${rpEroAfter.toFixed(2)}, erosion ${JSON.stringify(rs.stats.erosion)}`);
+    await rp.click('.tw-rail-btn[data-panel="paths"]');
+    await rpIdle(250);
     await rp.screenshot({ path: path.join(CHECKS, "desktop-paths-1440.png") });
     // Save .terrane, regenerate (clears paths), open it, confirm paths survived.
     const savedPaths = { river: rs.paths.rivers[0].points.map((p) => [...p]), road: rs.paths.roads[0].points.map((p) => [...p]) };
