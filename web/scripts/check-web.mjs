@@ -1654,7 +1654,7 @@ try {
     await sh.click("#btn-undo");
     await sh.waitForFunction(() => { const s = window.__terrane.status(); return !s.busy && s.stats && s.persist; }, null, { timeout: 30000 });
     const shMaskAfter = await shSamples();
-    const shMaskDelta = Math.max(...shMaskAfter.map((v, i) => Math.abs(v - shMaskBefore[i])));
+    const shMaskDelta = Math.max(...shMaskAfter.map((v, i) => Math.abs(v - shFrozenBefore[i])));
     ok("undo after masked strata erosion restores heights", shMaskDelta > 1e-4,
       `max sample delta after undo ${shMaskDelta.toExponential(2)}`);
     numbers.strataHardness = {
