@@ -66,6 +66,7 @@ export async function createEngine(workerUrl = new URL("./engine-worker.js", imp
     loadProject: (buf) => call("loadProject", buf),
     importHeightmap: (buf) => call("importHeightmap", buf),
     importHeightmapEx: (buf, spec) => call("importHeightmapEx", buf, spec),
+    importMesh: (buf, spec) => call("importMesh", buf, spec),
     exportScene: (spec) => call("exportScene", spec),
     sessionSave: () => call("sessionSave"),
     sessionLoad: (buf) => call("sessionLoad", buf),

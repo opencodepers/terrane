@@ -15,6 +15,7 @@ use terrane_core::carve::{
 use terrane_core::format::encode_project;
 use terrane_core::generator::{FbmParams, Generator, Pipeline};
 use terrane_core::heightfield::{Heightfield, Meta};
+use terrane_core::objects::{validate_objects, MeshObject, MeshObjectKind};
 use terrane_core::{
     apply_mask_op_sized, erosion, maps, paint_mask, presets, MaskGenerator, MaskLayer, MaskOp,
     Project, SplatMap,
@@ -256,6 +257,13 @@ impl State {
             "redo": self.redo.len(),
             "riverCount": self.project.rivers.len(),
             "roadCount": self.project.roads.len(),
+            "objectCount": self.project.objects.len(),
+            "objectNames": self
+                .project
+                .objects
+                .iter()
+                .map(|o| o.name.clone())
+                .collect::<Vec<_>>(),
             "maskCount": self.project.masks.len(),
             "maskNames": self
                 .project
@@ -798,9 +806,12 @@ fn export_png(state: &mut State, kind_name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Export a 16-bit PNG or 16-bit half-float OpenEXR of one scalar map (height,
-/// shaded, flow, erosion, deposition, wetness or sediment). Input JSON:
-/// `{"format":"png16"|"exr16","map":"<name>"}`. Bytes go to `output`.
+/// Export a 16-bit PNG, EXR or TIFF/GeoTIFF of one map (height, shaded, flow,
+/// erosion, deposition, wetness, sediment; colour and normal maps also work in
+/// TIFF/GeoTIFF). Input JSON:
+/// `{"format":"png16"|"exr16"|"exr32"|"tiff16"|"tiff32"|"geotiff16"|"geotiff32","map":"<name>"}`
+/// with optional `originX`/`originY` in metres for GeoTIFF (default 0,0).
+/// Bytes go to `output`.
 fn export_raster(state: &mut State, input: &Value) -> Result<(), String> {
     if !state.ready {
         return Err("no terrain yet: generate one first".to_string());
@@ -813,7 +824,11 @@ fn export_raster(state: &mut State, input: &Value) -> Result<(), String> {
     let map_name = input.get("map").and_then(Value::as_str).unwrap_or("height");
     let kind = maps::MapKind::parse(map_name).map_err(|e| format!("map error: {e}"))?;
     let bake = input.get("bake").and_then(Value::as_bool).unwrap_or(false);
-    if matches!(kind, maps::MapKind::Colour | maps::MapKind::Normal) {
+    let is_tiff = matches!(
+        format.as_str(),
+        "tiff16" | "tiff32" | "geotiff16" | "geotiff32"
+    );
+    if !is_tiff && matches!(kind, maps::MapKind::Colour | maps::MapKind::Normal) {
         return Err(format!(
             "map '{}' has no 16-bit grayscale form (choose height, shaded, flow, erosion, deposition, wetness or sediment)",
             kind.name()
@@ -909,9 +924,27 @@ fn export_raster(state: &mut State, input: &Value) -> Result<(), String> {
             terrane_core::interchange::raster_bytes(hf, rf, kind)
                 .map_err(|e| format!("EXR error: {e}"))?
         }
+        "tiff16" | "tiff32" | "geotiff16" | "geotiff32" => {
+            let rf = terrane_core::interchange::RasterFormat::parse(&format)
+                .map_err(|e| format!("TIFF error: {e}"))?;
+            let georef = if rf.is_georeferenced() {
+                let ox = input.get("originX").and_then(Value::as_f64).unwrap_or(0.0);
+                let oy = input.get("originY").and_then(Value::as_f64).unwrap_or(0.0);
+                Some(
+                    terrane_core::interchange::GeoRef::from_heightfield(hf, ox, oy, None)
+                        .map_err(|e| format!("TIFF error: {e}"))?,
+                )
+            } else {
+                None
+            };
+            let needed = cells.saturating_mul(16).saturating_add(1 << 20);
+            guard_aux_bytes(state, needed, "TIFF export")?;
+            terrane_core::interchange::raster_bytes_with_georef(hf, rf, kind, georef)
+                .map_err(|e| format!("TIFF error: {e}"))?
+        }
         other => {
             return Err(format!(
-                "unknown raster format '{other}' (choose png16, exr16 or exr32)"
+                "unknown raster format '{other}' (choose png16, exr16, exr32, tiff16, tiff32, geotiff16 or geotiff32)"
             ))
         }
     };
@@ -1743,6 +1776,122 @@ fn import_heightmap_ex(state: &mut State) -> Result<Value, String> {
             "heightfield import failed: unknown import format '{other}' (use auto, raw16 or raw32)"
         )),
     }
+}
+
+/// Import an OBJ or STL mesh as a placed mesh object in the project through
+/// the shared core parsers (`parse_obj`, `parse_stl`), validate it with
+/// `validate_objects` and store it as one undo step. Input is packed like
+/// `tw_import_heightmap_ex`: 4-byte LE JSON header length, JSON spec
+/// (`{"format":"obj"|"stl"|"auto","name":"<stem>"}`), file bytes.
+fn import_mesh(state: &mut State) -> Result<Value, String> {
+    if !state.ready {
+        return Err("no terrain yet: generate one first".to_string());
+    }
+    let input = state.input.clone();
+    let (spec, bytes) =
+        parse_packed_input(&input).map_err(|e| format!("mesh import failed: {e}"))?;
+    if bytes.is_empty() {
+        return Err("mesh import failed: file is empty".to_string());
+    }
+    if bytes.len() > (64 << 20) {
+        return Err(format!(
+            "mesh import failed: file is too large ({} bytes; maximum 64 MiB)",
+            bytes.len()
+        ));
+    }
+    let requested = spec
+        .get("format")
+        .and_then(Value::as_str)
+        .unwrap_or("auto")
+        .to_ascii_lowercase();
+    let format = match requested.as_str() {
+        "obj" | "wavefront" => "obj",
+        "stl" => "stl",
+        "auto" => {
+            let head = String::from_utf8_lossy(&bytes[..bytes.len().min(512)]).to_ascii_lowercase();
+            if head.contains("solid") && head.contains("facet") {
+                "stl"
+            } else {
+                "obj"
+            }
+        }
+        other => {
+            return Err(format!(
+                "mesh import failed: unsupported mesh format '{other}' (supported: OBJ and STL)"
+            ))
+        }
+    };
+    let kind = match format {
+        "obj" => {
+            let text = std::str::from_utf8(&bytes)
+                .map_err(|_| "mesh import failed: OBJ file is not valid UTF-8 text".to_string())?;
+            terrane_core::objects::parse_obj(text)
+                .map_err(|e| format!("mesh import failed: {e}"))?
+        }
+        _ => terrane_core::objects::parse_stl(&bytes)
+            .map_err(|e| format!("mesh import failed: {e}"))?,
+    };
+    let (vertices, triangles) = match &kind {
+        MeshObjectKind::Obj {
+            vertices,
+            triangles,
+        }
+        | MeshObjectKind::Stl {
+            vertices,
+            triangles,
+        } => (vertices.len(), triangles.len()),
+        _ => (0, 0),
+    };
+    let stem: String = spec
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or(format)
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect();
+    let base = if stem.is_empty() {
+        format.to_string()
+    } else {
+        stem
+    };
+    let mut name = base.clone();
+    let mut i = 1usize;
+    while state.project.objects.iter().any(|o| o.name == name) {
+        i += 1;
+        name = format!("{base}{i}");
+    }
+    let obj = MeshObject::new(name.clone(), kind, [0.5, 0.5]);
+    obj.validate()
+        .map_err(|e| format!("mesh import failed: {e}"))?;
+    let mut next = state.project.objects.clone();
+    next.push(obj);
+    validate_objects(&next).map_err(|e| format!("mesh import failed: {e}"))?;
+    state.snapshot();
+    let count = next.len();
+    state.project.objects = next;
+    state.message = format!(
+        "Imported {} mesh '{name}': {triangles} triangles, {vertices} vertices ({count} object(s))",
+        format.to_ascii_uppercase()
+    );
+    let mut out = state.stats();
+    if let Some(o) = out.as_object_mut() {
+        o.insert("ok".to_string(), Value::Bool(true));
+        o.insert(
+            "objects".to_string(),
+            serde_json::to_value(&state.project.objects).unwrap_or(Value::Null),
+        );
+        o.insert("importName".to_string(), Value::String(name));
+        o.insert("format".to_string(), Value::String(format.to_string()));
+        o.insert("vertices".to_string(), json!(vertices));
+        o.insert("triangles".to_string(), json!(triangles));
+    }
+    Ok(out)
+}
+
+#[no_mangle]
+pub extern "C" fn tw_import_mesh() -> u32 {
+    let r = with_state(import_mesh);
+    finish_json(r)
 }
 
 #[no_mangle]
@@ -5196,5 +5345,187 @@ mod tests {
         assert!(msg.contains("baked height export refused"), "{msg}");
         assert!(msg.contains("Nothing was allocated"), "{msg}");
         assert_eq!(with_state(|s| Ok(s.output.clone())).unwrap(), previous);
+    }
+
+    fn packed_input(spec: &Value, bytes: &[u8]) -> Vec<u8> {
+        let header = spec.to_string().into_bytes();
+        let mut out = Vec::with_capacity(4 + header.len() + bytes.len());
+        out.extend_from_slice(&(header.len() as u32).to_le_bytes());
+        out.extend_from_slice(&header);
+        out.extend_from_slice(bytes);
+        out
+    }
+
+    #[test]
+    fn mesh_fixtures_import_and_tiff_geotiff_export_works() {
+        let _guard = lock_tests();
+        send(r#"{"preset":"alpine","size":128,"seed":13,"name":"Interchange"}"#);
+        assert_eq!(tw_new(), 0);
+
+        // Committed real OBJ fixture: cube.obj (8 vertices, 6 quads -> 12 triangles).
+        let cube = include_bytes!("../../../web/checks/fixtures/cube.obj");
+        let blob = packed_input(&json!({"format": "obj", "name": "cube"}), cube);
+        with_state(|s| {
+            s.input = blob;
+            Ok(())
+        });
+        assert_eq!(tw_import_mesh(), 0, "{}", message());
+        let st = out();
+        assert_eq!(st["objectCount"], 1);
+        assert_eq!(st["objectNames"][0], "cube");
+        assert_eq!(st["triangles"], 12);
+        assert_eq!(st["vertices"], 8);
+        assert!(
+            message().contains("Imported OBJ mesh 'cube': 12 triangles"),
+            "{}",
+            message()
+        );
+
+        // Importing the same stem again gets a unique name.
+        let blob = packed_input(&json!({"format": "obj", "name": "cube"}), cube);
+        with_state(|s| {
+            s.input = blob;
+            Ok(())
+        });
+        assert_eq!(tw_import_mesh(), 0, "{}", message());
+        assert_eq!(out()["objectNames"][1], "cube2");
+
+        // Committed binary STL fixture: tetra.stl (4 triangles).
+        let tetra = include_bytes!("../../../web/checks/fixtures/tetra.stl");
+        let blob = packed_input(&json!({"format": "stl", "name": "tetra"}), tetra);
+        with_state(|s| {
+            s.input = blob;
+            Ok(())
+        });
+        assert_eq!(tw_import_mesh(), 0, "{}", message());
+        let st = out();
+        assert_eq!(st["format"], "stl");
+        assert_eq!(st["triangles"], 4);
+        assert_eq!(st["objectCount"], 3);
+
+        // Committed ASCII STL fixture: pyramid-ascii.stl (6 triangles) with auto detection.
+        let pyramid = include_bytes!("../../../web/checks/fixtures/pyramid-ascii.stl");
+        let blob = packed_input(&json!({"format": "auto", "name": "pyramid"}), pyramid);
+        with_state(|s| {
+            s.input = blob;
+            Ok(())
+        });
+        assert_eq!(tw_import_mesh(), 0, "{}", message());
+        let st = out();
+        assert_eq!(st["format"], "stl");
+        assert_eq!(st["triangles"], 6);
+        assert_eq!(st["objectCount"], 4);
+
+        // Clear refusals: empty, garbage STL, unsupported format.
+        let blob = packed_input(&json!({"format": "obj"}), b"");
+        with_state(|s| {
+            s.input = blob;
+            Ok(())
+        });
+        assert_eq!(tw_import_mesh(), 1);
+        assert!(
+            message().contains("mesh import failed: file is empty"),
+            "{}",
+            message()
+        );
+        let blob = packed_input(&json!({"format": "stl"}), b"this is not an STL mesh at all");
+        with_state(|s| {
+            s.input = blob;
+            Ok(())
+        });
+        assert_eq!(tw_import_mesh(), 1);
+        assert!(
+            message().starts_with("mesh import failed:"),
+            "{}",
+            message()
+        );
+        let blob = packed_input(&json!({"format": "glb"}), b"glTF");
+        with_state(|s| {
+            s.input = blob;
+            Ok(())
+        });
+        assert_eq!(tw_import_mesh(), 1);
+        assert!(
+            message().contains("unsupported mesh format 'glb'"),
+            "{}",
+            message()
+        );
+        let blob = packed_input(&json!({"format": "obj"}), b"v 0 0 0\nv 1 0 0\nv 0 1 0\n");
+        with_state(|s| {
+            s.input = blob;
+            Ok(())
+        });
+        assert_eq!(tw_import_mesh(), 1);
+        assert!(
+            message().contains("OBJ file has no faces to import"),
+            "{}",
+            message()
+        );
+        send("{}");
+        assert_eq!(tw_stats(), 0);
+        assert_eq!(out()["objectCount"], 4, "refusals keep the objects");
+
+        // Undo removes the last imported object.
+        assert_eq!(tw_undo(), 0);
+        send("{}");
+        assert_eq!(tw_stats(), 0);
+        assert_eq!(out()["objectCount"], 3);
+        assert_eq!(tw_redo(), 0);
+        send("{}");
+        assert_eq!(tw_stats(), 0);
+        assert_eq!(out()["objectCount"], 4);
+
+        // 16-bit TIFF export through core raster_bytes_with_georef.
+        send(r#"{"format":"tiff16","map":"height"}"#);
+        assert_eq!(tw_export_raster(), 0, "{}", message());
+        let tiff = with_state(|s| Ok(s.output.clone())).unwrap();
+        assert_eq!(&tiff[..4], b"II*\0", "classic TIFF header");
+        assert!(
+            message().contains("TIFF16 height exported"),
+            "{}",
+            message()
+        );
+        let (hf_t, geotiff_t) = terrane_core::interchange::import_tiff_heightfield(&tiff).unwrap();
+        assert_eq!((hf_t.width, hf_t.height), (128, 128));
+        assert!(!geotiff_t, "plain TIFF has no GeoKeys");
+
+        // 16-bit GeoTIFF export writes GeoKeys and reads back as GeoTIFF with the same heights.
+        send(r#"{"format":"geotiff16","map":"height","originX":100.0,"originY":200.0}"#);
+        assert_eq!(tw_export_raster(), 0, "{}", message());
+        let geo = with_state(|s| Ok(s.output.clone())).unwrap();
+        assert_eq!(&geo[..4], b"II*\0");
+        assert!(
+            message().contains("GEOTIFF16 height exported"),
+            "{}",
+            message()
+        );
+        let has_geokey = geo.windows(2).any(|w| w == [0xAF, 0x87]);
+        assert!(has_geokey, "GeoKeyDirectoryTag (34735) present");
+        let (hf_g, geotiff_g) = terrane_core::interchange::import_tiff_heightfield(&geo).unwrap();
+        assert!(geotiff_g, "GeoKeys detected");
+        assert_eq!(
+            hf_g.data, hf_t.data,
+            "GeoTIFF heights equal plain TIFF heights"
+        );
+
+        // Refusal: 16-bit TIFF cannot hold flow map (needs 32-bit), current output stays.
+        let prev = with_state(|s| Ok(s.output.clone())).unwrap();
+        send(r#"{"format":"tiff16","map":"flow"}"#);
+        assert_eq!(tw_export_raster(), 1);
+        let msg = with_state(|s| Ok(s.message.clone())).unwrap();
+        assert!(
+            msg.contains("16-bit TIFF supports height, shaded, colour and normal maps"),
+            "{msg}"
+        );
+        assert_eq!(with_state(|s| Ok(s.output.clone())).unwrap(), prev);
+
+        // GeoTIFF32 also works in memory.
+        send(r#"{"format":"geotiff32","map":"height"}"#);
+        assert_eq!(tw_export_raster(), 0, "{}", message());
+        let geo32 = with_state(|s| Ok(s.output.clone())).unwrap();
+        let (hf_g32, geotiff_g32) =
+            terrane_core::interchange::import_tiff_heightfield(&geo32).unwrap();
+        assert!(geotiff_g32);
+        assert_eq!((hf_g32.width, hf_g32.height), (128, 128));
     }
 }

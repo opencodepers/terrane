@@ -160,6 +160,17 @@ export async function loadEngine(url) {
       packed.set(bytes, 4 + header.length);
       return jsonCall(ex.tw_import_heightmap_ex, packed);
     },
+    // Import an OBJ or STL mesh as a placed object through the shared core
+    // parsers. Layout matches importHeightmapEx: 4-byte LE JSON header length,
+    // JSON spec { format: "obj" | "stl" | "auto", name }, file bytes.
+    importMesh(bytes, spec) {
+      const header = encoder.encode(JSON.stringify(spec || {}));
+      const packed = new Uint8Array(4 + header.length + bytes.length);
+      new DataView(packed.buffer).setUint32(0, header.length, true);
+      packed.set(header, 4);
+      packed.set(bytes, 4 + header.length);
+      return jsonCall(ex.tw_import_mesh, packed);
+    },
     sessionSave() {
       writeInput("");
       call(ex.tw_session_save());

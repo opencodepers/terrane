@@ -1774,6 +1774,146 @@ try {
     await iCtx.close();
   }
 
+  // ---------------------------------------------- TIFF/GeoTIFF + OBJ/STL import
+  section("Raster and mesh interchange: 16-bit TIFF/GeoTIFF export and committed OBJ/STL fixtures through core");
+  {
+    const xErrors = [];
+    const { context: xCtx, page: xp } = await boot(browser, base, { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 }, xErrors);
+    const xStatus = () => xp.evaluate(() => window.__terrane.status());
+    const fx = (name) => path.join(CHECKS, "fixtures", name);
+    const tiffTags = (buf) => {
+      if (buf.length < 8 || buf.subarray(0, 4).toString("latin1") !== "II*\0") return null;
+      const off = buf.readUInt32LE(4);
+      const n = buf.readUInt16LE(off);
+      const tags = {};
+      for (let i = 0; i < n; i++) {
+        const e = off + 2 + i * 12;
+        const tag = buf.readUInt16LE(e);
+        const type = buf.readUInt16LE(e + 2);
+        const count = buf.readUInt32LE(e + 4);
+        let val;
+        if (type === 3) val = count === 1 ? buf.readUInt16LE(e + 8) : [buf.readUInt16LE(e + 8), buf.readUInt16LE(e + 10)];
+        else val = buf.readUInt32LE(e + 8);
+        tags[tag] = { type, count, val };
+      }
+      return tags;
+    };
+    const xSum0 = await xp.evaluate(() => window.__terrane.heightSum());
+    const x0 = await xStatus();
+    await xp.click('.tw-rail-btn[data-panel="export"]');
+    await xp.waitForTimeout(200);
+    const exportText = await xp.locator("#panel-body").innerText();
+    ok("export panel has 16-bit TIFF, 16-bit GeoTIFF and mesh import controls",
+      /TIFF16/.test(exportText) && /GeoTIFF16/.test(exportText) && /Import mesh \(OBJ and STL\)/.test(exportText)
+      && await xp.locator("#btn-export-height-tiff16").count() === 1 && await xp.locator("#btn-export-height-geotiff16").count() === 1 && await xp.locator("#btn-import-mesh").count() === 1,
+      "buttons present");
+    const tiffDl = await grabDownload(xp, () => xp.click("#btn-export-height-tiff16"), 120000);
+    const tTags = tiffTags(tiffDl.buf);
+    const tMsg = (await xStatus()).message;
+    ok("16-bit TIFF height export downloads a classic TIFF with uint16 samples",
+      tiffDl.name === "terrane-height-16bit.tiff" && tTags && tTags[258] && tTags[258].val === 16 && tTags[259] && tTags[259].val === 1
+        && tTags[256].val === x0.gridW && tTags[257].val === x0.gridH && tiffDl.buf.length >= x0.gridW * x0.gridH * 2
+        && /^TIFF16 height exported/.test(tMsg),
+      `${tiffDl.name}, ${tiffDl.buf.length.toLocaleString("en-US")} bytes, ${tTags ? tTags[256].val + "×" + tTags[257].val : "?"}, bits ${tTags && tTags[258] ? tTags[258].val : "?"}, compression ${tTags && tTags[259] ? tTags[259].val : "?"}, message "${tMsg.slice(0, 52)}"`);
+    const geoDl = await grabDownload(xp, () => xp.click("#btn-export-height-geotiff16"), 120000);
+    const gTags = tiffTags(geoDl.buf);
+    const gMsg = (await xStatus()).message;
+    const geoKey = gTags && gTags[34735];
+    ok("16-bit GeoTIFF height export writes uint16 samples and GeoKeys (GeoKeyDirectoryTag 34735)",
+      geoDl.name === "terrane-height-geotiff16.tif" && gTags && gTags[258].val === 16 && geoKey && geoKey.count >= 4 && geoDl.buf.length > tiffDl.buf.length
+        && /^GEOTIFF16 height exported/.test(gMsg),
+      `${geoDl.name}, ${geoDl.buf.length.toLocaleString("en-US")} bytes, GeoKeyDirectory count ${geoKey ? geoKey.count : "?"}, message "${gMsg.slice(0, 56)}"`);
+    ok("GeoTIFF export is larger than plain TIFF and both start with the little-endian TIFF magic",
+      geoDl.buf.length > tiffDl.buf.length && tiffDl.buf.subarray(0, 4).equals(geoDl.buf.subarray(0, 4)),
+      `TIFF ${tiffDl.buf.length} bytes, GeoTIFF ${geoDl.buf.length} bytes`);
+
+    // Read the exported GeoTIFF back through the Generate panel heightfield import.
+    await xp.click('.tw-rail-btn[data-panel="generate"]');
+    await xp.waitForTimeout(200);
+    await xp.setInputFiles("#file-heightmap", geoDl.path);
+    await xp.waitForFunction(() => /^Heightfield imported from .*geotiff16/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 60000 });
+    await xp.waitForTimeout(250);
+    const xBack = await xStatus();
+    const xSumBack = await xp.evaluate(() => window.__terrane.heightSum());
+    ok("the exported GeoTIFF imports back through the core TIFF reader at the same grid and heights",
+      xBack.gridW === x0.gridW && xBack.gridH === x0.gridH && Math.abs(xSumBack - xSum0) < 0.5,
+      `grid ${xBack.gridW}×${xBack.gridH}, height sum ${xSumBack.toFixed(3)} vs ${xSum0.toFixed(3)}`);
+
+    // Import committed real mesh fixtures through the Export panel.
+    await xp.click('.tw-rail-btn[data-panel="export"]');
+    await xp.waitForTimeout(200);
+    const meshImport = async (fixture) => {
+      await xp.setInputFiles("#file-mesh", fx(fixture));
+      await xp.waitForFunction(() => /^(Imported |Mesh import failed)/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 30000 });
+      await xp.waitForTimeout(150);
+      return xStatus();
+    };
+    let xs = await meshImport("cube.obj");
+    ok("committed cube.obj imports as a placed object through parse_obj and validate_objects",
+      /^Imported OBJ mesh 'cube': 12 triangles, 8 vertices/.test(xs.message) && xs.stats.objectCount === 1 && xs.stats.objectNames[0] === "cube" && xs.stats.undo >= 1,
+      `message "${xs.message}", objects ${xs.stats.objectNames.join(", ")}`);
+    const infoText = await xp.locator("#mesh-import-info").innerText();
+    ok("mesh import info line shows the imported object message", /cube/.test(infoText) && /12 triangles/.test(infoText), infoText.slice(0, 80));
+    xs = await meshImport("tetra.stl");
+    ok("committed binary tetra.stl imports as a 4-triangle STL object",
+      /^Imported STL mesh 'tetra': 4 triangles/.test(xs.message) && xs.stats.objectCount === 2 && xs.stats.objectNames.includes("tetra"),
+      `message "${xs.message}", objects ${xs.stats.objectNames.join(", ")}`);
+    xs = await meshImport("pyramid-ascii.stl");
+    ok("committed ASCII pyramid-ascii.stl imports as a 6-triangle STL object",
+      /^Imported STL mesh 'pyramid-ascii': 6 triangles/.test(xs.message) && xs.stats.objectCount === 3 && xs.stats.objectNames.includes("pyramid-ascii"),
+      `message "${xs.message}", objects ${xs.stats.objectNames.join(", ")}`);
+
+    // Refusals: malformed STL, empty OBJ, unsupported type. Objects and terrain stay.
+    const badStl = path.join(TMP, "bad-mesh.stl");
+    fs.writeFileSync(badStl, "this is not an STL mesh at all");
+    await xp.setInputFiles("#file-mesh", badStl);
+    await xp.waitForFunction(() => /mesh import failed:/i.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 30000 });
+    let r1 = await xStatus();
+    ok("malformed STL is refused with a clear message and the object list stays",
+      /mesh import failed:/i.test(r1.message) && r1.stats.objectCount === 3,
+      `message "${r1.message.slice(0, 110)}", objects ${r1.stats.objectCount}`);
+    const emptyObj = path.join(TMP, "empty.obj");
+    fs.writeFileSync(emptyObj, "");
+    await xp.setInputFiles("#file-mesh", emptyObj);
+    await xp.waitForFunction(() => /mesh import failed: file is empty/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 30000 });
+    const r2 = await xStatus();
+    ok("empty OBJ is refused with a clear message and the object list stays",
+      /mesh import failed: file is empty/.test(r2.message) && r2.stats.objectCount === 3,
+      `message "${r2.message.slice(0, 90)}"`);
+    const badGlb = path.join(TMP, "mesh.glb");
+    fs.writeFileSync(badGlb, "glTF-not-supported");
+    await xp.setInputFiles("#file-mesh", badGlb);
+    await xp.waitForFunction(() => /unsupported file type '\.glb'/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 30000 });
+    const r3 = await xStatus();
+    ok("unsupported mesh extension .glb is refused with a clear message",
+      /unsupported file type '\.glb' \(supported: \.obj and \.stl\)/.test(r3.message) && r3.stats.objectCount === 3,
+      `message "${r3.message}"`);
+    // Undo removes the last imported object; redo restores it.
+    await xp.click("#btn-undo");
+    await xp.waitForFunction(() => !window.__terrane.status().busy && window.__terrane.status().stats.objectCount === 2, null, { timeout: 30000 });
+    const rUndo = await xStatus();
+    await xp.click("#btn-redo");
+    await xp.waitForFunction(() => !window.__terrane.status().busy && window.__terrane.status().stats.objectCount === 3, null, { timeout: 30000 });
+    const rRedo = await xStatus();
+    ok("mesh import is one undo step and redo restores the imported object",
+      rUndo.stats.objectCount === 2 && rRedo.stats.objectCount === 3,
+      `objects ${rUndo.stats.objectCount} -> ${rRedo.stats.objectCount}`);
+    await xp.screenshot({ path: path.join(CHECKS, "desktop-interchange-v171-1440.png") });
+    ok("interchange v1.7.1 page has no console errors", xErrors.length === 0, xErrors.join(" | ").slice(0, 220));
+    numbers.interchangeV171 = {
+      tiff16: { name: tiffDl.name, bytes: tiffDl.buf.length, width: tTags[256].val, height: tTags[257].val, bits: tTags[258].val },
+      geotiff16: { name: geoDl.name, bytes: geoDl.buf.length, bits: gTags[258].val, geokeyCount: geoKey ? geoKey.count : 0 },
+      fixtures: {
+        cubeObj: { bytes: fs.statSync(fx("cube.obj")).size, triangles: 12, vertices: 8 },
+        tetraStl: { bytes: fs.statSync(fx("tetra.stl")).size, triangles: 4 },
+        pyramidAsciiStl: { bytes: fs.statSync(fx("pyramid-ascii.stl")).size, triangles: 6 },
+      },
+      refusals: { badStl: r1.message.slice(0, 120), emptyObj: r2.message.slice(0, 80), unsupportedExt: r3.message },
+      geotiffImportBackDelta: Number(Math.abs(xSumBack - xSum0).toFixed(4)),
+    };
+    await xCtx.close();
+  }
+
   // ------------------------------------------------------------------ phone
   section("Phone 390 x 844");
   const pErrors = [];
