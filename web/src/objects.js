@@ -10,6 +10,8 @@ const objects = {
   selected: "",
   report: "",
   meshReport: "",
+  lastReport: null,
+  lastMeshReport: null,
   cfg: {
     kind: "box",
     name: "",
@@ -126,6 +128,8 @@ export function objectsStatus() {
     selected: objects.selected,
     report: objects.report,
     meshReport: objects.meshReport,
+    lastReport: objects.lastReport,
+    lastMeshReport: objects.lastMeshReport,
   };
 }
 
@@ -167,8 +171,10 @@ async function callObjects(ctx, payload, label) {
     if (payload.action === "add" && res.name) objects.selected = res.name;
     if (res.report) {
       if (payload.action === "terrain") {
+        objects.lastReport = res.report;
         objects.report = `Terrain CSG ${res.report.op}: ${res.report.coveredCells} covered cells, ${res.report.changedCells} changed, max delta ${Number(res.report.maxDeltaM).toFixed(3)} m (${ms.toFixed(1)} ms)`;
       } else if (payload.action === "mesh") {
+        objects.lastMeshReport = res.report;
         objects.meshReport = `Mesh CSG ${res.report.op}: ${res.report.a} + ${res.report.b} -> ${res.report.name} (${res.report.triangles} triangles, ${res.report.vertices} vertices, ${ms.toFixed(1)} ms)`;
         objects.selected = res.report.name;
       }

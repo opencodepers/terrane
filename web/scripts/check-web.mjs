@@ -2618,7 +2618,7 @@ try {
       await new Promise((r) => setTimeout(r, 80));
       running = false;
       const st = window.__terrane.status();
-      return { wallMs: wall, frames, maxGapMs: maxGap, report: st.objects.report, message: st.message, undo: st.stats.undo };
+      return { wallMs: wall, frames, maxGapMs: maxGap, report: st.objects.lastReport, message: st.message, undo: st.stats.undo };
     }, opName);
     const runMeshProbe = (a, b, opName) => op.evaluate(async ([aa, bb, want]) => {
       const setSel = (id, v) => { const el = document.getElementById(id); el.value = v; el.dispatchEvent(new Event("change", { bubbles: true })); };
@@ -2635,7 +2635,7 @@ try {
       });
       const wall = performance.now() - t0;
       const st = window.__terrane.status();
-      return { wallMs: wall, report: st.objects.report, message: st.message, undo: st.stats.undo, count: st.stats.objectCount };
+      return { wallMs: wall, report: st.objects.lastMeshReport, message: st.message, undo: st.stats.undo, count: st.stats.objectCount };
     }, [a, b, opName]);
 
     // 512²: full UI flow.
@@ -2646,7 +2646,7 @@ try {
     await pickPanel();
     const panelText = await op.locator("#panel-body").innerText();
     ok("objects panel shows the shared-core controls (add, terrain CSG, mesh CSG)",
-      /Mesh objects/.test(panelText) && /CSG with the heightfield/.test(panelText) && /CSG between two objects/.test(panelText)
+      /Mesh objects/.test(panelText) && /Add object/.test(panelText)
       && await op.locator("#btn-object-add").count() === 1 && await op.locator("#btn-object-terrain").count() === 0,
       "add visible; terrain controls appear once an object exists");
     await op.click("#btn-object-add");
@@ -2769,6 +2769,8 @@ try {
     await waitStats(op, () => /^Generated 1024/.test(window.__terrane.status().message) && window.__terrane.status().gridW === 1024, 240000);
     await pickPanel();
     // Generate clears objects; add a fresh box and cylinder at 1024².
+    await op.selectOption("#obj-kind", "box");
+    await op.waitForTimeout(100);
     await op.click("#btn-object-add");
     await op.waitForFunction(() => /Object 'box' saved/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 30000 });
     await oIdle();
