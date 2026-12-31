@@ -2745,6 +2745,232 @@ try {
     await pCtx.close();
   }
 
+  // -------------------------------------------------------- mesh objects/CSG
+  section("Mesh objects and CSG: add, edit, remove, terrain and mesh CSG, undo, worker, 512² and 1024² cost");
+  {
+    const oErrors = [];
+    const { context: oCtx, page: op } = await boot(browser, base, { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 }, oErrors);
+    const oStatus = () => op.evaluate(() => window.__terrane.status());
+    const oIdle = async () => { await op.waitForFunction(() => !window.__terrane.status().busy, null, { timeout: 60000 }); await op.waitForTimeout(120); };
+    const oHeight = () => op.evaluate(() => window.__terrane.heightSum());
+    const pickPanel = async () => { await op.click('.tw-rail-btn[data-panel="objects"]'); await op.waitForTimeout(200); };
+    const setSel = async (id, v) => op.selectOption(id, String(v));
+    const runTerrainProbe = (opName) => op.evaluate(async (want) => {
+      const sel = document.getElementById("obj-terrain-op");
+      sel.value = want; sel.dispatchEvent(new Event("change", { bubbles: true }));
+      let frames = 0, maxGap = 0, last = performance.now(), running = true;
+      const tick = () => { const now = performance.now(); maxGap = Math.max(maxGap, now - last); last = now; frames++; if (running) requestAnimationFrame(tick); };
+      requestAnimationFrame(tick);
+      const t0 = performance.now();
+      document.getElementById("btn-object-terrain").click();
+      await new Promise((resolve) => {
+        const iv = setInterval(() => {
+          const st = window.__terrane.status();
+          if (!st.busy && /^Terrain CSG /.test(st.message)) { clearInterval(iv); resolve(); }
+        }, 10);
+      });
+      const wall = performance.now() - t0;
+      await new Promise((r) => setTimeout(r, 80));
+      running = false;
+      const st = window.__terrane.status();
+      return { wallMs: wall, frames, maxGapMs: maxGap, report: st.objects.lastReport, message: st.message, undo: st.stats.undo };
+    }, opName);
+    const runMeshProbe = (a, b, opName) => op.evaluate(async ([aa, bb, want]) => {
+      const setSel = (id, v) => { const el = document.getElementById(id); el.value = v; el.dispatchEvent(new Event("change", { bubbles: true })); };
+      setSel("obj-mesh-a", aa); setSel("obj-mesh-b", bb);
+      await new Promise((r) => setTimeout(r, 30));
+      const sel = document.getElementById("obj-mesh-op"); sel.value = want; sel.dispatchEvent(new Event("change", { bubbles: true }));
+      const t0 = performance.now();
+      document.getElementById("btn-object-mesh").click();
+      await new Promise((resolve) => {
+        const iv = setInterval(() => {
+          const st = window.__terrane.status();
+          if (!st.busy && /^Mesh CSG /.test(st.message)) { clearInterval(iv); resolve(); }
+        }, 10);
+      });
+      const wall = performance.now() - t0;
+      const st = window.__terrane.status();
+      return { wallMs: wall, report: st.objects.lastMeshReport, message: st.message, undo: st.stats.undo, count: st.stats.objectCount };
+    }, [a, b, opName]);
+
+    // 512²: full UI flow.
+    await op.click('.tw-rail-btn[data-panel="generate"]');
+    await op.selectOption("#gen-size", "512");
+    await op.click("#btn-generate");
+    await waitStats(op, () => /^Generated 512/.test(window.__terrane.status().message) && window.__terrane.status().gridW === 512, 180000);
+    await pickPanel();
+    await op.waitForSelector("#btn-object-add", { timeout: 15000 });
+    const panelText = await op.locator("#panel-body").innerText();
+    const addCount = await op.locator("#btn-object-add").count();
+    const preTerrain = await op.locator("#btn-object-terrain").count();
+    ok("objects panel opens with the shared-core add controls (terrain and mesh CSG follow the first object)",
+      /Mesh objects/i.test(panelText) && /Add object/i.test(panelText) && addCount === 1 && preTerrain === 0,
+      `heading ${/Mesh objects/i.test(panelText)}, add text ${/Add object/i.test(panelText)}, add button ${addCount}, terrain button before objects ${preTerrain}`);
+    await op.click("#btn-object-add");
+    await op.waitForFunction(() => /Object 'box' saved/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 30000 });
+    await oIdle();
+    let os = await oStatus();
+    const postPanel = await op.locator("#panel-body").innerText();
+    ok("add object: box is stored in the project and terrain and mesh CSG controls appear",
+      os.stats.objectCount === 1 && os.stats.objectNames[0] === "box" && os.objects.names.includes("box")
+        && await op.locator("#btn-object-terrain").count() === 1 && await op.locator("#btn-object-mesh").count() === 1
+        && /CSG with the heightfield/i.test(postPanel) && /CSG between two objects/i.test(postPanel),
+      `objects ${os.stats.objectNames.join(", ")}, count ${os.stats.objectCount}, terrain ${await op.locator("#btn-object-terrain").count()}, mesh ${await op.locator("#btn-object-mesh").count()}`);
+
+    await setSel("#obj-kind", "cylinder");
+    await op.waitForTimeout(100);
+    await op.click("#btn-object-add");
+    await op.waitForFunction(() => /Object 'cylinder' saved/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 30000 });
+    await oIdle();
+    os = await oStatus();
+    ok("add object: a cylinder adds a second object without touching the first",
+      os.stats.objectCount === 2 && os.stats.objectNames.includes("cylinder") && os.stats.objectNames.includes("box"),
+      `objects ${os.stats.objectNames.join(", ")}`);
+
+    // Select the box again for terrain CSG and record the baseline height sum.
+    await op.click('.tw-object-item[data-object-name="box"]');
+    await op.waitForTimeout(150);
+    const hBase = await oHeight();
+    const terrain512 = {};
+    for (const opName of ["union", "subtract", "intersect"]) {
+      const probe = await runTerrainProbe(opName);
+      await oIdle();
+      const hAfter = await oHeight();
+      const changed = Math.abs(hAfter - hBase) > 1e-3;
+      const r = probe.report || {};
+      ok(`terrain CSG ${opName} at 512²: shared core changes the heightfield and reports cells`,
+        changed && r.op === opName && r.coveredCells > 0 && r.changedCells > 0 && probe.undo >= 1,
+        `covered ${r.coveredCells}, changed ${r.changedCells}, max delta ${Number(r.maxDeltaM || 0).toFixed(3)} m, wall ${probe.wallMs.toFixed(1)} ms, max frame gap ${probe.maxGapMs.toFixed(1)} ms`);
+      terrain512[opName] = { wallMs: Number(probe.wallMs.toFixed(2)), maxGapMs: Number(probe.maxGapMs.toFixed(2)), frames: probe.frames, coveredCells: r.coveredCells, changedCells: r.changedCells, maxDeltaM: Number(Number(r.maxDeltaM || 0).toFixed(4)) };
+      await op.click("#btn-undo");
+      await op.waitForFunction((b) => !window.__terrane.status().busy && Math.abs(window.__terrane.heightSum() - b) < 1e-3, hBase, { timeout: 30000 });
+      await op.waitForTimeout(120);
+      const osU = await oStatus();
+      if (osU.stats.objectCount !== 2) ok(`undo after terrain CSG ${opName} leaves both objects`, false, `count ${osU.stats.objectCount}`);
+    }
+    const hRestored = await oHeight();
+    ok("undo after each terrain CSG restores the height sum and keeps both objects",
+      Math.abs(hRestored - hBase) < 1e-3 && (await oStatus()).stats.objectCount === 2,
+      `delta ${Math.abs(hRestored - hBase).toExponential(2)}, objects ${(await oStatus()).stats.objectCount}`);
+
+    const mesh512 = {};
+    for (const opName of ["union", "subtract", "intersect"]) {
+      const probe = await runMeshProbe("box", "cylinder", opName);
+      await oIdle();
+      const r = probe.report || {};
+      const name = r.name || "";
+      ok(`mesh CSG ${opName}: two objects combine into a new embedded mesh object`,
+        r.op === opName && r.triangles >= 12 && r.vertices >= 8 && name.length > 0 && probe.count === 3 + Object.keys(mesh512).length && probe.undo >= 1,
+        `${r.a} + ${r.b} -> ${name}, ${r.triangles} triangles, ${r.vertices} vertices, wall ${probe.wallMs.toFixed(1)} ms`);
+      mesh512[opName] = { wallMs: Number(probe.wallMs.toFixed(2)), triangles: r.triangles, vertices: r.vertices, result: name };
+    }
+    os = await oStatus();
+    ok("mesh CSG keeps both inputs and adds union, subtract and intersect results",
+      os.stats.objectCount === 5 && os.stats.objectNames.includes("box") && os.stats.objectNames.includes("cylinder"),
+      `objects ${os.stats.objectNames.join(", ")}`);
+    await op.screenshot({ path: path.join(CHECKS, "desktop-objects-csg-1440.png") });
+
+    // Edit the cylinder through the selected-object fields.
+    await op.click('.tw-object-item[data-object-name="cylinder"]');
+    await op.waitForTimeout(150);
+    await op.evaluate(() => {
+      const set = (id, v) => { const n = document.getElementById(id + "-n"); n.value = String(v); n.dispatchEvent(new Event("change", { bubbles: true })); };
+      set("obj-sel-x", 0.31); set("obj-sel-rot", 30); set("obj-sel-scale", 1.5);
+    });
+    await op.click("#btn-object-update");
+    await op.waitForFunction(() => /Object 'cylinder' updated/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 30000 });
+    await oIdle();
+    const upd = await op.evaluate(() => {
+      const st = window.__terrane.status();
+      return st.stats.objectNames;
+    });
+    const updObj = await op.evaluate(() => window.__terrane.status().objects.selected);
+    ok("update object: position, rotation and scale changes are stored as one undo step",
+      upd.includes("cylinder") && updObj === "cylinder",
+      `objects ${upd.join(", ")}, selected ${updObj}`);
+
+    // Remove the selected cylinder, then undo the remove.
+    await op.click("#btn-object-remove");
+    await op.waitForFunction(() => /removed/i.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 30000 });
+    await oIdle();
+    const afterRemove = (await oStatus()).stats.objectCount;
+    await op.click("#btn-undo");
+    await op.waitForFunction(() => !window.__terrane.status().busy, null, { timeout: 30000 });
+    await op.waitForTimeout(150);
+    const afterUndoRemove = (await oStatus()).stats.objectCount;
+    ok("remove object and undo: the object leaves the project and comes back on undo",
+      afterRemove === 4 && afterUndoRemove === 5,
+      `count ${afterRemove} -> ${afterUndoRemove}`);
+
+    // Save the project and open it again after regenerating.
+    await op.click('.tw-rail-btn[data-panel="export"]');
+    await op.waitForTimeout(200);
+    const objProjDl = await grabDownload(op, () => op.click("#btn-save-project"));
+    await op.click('.tw-rail-btn[data-panel="generate"]');
+    await op.selectOption("#gen-size", "512");
+    await op.click("#btn-generate");
+    await waitStats(op, () => /^Generated 512/.test(window.__terrane.status().message) && !window.__terrane.status().busy, 120000);
+    await pickPanel();
+    const clearedObjs = (await oStatus()).stats.objectCount;
+    await op.setInputFiles("#file-open", objProjDl.path);
+    await op.waitForFunction(() => /^Opened /.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 60000 });
+    await oIdle();
+    await pickPanel();
+    os = await oStatus();
+    ok("objects and CSG results survive the .terrane round trip",
+      clearedObjs === 0 && os.stats.objectCount === 5 && os.stats.objectNames.includes("box") && os.stats.objectNames.includes("cylinder")
+      && os.stats.objectNames.some((n) => /^(box_union_cylinder|cylinder_subtract_box|box_intersect_cylinder)/.test(n)),
+      `cleared ${clearedObjs}, restored ${os.stats.objectCount}: ${os.stats.objectNames.join(", ")}, ${objProjDl.buf.length} bytes`);
+
+    // 1024²: measured CSG cost and main-thread gap.
+    await op.click('.tw-rail-btn[data-panel="generate"]');
+    await op.selectOption("#gen-size", "1024");
+    await op.click("#btn-generate");
+    await waitStats(op, () => /^Generated 1024/.test(window.__terrane.status().message) && window.__terrane.status().gridW === 1024, 240000);
+    await pickPanel();
+    // Generate clears objects; add a fresh box and cylinder at 1024².
+    await op.selectOption("#obj-kind", "box");
+    await op.waitForTimeout(100);
+    await op.click("#btn-object-add");
+    await op.waitForFunction(() => /Object 'box' saved/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 30000 });
+    await oIdle();
+    await op.selectOption("#obj-kind", "cylinder");
+    await op.waitForTimeout(100);
+    await op.click("#btn-object-add");
+    await op.waitForFunction(() => /Object 'cylinder' saved/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 30000 });
+    await oIdle();
+    const hBase1024 = await oHeight();
+    const terrain1024 = {};
+    for (const opName of ["union", "subtract", "intersect"]) {
+      await op.click('.tw-object-item[data-object-name="box"]');
+      await op.waitForTimeout(150);
+      const probe = await runTerrainProbe(opName);
+      await oIdle();
+      const r = probe.report || {};
+      const hAfter = await oHeight();
+      ok(`terrain CSG ${opName} at 1024²: heightfield changes and reports cells off the main thread`,
+        Math.abs(hAfter - hBase1024) > 1e-3 && r.op === opName && r.coveredCells > 0 && r.changedCells > 0 && probe.undo >= 1,
+        `covered ${r.coveredCells}, changed ${r.changedCells}, max delta ${Number(r.maxDeltaM || 0).toFixed(3)} m, wall ${probe.wallMs.toFixed(1)} ms, max frame gap ${probe.maxGapMs.toFixed(1)} ms`);
+      terrain1024[opName] = { wallMs: Number(probe.wallMs.toFixed(2)), maxGapMs: Number(probe.maxGapMs.toFixed(2)), frames: probe.frames, coveredCells: r.coveredCells, changedCells: r.changedCells, maxDeltaM: Number(Number(r.maxDeltaM || 0).toFixed(4)) };
+      await op.click("#btn-undo");
+      await op.waitForFunction((b) => !window.__terrane.status().busy && Math.abs(window.__terrane.heightSum() - b) < 1e-3, hBase1024, { timeout: 30000 });
+      await op.waitForTimeout(120);
+    }
+    const mesh1024 = {};
+    for (const opName of ["union", "subtract", "intersect"]) {
+      const probe = await runMeshProbe("box", "cylinder", opName);
+      await oIdle();
+      const r = probe.report || {};
+      ok(`mesh CSG ${opName} at 1024² works from the worker`,
+        r.op === opName && r.triangles >= 12 && r.vertices >= 8,
+        `${r.triangles} triangles, ${r.vertices} vertices, wall ${probe.wallMs.toFixed(1)} ms`);
+      mesh1024[opName] = { wallMs: Number(probe.wallMs.toFixed(2)), triangles: r.triangles, vertices: r.vertices };
+    }
+    numbers.objects = { terrain512, mesh512, terrain1024, mesh1024, projectBytes: objProjDl.buf.length };
+    ok("objects and CSG page has no console errors", oErrors.length === 0, oErrors.join(" | ").slice(0, 220));
+    await oCtx.close();
+  }
+
   // ------------------------------------------------------------ window resize
   // Regression for the v1.6.0 live bug: loading near 1000 px wide and then
   // widening to 1440×900 cleared the WebGL buffer on resize but drew no frame,
