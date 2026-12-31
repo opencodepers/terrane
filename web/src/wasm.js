@@ -94,6 +94,10 @@ export async function loadEngine(url) {
       }
       return meta;
     },
+    // Mesh objects and CSG: get/add/update/remove objects and run core CSG.
+    objects(input) {
+      return jsonCall(ex.tw_objects, JSON.stringify(input || {}));
+    },
     map(name) {
       writeInput(name);
       call(ex.tw_map());

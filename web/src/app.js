@@ -7,6 +7,7 @@
 import { createEngine } from "./engine-client.js";
 import { icon } from "./icons.js";
 import { initPaths, pathsAfterStats, pathsScheduleOverlay, pathsStatus, renderPathsPanel } from "./paths.js";
+import { objectsAfterStats, objectsStatus, renderObjectsPanel } from "./objects.js";
 import {
   persistenceSupported, saveStoredParts, loadStoredSession, deleteSlot, createSlot, renameSlot,
   listStoredSessions, getActiveSlot, setActiveSlot, validSlot, SLOT_COUNT, SLOT_BUDGET_BYTES,
@@ -885,6 +886,7 @@ async function applyStats(stats) {
   state.gridH = stats.height;
   state.height = await state.engine.height();
   await pathsAfterStats(pathsCtx);
+  await objectsAfterStats(pathsCtx);
   await sampleMemory();
   rebuildGeometry();
   if (state.view === "map") await refreshMap();
@@ -1885,7 +1887,7 @@ function updateStatus() {
     $("status-grid").innerHTML = `grid <b>${s.width}×${s.height}</b> (${Number(s.cells).toLocaleString("en-US")} cells)`;
     $("status-backend").innerHTML = `renderer <b>${esc(state.backend)}</b>`;
     const res = state.lastExportBytes ? ` · last export buffer ${mibOf(state.lastExportBytes)} resident` : "";
-    $("status-limits").innerHTML = `limits: grid 64–4096 (8192 refused by the 1,024 MiB resident plan; the last export buffer counts toward it${res}) · hydraulic + thermal erosion only (hydraulic waves report real progress) · core calls run in a Web Worker · undo ${s.undoLimit} steps · named local save slots in IndexedDB (512 MiB budget each, separate snapshots) with folders and tags + part-based .tses export/import (v3 header keeps slot name, folder and tags; 512 MiB budget; reads old v1/v2 files) · rivers and roads with carved-river and road masks · masks and splat maps (browser session) · no materials, objects, node graph or extended processes in the browser`;
+    $("status-limits").innerHTML = `limits: grid 64–4096 (8192 refused by the 1,024 MiB resident plan; the last export buffer counts toward it${res}) · hydraulic + thermal erosion only (hydraulic waves report real progress) · core calls run in a Web Worker · undo ${s.undoLimit} steps · named local save slots in IndexedDB (512 MiB budget each, separate snapshots) with folders and tags + part-based .tses export/import (v3 header keeps slot name, folder and tags; 512 MiB budget; reads old v1/v2 files) · rivers and roads with carved-river and road masks · masks and splat maps (browser session) · no materials or node graph in the browser`;
   } else {
     $("status-grid").textContent = "grid —";
     $("status-backend").innerHTML = `renderer <b>${esc(state.backend)}</b>`;
@@ -2573,6 +2575,7 @@ const PANEL_META = {
   erosion: { title: "Erosion", icon: "zap", chip: "hydraulic + thermal" },
   brush: { title: "Brush", icon: "gear", chip: "paint height" },
   paths: { title: "Rivers and roads", icon: "code", chip: "paths · masks" },
+  objects: { title: "Objects and CSG", icon: "file-binary", chip: "core CSG" },
   views: { title: "Views and maps", icon: "table", chip: "WebGL" },
   masks: { title: "Masks and splat", icon: "table", chip: "masks · splat PNG8" },
   export: { title: "Export", icon: "download", chip: "PNG · TIFF · OBJ · project" },
@@ -2939,6 +2942,10 @@ function renderPanel() {
     renderPathsPanel(body, pathsCtx);
     return;
   }
+  if (panel === "objects") {
+    renderObjectsPanel(body, pathsCtx);
+    return;
+  }
 
   if (panel === "generate") {
     const presetOptions = [
@@ -3251,7 +3258,7 @@ function renderPanel() {
       </div>
       <div class="tw-section">
         <div class="s2-Section-header"><span data-icon="file-binary"></span> Project</div>
-        <p class="s2-Section-note">The <code>.terrane</code> file is encoded by the repository's project writer (schema v2, envelope 7) and opens in the desktop app. It holds the heightfield, erosion maps, river and road paths, carved-river and road masks, browser mask layers and splat weights; materials, graph, textures and objects are desktop only.</p>
+        <p class="s2-Section-note">The <code>.terrane</code> file is encoded by the repository's project writer (schema v2, envelope 7) and opens in the desktop app. It holds the heightfield, erosion maps, river and road paths, carved-river and road masks, browser mask layers and splat weights; materials, graph and textures are desktop only; mesh objects are saved in the project.</p>
         <div class="tw-btn-row">
           <button class="s2-Button s2-Button--primary s2-Button--S" id="btn-save-project" type="button"><span data-icon="download"></span> Save .terrane</button>
           <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-open-project" type="button"><span data-icon="upload"></span> Open .terrane</button>
@@ -3259,7 +3266,7 @@ function renderPanel() {
         <div class="tw-btn-row">
           <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-copy-stats" type="button"><span data-icon="code"></span> Copy status JSON</button>
         </div>
-        <p class="s2-Section-note">Not in the browser build: still images, general multi-channel EXR (baking masks and splats into Height EXR is supported), glTF import, WASM plugins, material layers and node graph.</p>
+        <p class="s2-Section-note">Mesh objects and CSG (union, subtract, intersect with the heightfield and between objects) run through the shared core in the Objects and CSG panel. Not in the browser build: still images, general multi-channel EXR (baking masks and splats into Height EXR is supported), glTF import, WASM plugins, material layers and node graph.</p>
       </div>
       <div class="tw-section">
         <div class="s2-Section-header"><span data-icon="file-binary"></span> Local save</div>
@@ -3351,6 +3358,7 @@ const LAYER_META = {
   erosion: { title: "Erosion", icon: "zap", line1: "Hydraulic + thermal droplets", line2: "erosion, flow, sediment maps" },
   brush: { title: "Brush", icon: "gear", line1: "Paint height: raise, smooth", line2: "lower, flatten · undoable" },
   paths: { title: "Rivers and roads", icon: "code", line1: "Click, drag and delete paths", line2: "carve · river and road masks" },
+  objects: { title: "Objects and CSG", icon: "file-binary", line1: "Box, cylinder, cone objects", line2: "terrain CSG · mesh CSG" },
   views: { title: "Views and maps", icon: "table", line1: "Terrain, Map and Mesh views", line2: "nine map layers · WebGL 2" },
   masks: { title: "Masks and splat", icon: "table", line1: "Mask generators, ops, splat", line2: "8-bit PNG splat export" },
   export: { title: "Export", icon: "download", line1: "PNG, OBJ, STL, .terrane", line2: "local save slots and .tses" },
@@ -3363,6 +3371,7 @@ function layerDetail(panel) {
   if (panel === "erosion") return s && s.hasMaps ? `maps ready · max ${Number(s.maxErosion).toFixed(3)}` : LAYER_META.erosion.line2;
   if (panel === "brush") return state.lastBrush ? `${state.lastBrush.tool} · ${state.lastBrush.changed_cells} cells changed` : LAYER_META.brush.line2;
   if (panel === "paths") { const p = pathsStatus(); return `${p.rivers.length} river(s) · ${p.roads.length} road(s)`; }
+  if (panel === "objects") { const p = objectsStatus(); return `${p.count} object(s)${p.report ? " · CSG done" : ""}`; }
   if (panel === "views") return `view: ${state.view}${state.view === "map" ? " · " + state.mapKind : ""}`;
   if (panel === "masks") return state.aux.masks.length ? `${state.aux.masks.length} masks · splat ${state.aux.splat ? state.aux.splat.materials.length + " materials" : "not initialized"}` : LAYER_META.masks.line2;
   if (panel === "export") return LAYER_META.export.line2;
@@ -3841,7 +3850,7 @@ function buildStatusBody() {
     <h3>Missing against the desktop app</h3>
     <ul>
       <li>wgpu offscreen renderer (colour render with materials and objects) and the tile render farm.</li>
-      <li>Node graph editor, material layers, colour/albedo stack, textures, pads, protect masks and mesh objects with CSG.</li>
+      <li>Node graph editor, material layers, colour/albedo stack, textures, pads and protect masks.</li>
       <li>Extended erosion processes (fluvial, coastal, wind, glacial, snow, debris), stratification hardness, erosion protection and WASM plugins.</li>
       <li>Still-image render and multi-channel EXR export; glTF import; native file dialogs. Heightfield import covers grayscale PNG, uncompressed EXR, uncompressed single-channel TIFF/GeoTIFF and RAW (raw16/raw32 with width and height); raster export covers 16-bit TIFF/GeoTIFF of height, shaded, colour and normal maps, and OBJ/STL import covers placed mesh objects.</li>
       <li>8192 grid: the browser ceiling is 4096×4096 with 1 undo step (memory plan in <code>web/README.md</code>; 8192×8192 needs about 3,200 MiB and is refused by the plan with a clear message under the 1,024 MiB resident ceiling). One Web Worker runs the core, with no shared-memory threads.</li>
@@ -4091,6 +4100,7 @@ window.__terrane = {
     mapMean: state.mapData ? state.mapData.raster.reduce((a, b) => a + b, 0) / (state.mapData.raster.length || 1) : -1,
     progressLog: state.progressLog ? state.progressLog.slice() : [],
     paths: pathsStatus(),
+    objects: objectsStatus(),
     lastExportBytes: state.lastExportBytes || 0,
     memory: {
       peakWasmBytes: state.memory.peakWasmBytes || 0,

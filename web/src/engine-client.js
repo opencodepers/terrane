@@ -53,6 +53,7 @@ export async function createEngine(workerUrl = new URL("./engine-worker.js", imp
     erodeChunked: (params, onProgress) => callWithProgress("erodeChunked", [params], onProgress),
     brush: (params) => call("brush", params),
     paths: (input) => call("paths", input),
+    objects: (input) => call("objects", input),
     process: (params) => call("process", params),
     map: (name) => call("map", name),
     height: () => call("height"),
