@@ -1412,7 +1412,7 @@ try {
   await spage.waitForFunction(() => [...document.querySelectorAll('[data-slot-card="2"] .tw-lib-tag')].some((e) => e.textContent.trim() === "carry"), null, { timeout: 15000 });
   // Open slot 2 and export it with the library metadata in the header.
   await spage.click('#lib-slot-list [data-lib-action="slot-open"][data-slot="2"]');
-  await libMsg(/Loaded slot 'Island bay'/);
+  await libMsg(/Opened slot 2 'Island bay'/);
   const carryBefore = await sStatus();
   const carrySumBefore = await spage.evaluate(() => window.__terrane.heightSum());
   await spage.click('.tw-rail-btn[data-panel="export"]');
