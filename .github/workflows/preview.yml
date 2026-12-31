@@ -1,0 +1,93 @@
+name: Preview build
+
+# Separate preview channel for approved changes. It never runs on push to main
+# and never deploys to GitHub Pages: GitHub Pages serves one deployment per
+# repository and the stable channel (pages.yml) owns it. This workflow builds
+# the selected change and uploads a preview folder with its own small page
+# (preview/index.html) plus the built app under preview/app/. See
+# docs/DEPLOYMENT.md for how to trigger it and open the artifact.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch, tag or commit to preview"
+        required: true
+        default: "main"
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: preview-${{ github.event.pull_request.number || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  preview:
+    # Approved changes only: a maintainer starts this workflow by hand, or adds
+    # the "preview" label to a pull request.
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'preview'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.event.pull_request.head.sha }}
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.88.0"
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build the WebAssembly core
+        run: cargo build --release --locked -p terrane-web --target wasm32-unknown-unknown
+
+      - name: Install web dependencies
+        working-directory: web
+        run: npm ci --no-audit --no-fund
+
+      - name: Install the pinned Spectrum 2 token generator
+        working-directory: tools/spectrum2
+        run: npm ci --no-audit --no-fund
+
+      - name: Spectrum 2 check
+        run: node web/scripts/check-spectrum2.mjs
+
+      - name: Build the browser app
+        run: node web/scripts/build-web.mjs
+
+      - name: Build the preview folder and its page
+        env:
+          PREVIEW_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.head_ref }}
+          PREVIEW_SHA: ${{ github.event_name == 'workflow_dispatch' && github.sha || github.event.pull_request.head.sha }}
+          PREVIEW_EVENT: ${{ github.event_name }}
+          PREVIEW_PR: ${{ github.event.pull_request.number }}
+          PREVIEW_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: node web/scripts/build-preview.mjs
+
+      - name: Upload preview artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: terrane-preview-${{ github.run_id }}
+          path: web/dist-preview/preview
+          retention-days: 14
+
+      - name: Summary
+        run: |
+          {
+            echo "### Terrane preview build (not stable)"
+            echo
+            echo "- Ref: \`${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.head_ref }}\`"
+            echo "- Commit: \`${{ github.event_name == 'workflow_dispatch' && github.sha || github.event.pull_request.head.sha }}\`"
+            echo "- Artifact: \`terrane-preview-${{ github.run_id }}\` (download it and open \`preview/index.html\`)"
+            echo "- Stable app: https://opencodepers.github.io/terrane/ (untouched; this workflow does not deploy to Pages)"
+          } >> "$GITHUB_STEP_SUMMARY"
