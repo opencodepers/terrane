@@ -2,6 +2,53 @@
 
 ## [Unreleased]
 
+### Added (2026-12-31, v1.7.1 round)
+
+- **Item 1 triage:** 0 open issues and 0 open PRs at round start; v1.7.0 PR
+  comments were bot-only with no human question; new PR bot review comments
+  (Codex failed/usage limit, CodeRabbit no automatic review) answered; main CI
+  run 52925839608 failed once at the known 2-vCPU/SwiftShader 512² `waitStats`
+  timeout and passed on rerun without changing thresholds
+  (`docs/measurements/v1.7.1-item1.md`).
+- **Item 2 swapped (already shipped):** desktop design debt shipped in v1.4.0
+  (PR #5), so item 2 was swapped for browser stratification hardness: wasm
+  `begin_erode` accepts `strata {layers, seed}`, builds core `strata_hardness`
+  and passes it to `erode_thermal_masked` with the mask, refuses strata
+  without thermal and bad layer counts, reports `usedHardness` and `strata`;
+  Erosion panel toggle, layers and seed controls; wasm unit test and browser
+  checks (`docs/measurements/v1.7.1-item2.md`).
+- **Item 3 browser mesh objects and CSG:** wasm `tw_objects` wraps core
+  `csg_terrain_heightfield` and `csg_mesh_objects`; Objects and CSG panel for
+  boxes, cylinders and cones, terrain union/subtract/intersect and mesh CSG
+  into embedded objects, one undo step each, `.terrane`/`.tses` persistence,
+  measured at 512² and 1024² off the main thread
+  (`docs/measurements/v1.7.1-item3.md`).
+- **Item 4 browser pad editing:** `tw_paths` `setPads`/`addPad`/`updatePad`/
+  `removePad` using core flatten and `project_protect_mask`; map overlay click
+  add/drag move/panel edit/remove/undo, `.terrane` and `.tses` round trip
+  (`docs/measurements/v1.7.1-item4.md`).
+- **Item 5 raster and mesh interchange:** core
+  `raster_bytes_with_georef`, wasm TIFF16/GeoTIFF16/32-bit export,
+  `tw_import_mesh` through core `parse_obj`/`parse_stl`, committed fixtures
+  `cube.obj`, `tetra.stl`, `pyramid-ascii.stl`, clear refusals
+  (`docs/measurements/v1.7.1-item5.md`).
+- **Item 6 preview deployment channel:** separate `Preview build` workflow,
+  not-stable page with link to the stable app, artifact
+  `terrane-preview-<run_id>`; workflow_dispatch run 52925840151 success,
+  artifact `terrane-preview-52925840151`; `pages.yml` untouched
+  (`docs/measurements/v1.7.1-item6.md`).
+- **Item 7 docs:** README, `web/README.md`, ROADMAP, CHANGELOG,
+  `docs/DESIGN_AUDIT.md` and `docs/measurements/v1.7.1-item{1..6}.md`.
+
+### Fixed (2026-12-31, v1.7.1 round)
+
+- `check-web.mjs`: objects and pads checks read rendered section headings
+  case-sensitively while CSS renders them uppercase, and the pads check read
+  the panel before the pads re-render; checks now wait and match
+  case-insensitively. Objects checks split the pre-object add controls from the
+  post-object CSG controls and use the structured `lastReport`/`lastMeshReport`.
+  No product threshold changed.
+
 ### Added (2026-12-31, v1.7.0 round)
 
 - **Item 1 triage:** 0 open issues; 88 comments since 2026-12-21 read (86 bot

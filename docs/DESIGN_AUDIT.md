@@ -248,3 +248,25 @@ are unchanged.
 | # | Defect (screen) | Cause | Fix | Evidence |
 |---|---|---|---|---|
 | 1 | 3D viewport went black after a window resize from about 1000 px wide to 1440×900 while the status line still showed the terrain; a 1 px light line crossed the viewport in the black capture | `resizeCanvas()` reassigned `canvas.width`/`height` (clears the WebGL buffer) and set the viewport but did not draw, and the `ResizeObserver`/`window` resize handlers only called it. `.tw-canvas-wrap` used `--s2-gray-1000`, which is white in dark mode, as the backdrop under the canvas | `fitCanvas()` resizes the buffer to `round(CSS size × min(DPR, 2))` and returns whether it changed; `resizeCanvas()` draws one frame when it changed; `draw()` calls `fitCanvas()` directly. `state.draws` and `__terrane.frameNow()` expose the draw count and a no-draw readback. `.tw-canvas-wrap` background changed to static `var(--s2-black)` (matches the dark viewport clear colour in both themes). A 1440×900 DOM probe found no horizontal panel border or gap across the canvas at mid-height | Local headless Chromium SwiftShader: old code readback mean 0, bright 0 after resize; fixed code draws 3 → 4, readback mean 62.68, bright 8,783 at 1x and mean 62.70, bright 8,622 at 2x; buffers 694×767 and 1388×1534 match CSS × DPR. Regression section in `web/scripts/check-web.mjs`; screenshots `docs/measurements/web-resize-before-black-1440.png` and `docs/measurements/web-resize-after-1440.png` (local headless Chromium; CI `web/checks/desktop-resize-1440.png`) |
+
+
+## Browser feature turn, v1.7.1 (2026-12-31)
+
+Item 2 of the v1.7.1 brief (desktop design debt: remaining immediate-mode
+materials, objects, maps and export panels onto S2 primitives; non-ASCII text
+atlas; before/after captures under `assets/`; glyph test failing on the old
+atlas) was already shipped in v1.4.0, PR #5. Its evidence remains the
+`assets/` before/after captures and the `font.rs` glyph test recorded in the
+v1.4.0 design-audit entries above; no desktop UI code changed this round and no
+new desktop captures were taken. Per the round rule, item 2 was swapped for
+browser stratification hardness (`docs/measurements/v1.7.1-item2.md`).
+
+Browser UI added this round: Objects and CSG panel, pads on the paths panel
+and map overlay, stratum hardness controls in the Erosion panel, TIFF16 and
+GeoTIFF16 export buttons and Import OBJ or STL. `src/objects.js` was added to
+the Spectrum 2 scan file list; `node web/scripts/check-spectrum2.mjs` passes.
+The same CI web job still runs the window-resize redraw check and the Erode
+brush undo check after the new sections; both passed. New panels have no
+dedicated workbench screenshot goldens yet; the owner can check them by eye at
+1440 and 390 px in the preview artifact. No hardware GPU/Mac/Safari/Firefox/
+phone check was done here (software rendering only).

@@ -3,6 +3,9 @@
 The browser build of Terrane, live at <https://opencodepers.github.io/terrane/>.
 No install, no account, no server: a static site that runs the repository's own
 `terrane-core` as WebAssembly and draws the terrain and its maps with WebGL.
+Preview builds use `.github/workflows/preview.yml` (`workflow_dispatch`), which
+uploads a `terrane-preview-<run_id>` artifact with a not-stable page and leaves
+the stable Pages deploy untouched; see `docs/DEPLOYMENT.md`.
 
 ## What it is
 
@@ -72,7 +75,12 @@ No install, no account, no server: a static site that runs the repository's own
   `terrane_core::erosion_extra::ProcessParams::apply_masked` for fluvial,
   coastal, wind, glacial, snow and debris with the same mask layer and Protect
   settings, iterations and seed; each run is one undo step and reports in
-  `stats.erosion.process`. Measurements: `docs/measurements/v1.7.0-item5.md`,
+  `stats.erosion.process`. Thermal erosion also takes optional stratification
+  hardness: the Erosion panel sends `strata {layers, seed}`, wasm builds core
+  `strata_hardness` and passes it to `erode_thermal_masked` together with the
+  mask; the report adds `usedHardness` and `strata`, strata without thermal is
+  refused, and bad layer counts are refused by the core. Measurements:
+  `docs/measurements/v1.7.1-item2.md`, `docs/measurements/v1.7.0-item5.md`,
   `docs/measurements/v1.7.0-item2.md`.
 - **Brush:** raise, lower, smooth, flatten and Erode (deterministic local
   erosion simulation writing the erosion and deposition maps) with radius and
@@ -96,7 +104,19 @@ No install, no account, no server: a static site that runs the repository's own
   fill slope and crown. Carving runs `terrane-core` `carve_rivers` /
   `carve_roads` as one undoable edit and stores the carved-river and road
   masks, shown in the Map view. Paths and parameters are saved in the
-  `.terrane` project and restored on open.
+  `.terrane` project and restored on open. Pads are edited on the map with
+  `Edit paths` → Pads: click adds a pad and flattens it with core
+  `flatten_pads`, drag moves and re-flattens, the panel edits radius, falloff
+  and target height, remove and undo are one step each; pads live in
+  `project.pads`, join `project_protect_mask` for erosion Protect and survive
+  `.terrane` and `.tses` (`docs/measurements/v1.7.1-item4.md`).
+- **Mesh objects and CSG:** the Objects and CSG panel adds boxes, cylinders
+  and cones through the worker; core `csg_terrain_heightfield` runs union,
+  subtract and intersect with the heightfield, and core `csg_mesh_objects` runs
+  union, subtract and intersect between two objects into a new embedded object.
+  Each action is one undo step, reports cell/triangle counts, and objects are
+  saved in `.terrane`, `.tses` and local slots
+  (`docs/measurements/v1.7.1-item3.md`).
 - **Project library:** folders and tags over the named local save slots;
   search by name or tag, filter by folder or exact tag, rename a slot, move it
   between folders, delete inside a folder, create/rename/delete folders (slots
@@ -127,7 +147,13 @@ No install, no account, no server: a static site that runs the repository's own
   refused with the breakdown when it would cross the ceiling. glTF and GLB
   scene export uses the shared `terrane_core::gltf::export_scene_bytes` path
   with the mesh vertex budget (terrain mesh, material maps, splat layers when
-  present).
+  present). Height TIFF16 and GeoTIFF16 exports use the shared
+  `terrane_core::interchange::raster_bytes_with_georef` writer; GeoTIFF carries
+  `GeoKeyDirectoryTag` 34735 and reads back through the Generate panel
+  (`docs/measurements/v1.7.1-item5.md`). Import OBJ or STL reads a mesh file
+  through core `parse_obj` / `parse_stl` and `validate_objects` (64 MiB cap,
+  one undo step, unique name from the file stem) and refuses other formats
+  clearly.
 - **Import heightmap:** the Generate panel imports a heightfield through the
   shared `terrane-core::interchange` readers: 16-bit or 8-bit grayscale PNG
   (samples 0–65535 map to 0–1), uncompressed single-channel OpenEXR (half or
@@ -455,28 +481,30 @@ ceiling; 8192×8192 stays closed.
 
 Plainly: this browser build does not do the desktop's wgpu offscreen renderer
 and tile farm, node graph editor, material layers, colour stacks, textures,
-pad editing (stored pads do enter the protect mask), mesh objects with CSG,
-plugins, TIFF/GeoTIFF/RAW raster export, OBJ/STL/glTF import, native file
-dialogs, prompt plans, CLI or MCP server, grids above 4096×4096 (8192×8192 is
-refused by the memory plan), wasm threads, or local saves synced between
-browsers or devices (named slots with folders and tags, and `.tses`
+plugins, GPU erosion, 32-bit TIFF/GeoTIFF and RAW raster export, glTF import,
+native file dialogs, prompt plans, CLI or MCP server, grids above 4096×4096
+(8192×8192 is refused by the memory plan), wasm threads, or local saves synced
+between browsers or devices (named slots with folders and tags, and `.tses`
 export/import files with library metadata exist in this browser only).
 
 - The wgpu offscreen renderer (colour render with materials and objects) and
   the tile render farm.
-- The node graph editor; material layers, colour/albedo stack, textures, pad
-  editing and mesh objects with CSG. Masks and splat maps are saved in
-  `.terrane` (envelope 7), `.tses` (version 3) and local slots; carved-river
-  and road masks persist in `.terrane`.
-- Stratification hardness, GPU erosion and WASM plugins (extended processes
-  fluvial, coastal, wind, glacial, snow and debris now run in the browser with
-  mask layers and protect masks; `docs/measurements/v1.7.0-item2.md`).
-- TIFF/GeoTIFF/RAW raster export, still-image and multi-channel EXR export;
-  OBJ/STL/glTF import; native file dialogs; the prompt-to-heightmap plans; the
+- The node graph editor; material layers, colour/albedo stack and textures.
+  Masks, splat maps, mesh objects and pads are saved in `.terrane` (envelope 7),
+  `.tses` (version 3) and local slots; carved-river, road and pad protect
+  paths persist in `.terrane`.
+- GPU erosion and WASM plugins (stratification hardness and extended processes
+  fluvial, coastal, wind, glacial, snow and debris run in the browser with
+  mask layers and protect masks; `docs/measurements/v1.7.1-item2.md`,
+  `docs/measurements/v1.7.0-item2.md`).
+- 32-bit TIFF/GeoTIFF and RAW raster export, still-image and multi-channel EXR
+  export; glTF import; native file dialogs; the prompt-to-heightmap plans; the
   CLI and MCP server. The browser writes 16-bit grayscale PNG, uncompressed
-  half-float OpenEXR, glTF and GLB and imports grayscale PNG (8/16-bit),
-  uncompressed single-channel EXR, uncompressed single-channel TIFF/GeoTIFF
-  and RAW (raw16/raw32 with width and height) through the Generate panel.
+  half-float OpenEXR, TIFF16, GeoTIFF16, glTF and GLB, imports grayscale PNG
+  (8/16-bit), uncompressed single-channel EXR, uncompressed single-channel
+  TIFF/GeoTIFF and RAW (raw16/raw32 with width and height), and imports OBJ
+  and STL meshes as objects through the Generate panel's Import OBJ or STL
+  button.
 - Grids larger than 4096×4096 (the desktop app handles 8192×8192). The memory
   plan above prices 8192×8192 at 3,200 MiB resident (above the 1,024 MiB
   ceiling) and refuses it before allocation; 4096×4096 fits with 1 undo step
