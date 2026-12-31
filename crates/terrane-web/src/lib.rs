@@ -4655,7 +4655,12 @@ mod tests {
         // Colour has no 16-bit grayscale form; unknown formats are refused.
         send(r#"{"format":"png16","map":"colour"}"#);
         assert_eq!(tw_export_raster(), 1);
+        // 32-bit float TIFF is supported since the v1.7.1 interchange item.
         send(r#"{"format":"tiff32","map":"height"}"#);
+        assert_eq!(tw_export_raster(), 0, "{}", message());
+        let tiff32 = with_state(|s| Ok(s.output.clone())).unwrap();
+        assert!(tiff32.starts_with(b"II*\0") || tiff32.starts_with(b"MM\0*"));
+        send(r#"{"format":"png8","map":"height"}"#);
         assert_eq!(tw_export_raster(), 1);
     }
 
