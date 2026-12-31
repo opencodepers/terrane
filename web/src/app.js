@@ -68,6 +68,9 @@ const state = {
     talusAngleDeg: 36,
     thermalIterations: 12,
     thermalRate: 0.35,
+    strata: false,
+    strataLayers: 8,
+    strataSeed: 1,
     mask: "",
     protect: false,
     protectMargin: 0,
@@ -2004,6 +2007,13 @@ async function doErode(overrides) {
   if (e.useThermal) {
     params.thermal = { talusAngleDeg: e.talusAngleDeg, iterations: e.thermalIterations, rate: e.thermalRate };
   }
+  if (e.strata) {
+    if (!e.useThermal) {
+      setMessage("Strata hardness needs thermal erosion: turn Thermal on or Strata off", true);
+      return null;
+    }
+    params.strata = { layers: e.strataLayers, seed: e.strataSeed };
+  }
   if (e.mask) params.mask = e.mask;
   if (e.protect) params.protect = { rivers: true, roads: true, marginM: e.protectMargin, featherM: e.protectFeather };
   state.progressLog = [];
@@ -2021,7 +2031,8 @@ async function doErode(overrides) {
     const maskBits = [];
     if (em.maskLayer) maskBits.push(`mask '${em.maskLayer}'`);
     if (em.protect) maskBits.push("protect mask");
-    setMessage(`Erosion done in ${state.lastMs.toFixed(0)} ms: ${hyd.droplets.toLocaleString("en-US")} droplets, max erosion ${Number(stats.maxErosion).toFixed(4)}${th ? `, thermal ${th.iterations} iterations` : ""}${maskBits.length ? `, applied ${maskBits.join(" + ")}` : ""}`);
+    const strataBit = em.usedHardness && em.strata ? `, strata hardness ${em.strata.layers} layers (seed ${em.strata.seed})` : "";
+    setMessage(`Erosion done in ${state.lastMs.toFixed(0)} ms: ${hyd.droplets.toLocaleString("en-US")} droplets, max erosion ${Number(stats.maxErosion).toFixed(4)}${th ? `, thermal ${th.iterations} iterations` : ""}${strataBit}${maskBits.length ? `, applied ${maskBits.join(" + ")}` : ""}`);
     if (state.panel === "erosion") renderPanel();
   }
   return stats;
@@ -2189,6 +2200,10 @@ function updateErosionReport() {
   const lines = [];
   if (h) lines.push(`hydraulic: ${h.waves} waves, ${h.eroded_cells} eroded cells, ${h.deposited_cells} deposited cells, max erosion ${Number(h.max_erosion).toFixed(4)}, max deposition ${Number(h.max_deposition).toFixed(4)}`);
   if (t) lines.push(`thermal: ${t.iterations} iterations, ${t.moved_cells} cells moved, max change ${Number(t.max_change).toFixed(5)}`);
+  if (state.lastErosion.usedHardness) {
+    const st = state.lastErosion.strata || {};
+    lines.push(`strata hardness: used, ${st.layers ?? "?"} layers, seed ${st.seed ?? "?"}`);
+  }
   box.hidden = false;
   box.innerHTML = `<strong>Last run (${state.lastMs.toFixed(0)} ms)</strong><br>${lines.map(esc).join("<br>")}`;
 }
@@ -3068,11 +3083,14 @@ function renderPanel() {
         ${rowRange("ero-talus", "Talus angle (deg)", e.talusAngleDeg, 20, 60, 1, "slope limit", 0)}
         ${rowRange("ero-titer", "Iterations", e.thermalIterations, 1, 100, 1, "", 0)}
         ${rowRange("ero-trate", "Rate", e.thermalRate, 0.05, 0.9, 0.05)}
+        <div class="s2-Field-row tw-row-toggle"><label for="ero-strata">Strata hardness for thermal erosion</label><input class="s2-Switch" type="checkbox" id="ero-strata"${e.strata ? " checked" : ""}></div>
+        ${rowRange("ero-strata-layers", "Strata layers", e.strataLayers, 1, 64, 1, "core strata_hardness", 0)}
+        ${rowRange("ero-strata-seed", "Strata seed", e.strataSeed, 1, 9999, 1, "deterministic", 0)}
         <div class="tw-btn-row">
           <button class="s2-Button s2-Button--primary s2-Button--S" id="btn-erode" type="button"><span data-icon="zap"></span> Apply erosion</button>
         </div>
         <div class="s2-InlineAlert tw-info-box" id="erosion-report" hidden></div>
-        <p class="s2-Section-note">Desktop only: stratification hardness and GPU erosion.</p>
+        <p class="s2-Section-note">Strata hardness builds the core <code>strata_hardness</code> map and passes it to <code>erode_thermal_masked</code>; it needs thermal erosion. GPU erosion is desktop only.</p>
       </div>`;
     bindRange("ero-droplets", e, "droplets");
     bindRange("ero-capacity", e, "capacity");
@@ -3089,6 +3107,9 @@ function renderPanel() {
     bindRange("ero-talus", e, "talusAngleDeg");
     bindRange("ero-titer", e, "thermalIterations");
     bindRange("ero-trate", e, "thermalRate");
+    bindRange("ero-strata-layers", e, "strataLayers", 0);
+    bindRange("ero-strata-seed", e, "strataSeed", 0);
+    $("ero-strata").addEventListener("change", (ev) => { e.strata = ev.target.checked; });
     $("ero-thermal").addEventListener("change", (ev) => { e.useThermal = ev.target.checked; });
     $("ero-mask").addEventListener("change", (ev) => { e.mask = ev.target.value; });
     $("ero-protect").addEventListener("change", (ev) => { e.protect = ev.target.checked; });
@@ -3791,7 +3812,7 @@ function buildStatusBody() {
     <ul>
       <li>wgpu offscreen renderer (colour render with materials and objects) and the tile render farm.</li>
       <li>Node graph editor, material layers, colour/albedo stack, textures, pads, protect masks and mesh objects with CSG.</li>
-      <li>Extended erosion processes (fluvial, coastal, wind, glacial, snow, debris), stratification hardness, erosion protection and WASM plugins.</li>
+      <li>Extended erosion processes (fluvial, coastal, wind, glacial, snow, debris), erosion protection and WASM plugins.</li>
       <li>Still-image render, raster (TIFF/GeoTIFF) export and multi-channel EXR export; OBJ/STL/glTF import; native file dialogs. Heightfield import covers grayscale PNG, uncompressed EXR, uncompressed single-channel TIFF/GeoTIFF and RAW (raw16/raw32 with width and height).</li>
       <li>8192 grid: the browser ceiling is 4096×4096 with 1 undo step (memory plan in <code>web/README.md</code>; 8192×8192 needs about 3,200 MiB and is refused by the plan with a clear message under the 1,024 MiB resident ceiling). One Web Worker runs the core, with no shared-memory threads.</li>
       <li>Local saves synced between browsers or devices: folders, tags, search and filter work over the named slots in this browser profile, with <code>.tses</code> export/import for moving a session; slots, folders and tags stay in one browser profile. Importing a bad file shows an error and keeps the current terrain.</li>
@@ -4039,6 +4060,7 @@ window.__terrane = {
     mapW: state.mapData ? state.mapData.width : 0,
     mapMean: state.mapData ? state.mapData.raster.reduce((a, b) => a + b, 0) / (state.mapData.raster.length || 1) : -1,
     progressLog: state.progressLog ? state.progressLog.slice() : [],
+    lastErosion: state.lastErosion || null,
     paths: pathsStatus(),
     lastExportBytes: state.lastExportBytes || 0,
     memory: {

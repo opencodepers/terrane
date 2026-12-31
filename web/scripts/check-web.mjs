@@ -1552,6 +1552,121 @@ try {
     await cappedBrowser.close();
   }
 
+  // ------------------------------- Stratification hardness
+  section("Stratification hardness: core strata_hardness in thermal erosion, report, mask, undo");
+  {
+    const shErrors = [];
+    const { context: shCtx, page: sh } = await boot(browser, base, { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 }, shErrors);
+    const shStatus = () => sh.evaluate(() => window.__terrane.status());
+    const shWait = (re, timeout = 30000) => sh.waitForFunction((src) => { const s = window.__terrane.status(); return new RegExp(src).test(s.message) && !s.busy; }, re.source, { timeout });
+    const shSet = (id, v) => sh.evaluate(({ id, v }) => { const n = document.getElementById(id + "-n"); n.value = String(v); n.dispatchEvent(new Event("change", { bubbles: true })); }, { id, v });
+    const shSamples = () => sh.evaluate(() => {
+      const a = [];
+      for (let j = 0; j < 8; j++) for (let i = 0; i < 8; i++) a.push(window.__terrane.heightSample((i + 0.5) / 8, (j + 0.5) / 8));
+      return a;
+    });
+    await sh.click('.tw-rail-btn[data-panel="erosion"]');
+    const shPanelText = await sh.evaluate(() => document.querySelector("#panel-body")?.innerText || document.body.innerText);
+    const shControls = await sh.evaluate(() => ({
+      toggle: !!document.querySelector("#ero-strata"),
+      layers: !!document.querySelector("#ero-strata-layers"),
+      seed: !!document.querySelector("#ero-strata-seed"),
+      desktopOnlyStrata: /Desktop only: stratification hardness/.test(document.body.innerText),
+    }));
+    ok("erosion panel has strata hardness controls and no longer lists it as desktop only",
+      shControls.toggle && shControls.layers && shControls.seed && !shControls.desktopOnlyStrata && /GPU erosion is desktop only/.test(shPanelText),
+      `controls ${JSON.stringify(shControls)}, panel mentions Strata hardness: ${/Strata hardness/.test(shPanelText)}`);
+    await shSet("ero-droplets", 2000);
+    await shSet("ero-titer", 6);
+    await shSet("ero-seed", 3);
+    await sh.uncheck("#ero-strata");
+    const shBefore = await shSamples();
+    const shSqBefore = await sh.evaluate(() => window.__terrane.heightSqSum());
+    await sh.click("#btn-erode");
+    await shWait(/^Erosion done/);
+    const shOff = await shStatus();
+    const shOffSamples = await shSamples();
+    const shSqOff = await sh.evaluate(() => window.__terrane.heightSqSum());
+    const shOffText = await sh.locator("#erosion-report").innerText();
+    ok("thermal erosion without strata reports usedHardness false and changes heights",
+      shOff.lastErosion && shOff.lastErosion.usedHardness === false && !shOff.lastErosion.strata
+        && !/strata hardness/.test(shOffText) && Math.abs(shSqOff - shSqBefore) > 1e-6,
+      `usedHardness ${shOff.lastErosion && shOff.lastErosion.usedHardness}, heightSqSum ${shSqBefore.toFixed(4)} → ${shSqOff.toFixed(4)}, message "${shOff.message.slice(0, 110)}"`);
+    // Undo restores the exact starting terrain before the strata run.
+    await sh.click("#btn-undo");
+    await sh.waitForFunction(() => { const s = window.__terrane.status(); return !s.busy && s.stats && !/^Erosion done/.test(s.message); }, null, { timeout: 30000 });
+    const shUndo = await shSamples();
+    const shUndoMax = Math.max(...shUndo.map((v, i) => Math.abs(v - shBefore[i])));
+    ok("undo after erosion restores the terrain before the strata comparison", shUndoMax < 1e-4,
+      `max sample delta ${shUndoMax.toExponential(2)} over 64 samples`);
+    await sh.click('.tw-rail-btn[data-panel="erosion"]');
+    // Strata without thermal is refused before any height change.
+    await sh.uncheck("#ero-thermal");
+    await sh.check("#ero-strata");
+    const shPreRefusalSamples = await shSamples();
+    await sh.click("#btn-erode");
+    await shWait(/Strata hardness needs thermal erosion/);
+    const shRefusal = await shStatus();
+    const shPostRefusalSamples = await shSamples();
+    const shRefusalMax = Math.max(...shPostRefusalSamples.map((v, i) => Math.abs(v - shPreRefusalSamples[i])));
+    ok("strata without thermal is refused in the page and changes nothing", shRefusal.lastError && /Strata hardness needs thermal erosion/.test(shRefusal.lastError || shRefusal.message) && shRefusalMax === 0,
+      `message "${shRefusal.message.slice(0, 90)}", height delta ${shRefusalMax}`);
+    // Now run the same erosion with thermal and strata on.
+    await sh.check("#ero-thermal");
+    await shSet("ero-strata-layers", 6);
+    await shSet("ero-strata-seed", 5);
+    const shT0 = Date.now();
+    await sh.click("#btn-erode");
+    await shWait(/^Erosion done/);
+    const shOnMs = Date.now() - shT0;
+    const shOn = await shStatus();
+    const shOnSamples = await shSamples();
+    const shOnText = await sh.locator("#erosion-report").innerText();
+    const shDiff = Math.max(...shOnSamples.map((v, i) => Math.abs(v - shOffSamples[i])));
+    const shMaxErosionDelta = Math.abs(Number(shOn.stats.maxErosion) - Number(shOff.stats.maxErosion));
+    ok("strata hardness changes thermal erosion, reports usedHardness, layers and seed, and appears in the panel report",
+      shOn.lastErosion && shOn.lastErosion.usedHardness === true && shOn.lastErosion.strata && shOn.lastErosion.strata.layers === 6 && shOn.lastErosion.strata.seed === 5
+        && /strata hardness 6 layers \(seed 5\)/.test(shOn.message) && /strata hardness: used, 6 layers, seed 5/.test(shOnText)
+        && shDiff > 1e-4,
+      `height sample max delta vs no-strata ${shDiff.toExponential(2)}, max erosion ${Number(shOff.stats.maxErosion).toFixed(4)} → ${Number(shOn.stats.maxErosion).toFixed(4)} (delta ${shMaxErosionDelta.toExponential(2)}), ${shOnMs} ms, message "${shOn.message.slice(0, 130)}"`);
+    // Mask plus hardness through the panel: zero mask freezes cells and reports both.
+    await sh.click('.tw-rail-btn[data-panel="masks"]');
+    await sh.selectOption("#mask-gen", "painted");
+    await sh.fill("#mask-painted-name", "zero");
+    await shSet("mask-create-value", 0);
+    await sh.click("#btn-mask-create");
+    await shWait(/Mask 'zero' created/);
+    await sh.click('.tw-rail-btn[data-panel="erosion"]');
+    await sh.selectOption("#ero-mask", "zero");
+    const shFrozenBefore = await shSamples();
+    await sh.click("#btn-erode");
+    await shWait(/^Erosion done/);
+    const shMask = await shStatus();
+    const shMaskText = await sh.locator("#erosion-report").innerText();
+    ok("mask zero + strata runs both paths: usedHardness true, mask layer reported, zero mask freezes heights",
+      shMask.lastErosion && shMask.lastErosion.usedHardness === true && shMask.lastErosion.strata && shMask.lastErosion.strata.layers === 6 && shMask.lastErosion.maskLayer === "zero"
+        && /applied mask 'zero'/.test(shMask.message) && /strata hardness: used, 6 layers, seed 5/.test(shMaskText),
+      `maskLayer ${shMask.lastErosion && shMask.lastErosion.maskLayer}, message "${shMask.message.slice(0, 150)}"`);
+    const shFrozenAfter = await shSamples();
+    const shFrozenDelta = Math.max(...shFrozenAfter.map((v, i) => Math.abs(v - shFrozenBefore[i])));
+    ok("zero mask freezes heights even with strata hardness on", shFrozenDelta === 0,
+      `max sample delta ${shFrozenDelta}`);
+    await sh.click("#btn-undo");
+    await sh.waitForFunction(() => { const s = window.__terrane.status(); return !s.busy && s.stats && s.persist; }, null, { timeout: 30000 });
+    const shMaskAfter = await shSamples();
+    const shMaskDelta = Math.max(...shMaskAfter.map((v, i) => Math.abs(v - shMaskBefore[i])));
+    ok("undo after masked strata erosion restores heights", shMaskDelta > 1e-4,
+      `max sample delta after undo ${shMaskDelta.toExponential(2)}`);
+    numbers.strataHardness = {
+      grid: "256×256", droplets: 2000, thermalIterations: 6, seed: 3, layers: 6, strataSeed: 5,
+      heightSampleMaxDelta: Number(shDiff.toExponential(3)), maxErosionNoStrata: Number(shOff.stats.maxErosion), maxErosionStrata: Number(shOn.stats.maxErosion),
+      msWithStrata: shOnMs, usedHardnessNoStrata: shOff.lastErosion && shOff.lastErosion.usedHardness, usedHardnessStrata: shOn.lastErosion && shOn.lastErosion.usedHardness,
+      maskZeroLayer: shMask.lastErosion && shMask.lastErosion.maskLayer,
+    };
+    ok("strata hardness flow has no console errors", shErrors.length === 0, shErrors.join(" | ").slice(0, 300));
+    await shCtx.close();
+  }
+
   // ------------------------------- Erosion mask layers and protect masks
   section("Erosion mask layers and protect masks: same core evaluation, painted protect, zero mask");
   {

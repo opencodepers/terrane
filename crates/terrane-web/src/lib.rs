@@ -139,6 +139,10 @@ struct State {
     erosion_thermal: Option<erosion::ThermalParams>,
     /// Combined mask (mask layer * (1 - protect)) for the active erosion run.
     erosion_mask: Option<Vec<f32>>,
+    /// Strata hardness map (core `strata_hardness`) for the active thermal run.
+    erosion_hardness: Option<Vec<f32>>,
+    /// `(layers, seed)` used for `erosion_hardness`, for the report.
+    erosion_strata: Option<(u32, u64)>,
     erosion_reports: serde_json::Map<String, Value>,
     stage: Option<SessionStage>,
     stage_target: Option<(String, usize)>,
@@ -167,6 +171,8 @@ impl State {
             erosion_run: None,
             erosion_thermal: None,
             erosion_mask: None,
+            erosion_hardness: None,
+            erosion_strata: None,
             erosion_reports: serde_json::Map::new(),
             stage: None,
             stage_target: None,
@@ -595,6 +601,43 @@ fn begin_erode(state: &mut State, input: &Value) -> Result<Value, String> {
         )?;
     }
     let (mask, mask_layer, protect_used) = build_erosion_mask(state, input)?;
+    // Optional stratification hardness for thermal erosion: the same core
+    // `strata_hardness` map the desktop node graph uses, passed to
+    // `erode_thermal_masked` as the per-cell hardness argument.
+    let mut hardness: Option<Vec<f32>> = None;
+    let mut strata_info: Option<(u32, u64)> = None;
+    if let Some(sv) = input.get("strata").filter(|v| !v.is_null()) {
+        if !sv.is_object() {
+            return Err(
+                "strata hardness must be an object like {\"layers\":8,\"seed\":1}".to_string(),
+            );
+        }
+        if thermal.is_none() {
+            return Err(
+                "strata hardness applies to thermal erosion: enable thermal settings or omit strata"
+                    .to_string(),
+            );
+        }
+        let layers = u32_of(sv, "layers", 8);
+        let seed = u64_of(sv, "seed", 1);
+        let cells = state.height().cells();
+        let peak = resident_peak_for_grid(cells, state.last_export_bytes) + cells * 4;
+        if peak > GRID_BUDGET_BYTES {
+            return Err(format!(
+                "strata hardness refused: about {} MiB resident ({} MiB terrain + undo at {cells} cells, {} MiB session copy, {} MiB last export buffer, {} MiB hardness map), above the {} MiB browser budget. The current terrain is unchanged.",
+                peak >> 20,
+                (cells * 24 * (1 + undo_limit_for_cells(cells))) >> 20,
+                SESSION_COPY_BYTES >> 20,
+                state.last_export_bytes >> 20,
+                (cells * 4) >> 20,
+                GRID_BUDGET_BYTES >> 20
+            ));
+        }
+        let h = erosion::strata_hardness(state.height(), layers, seed)
+            .map_err(|e| format!("strata hardness failed: {e}"))?;
+        hardness = Some(h);
+        strata_info = Some((layers, seed));
+    }
     let run = match &hydraulic {
         Some(params) => Some(
             erosion::HydraulicErosion::new(&state.project.heightfield, params, mask.as_deref())
@@ -606,6 +649,8 @@ fn begin_erode(state: &mut State, input: &Value) -> Result<Value, String> {
     state.erosion_run = run;
     state.erosion_thermal = thermal;
     state.erosion_mask = mask;
+    state.erosion_hardness = hardness;
+    state.erosion_strata = strata_info;
     state.erosion_reports = serde_json::Map::new();
     state.erosion_reports.insert(
         "maskLayer".to_string(),
@@ -617,6 +662,16 @@ fn begin_erode(state: &mut State, input: &Value) -> Result<Value, String> {
     state
         .erosion_reports
         .insert("protect".to_string(), Value::Bool(protect_used));
+    state.erosion_reports.insert(
+        "usedHardness".to_string(),
+        Value::Bool(state.erosion_hardness.is_some()),
+    );
+    if let Some((layers, seed)) = strata_info {
+        state.erosion_reports.insert(
+            "strata".to_string(),
+            json!({"enabled": true, "layers": layers, "seed": seed}),
+        );
+    }
     Ok(erosion_progress(state))
 }
 
@@ -641,6 +696,8 @@ fn finish_erode(state: &mut State) -> Result<Value, String> {
     let run = state.erosion_run.take();
     let thermal = state.erosion_thermal.take();
     let mask = state.erosion_mask.take();
+    let hardness = state.erosion_hardness.take();
+    state.erosion_strata = None;
     if run.is_none() && thermal.is_none() {
         return Err("no erosion run is active; call erode begin first".to_string());
     }
@@ -664,7 +721,7 @@ fn finish_erode(state: &mut State) -> Result<Value, String> {
         let report = erosion::erode_thermal_masked(
             &mut state.project.heightfield,
             params,
-            None,
+            hardness.as_deref(),
             mask.as_deref(),
         )
         .map_err(|e| format!("thermal erosion failed: {e}"))?;
@@ -2670,6 +2727,8 @@ pub extern "C" fn tw_session_commit() -> u32 {
         s.erosion_run = None;
         s.erosion_thermal = None;
         s.erosion_mask = None;
+        s.erosion_hardness = None;
+        s.erosion_strata = None;
         s.erosion_reports = serde_json::Map::new();
         s.ready = true;
         s.message = format!(
@@ -2759,6 +2818,8 @@ pub extern "C" fn tw_session_load() -> u32 {
         s.erosion_run = None;
         s.erosion_thermal = None;
         s.erosion_mask = None;
+        s.erosion_hardness = None;
+        s.erosion_strata = None;
         s.erosion_reports = serde_json::Map::new();
         s.ready = true;
         s.message = format!(
@@ -5196,5 +5257,93 @@ mod tests {
         assert!(msg.contains("baked height export refused"), "{msg}");
         assert!(msg.contains("Nothing was allocated"), "{msg}");
         assert_eq!(with_state(|s| Ok(s.output.clone())).unwrap(), previous);
+    }
+
+    #[test]
+    fn strata_hardness_changes_thermal_erosion_respects_mask_and_refuses_bad_input() {
+        let _guard = lock_tests();
+        let thermal = r#"{"talusAngleDeg":36,"iterations":10,"rate":0.35}"#;
+        send(r#"{"preset":"alpine","size":128,"seed":21,"name":"Strata"}"#);
+        assert_eq!(tw_new(), 0);
+        let base = with_state(|s| Ok(s.height().data.clone())).unwrap();
+
+        send(&format!("{{\"thermal\":{thermal}}}"));
+        assert_eq!(tw_erode(), 0, "{}", message());
+        let no_strata = with_state(|s| Ok(s.height().data.clone())).unwrap();
+        let st = out();
+        assert_eq!(st["erosion"]["usedHardness"], false);
+        assert!(st["erosion"].get("strata").is_none());
+        assert_ne!(no_strata, base, "thermal erosion changes the terrain");
+
+        send(r#"{"preset":"alpine","size":128,"seed":21,"name":"Strata"}"#);
+        assert_eq!(tw_new(), 0);
+        send(&format!(
+            "{{\"thermal\":{thermal},\"strata\":{{\"layers\":8,\"seed\":3}}}}"
+        ));
+        assert_eq!(tw_erode(), 0, "{}", message());
+        let with_strata = with_state(|s| Ok(s.height().data.clone())).unwrap();
+        let st = out();
+        assert_eq!(st["erosion"]["usedHardness"], true);
+        assert_eq!(st["erosion"]["strata"]["layers"], 8);
+        assert_eq!(st["erosion"]["strata"]["seed"], 3);
+        assert_eq!(st["erosion"]["thermal"]["iterations"], 10);
+        assert_ne!(
+            with_strata, no_strata,
+            "hardness changes the thermal result"
+        );
+        let diff = with_strata
+            .iter()
+            .zip(no_strata.iter())
+            .filter(|(a, b)| (*a - *b).abs() > 1e-6)
+            .count();
+        assert!(diff > 0, "cells differ");
+
+        assert_eq!(tw_undo(), 0);
+        assert_eq!(with_state(|s| Ok(s.height().data.clone())).unwrap(), base);
+
+        send(r#"{"action":"create","name":"zero","value":0.0}"#);
+        assert_eq!(tw_mask(), 0, "{}", message());
+        send(&format!(
+            "{{\"thermal\":{thermal},\"mask\":\"zero\",\"strata\":{{\"layers\":4,\"seed\":9}}}}"
+        ));
+        assert_eq!(tw_erode(), 0, "{}", message());
+        let frozen = with_state(|s| Ok(s.height().data.clone())).unwrap();
+        let st = out();
+        assert_eq!(st["erosion"]["usedHardness"], true);
+        assert_eq!(st["erosion"]["maskLayer"], "zero");
+        assert_eq!(frozen, base, "zero mask freezes cells even with hardness");
+        assert_eq!(tw_undo(), 0);
+
+        send(&format!(
+            "{{\"thermal\":{thermal},\"strata\":{{\"layers\":0,\"seed\":1}}}}"
+        ));
+        assert_eq!(tw_erode(), 1);
+        assert!(
+            message().contains("strata layers must be between 1 and 512"),
+            "{}",
+            message()
+        );
+        send(r#"{"hydraulic":{"droplets":100,"seed":1},"strata":{"layers":4,"seed":1}}"#);
+        assert_eq!(tw_erode(), 1);
+        assert!(
+            message().contains("strata hardness applies to thermal erosion"),
+            "{}",
+            message()
+        );
+        assert_eq!(
+            with_state(|s| Ok(s.height().data.clone())).unwrap(),
+            base,
+            "refusals leave terrain intact"
+        );
+
+        send(&format!(
+            "{{\"thermal\":{thermal},\"strata\":{{\"layers\":6,\"seed\":2}}}}"
+        ));
+        assert_eq!(tw_erode_begin(), 0, "{}", message());
+        assert_eq!(tw_erode_finish(), 0, "{}", message());
+        let st = out();
+        assert_eq!(st["erosion"]["usedHardness"], true);
+        assert_eq!(st["erosion"]["strata"]["layers"], 6);
+        assert_eq!(st["erosion"]["strata"]["seed"], 2);
     }
 }
