@@ -130,6 +130,12 @@ export async function loadEngine(url) {
       call(ex.tw_export_mesh());
       return outputBytes();
     },
+    // Full scene as glTF (self-contained JSON) or GLB bytes: { format, maxVertices }.
+    exportScene(spec) {
+      writeInput(JSON.stringify(spec));
+      call(ex.tw_export_scene());
+      return outputBytes();
+    },
     saveProject() {
       writeInput("");
       call(ex.tw_save_project());
@@ -142,6 +148,17 @@ export async function loadEngine(url) {
     // single-channel OpenEXR heightmap; returns the core stats JSON.
     importHeightmap(bytes) {
       return jsonCall(ex.tw_import_heightmap, bytes);
+    },
+    // Heightmap import with a format header: PNG, EXR, TIFF and GeoTIFF are
+    // detected from the bytes; RAW uses { format: "raw16" | "raw32", width, height }.
+    // Layout: 4-byte little-endian JSON header length, JSON header, file bytes.
+    importHeightmapEx(bytes, spec) {
+      const header = encoder.encode(JSON.stringify(spec || {}));
+      const packed = new Uint8Array(4 + header.length + bytes.length);
+      new DataView(packed.buffer).setUint32(0, header.length, true);
+      packed.set(header, 4);
+      packed.set(bytes, 4 + header.length);
+      return jsonCall(ex.tw_import_heightmap_ex, packed);
     },
     sessionSave() {
       writeInput("");

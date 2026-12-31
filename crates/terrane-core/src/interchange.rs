@@ -614,9 +614,344 @@ pub fn import_heightfield_bytes(bytes: &[u8]) -> Result<Heightfield> {
     if bytes.starts_with(&[0x76, 0x2F, 0x31, 0x01]) {
         return import_exr_heightfield(bytes);
     }
+    if is_tiff_bytes(bytes) {
+        return import_tiff_heightfield(bytes).map(|(hf, _)| hf);
+    }
     Err(TerraneError::Invalid(
-        "unrecognized heightfield file: expected a PNG (16-bit or 8-bit grayscale) or an uncompressed OpenEXR written by Terrane".to_string(),
+        "unrecognized heightfield file: expected PNG, EXR, uncompressed TIFF or GeoTIFF; RAW needs a width, height and raw16/raw32".to_string(),
     ))
+}
+
+/// True when the bytes start with a classic TIFF header (`II*\0` or `MM\0*`).
+pub fn is_tiff_bytes(bytes: &[u8]) -> bool {
+    bytes.len() >= 8
+        && ((bytes[0] == b'I' && bytes[1] == b'I' && bytes[2] == 42 && bytes[3] == 0)
+            || (bytes[0] == b'M' && bytes[1] == b'M' && bytes[2] == 0 && bytes[3] == 42))
+}
+
+fn tiff_u16(bytes: &[u8], le: bool, off: usize) -> Result<u16> {
+    if off + 2 > bytes.len() {
+        return Err(TerraneError::Invalid("TIFF is truncated".to_string()));
+    }
+    Ok(if le {
+        u16::from_le_bytes([bytes[off], bytes[off + 1]])
+    } else {
+        u16::from_be_bytes([bytes[off], bytes[off + 1]])
+    })
+}
+
+fn tiff_u32(bytes: &[u8], le: bool, off: usize) -> Result<u32> {
+    if off + 4 > bytes.len() {
+        return Err(TerraneError::Invalid("TIFF is truncated".to_string()));
+    }
+    let b = [bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]];
+    Ok(if le {
+        u32::from_le_bytes(b)
+    } else {
+        u32::from_be_bytes(b)
+    })
+}
+
+fn tiff_f64(bytes: &[u8], le: bool, off: usize) -> Result<f64> {
+    if off + 8 > bytes.len() {
+        return Err(TerraneError::Invalid("TIFF is truncated".to_string()));
+    }
+    let mut b = [0u8; 8];
+    b.copy_from_slice(&bytes[off..off + 8]);
+    Ok(if le {
+        f64::from_le_bytes(b)
+    } else {
+        f64::from_be_bytes(b)
+    })
+}
+
+fn tiff_type_size(typ: u16) -> usize {
+    match typ {
+        1 | 2 | 6 | 7 => 1,
+        3 | 8 => 2,
+        4 | 9 | 11 => 4,
+        5 | 10 | 12 => 8,
+        _ => 1,
+    }
+}
+
+fn tiff_shorts(
+    bytes: &[u8],
+    le: bool,
+    typ: u16,
+    count: usize,
+    value_off: usize,
+) -> Result<Vec<u32>> {
+    if typ != 3 && typ != 4 {
+        return Err(TerraneError::Invalid(format!(
+            "TIFF tag has unsupported value type {typ}"
+        )));
+    }
+    let size = tiff_type_size(typ);
+    let total = size * count;
+    let start = if total <= 4 {
+        value_off
+    } else {
+        tiff_u32(bytes, le, value_off)? as usize
+    };
+    if start + total > bytes.len() {
+        return Err(TerraneError::Invalid(
+            "TIFF tag values are truncated".to_string(),
+        ));
+    }
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        if typ == 3 {
+            out.push(tiff_u16(bytes, le, start + i * 2)? as u32);
+        } else {
+            out.push(tiff_u32(bytes, le, start + i * 4)?);
+        }
+    }
+    Ok(out)
+}
+
+/// Import a single-channel uncompressed TIFF (16-bit unsigned or 32-bit IEEE
+/// float). Returns the heightfield and `true` when GeoKeys (tag 34735) mark it
+/// as a GeoTIFF. Compressed, tiled, multi-sample and colour TIFFs are refused
+/// with a clear message.
+pub fn import_tiff_heightfield(bytes: &[u8]) -> Result<(Heightfield, bool)> {
+    if !is_tiff_bytes(bytes) {
+        return Err(TerraneError::Invalid(
+            "not a classic TIFF file (expected II*\0 or MM\0*)".to_string(),
+        ));
+    }
+    let le = bytes[0] == b'I';
+    let ifd = tiff_u32(bytes, le, 4)? as usize;
+    if ifd + 2 > bytes.len() {
+        return Err(TerraneError::Invalid("TIFF IFD is truncated".to_string()));
+    }
+    let n = tiff_u16(bytes, le, ifd)? as usize;
+    if ifd + 2 + n * 12 + 4 > bytes.len() {
+        return Err(TerraneError::Invalid("TIFF IFD is truncated".to_string()));
+    }
+    let mut tags: std::collections::HashMap<u16, (u16, usize, usize)> =
+        std::collections::HashMap::new();
+    for i in 0..n {
+        let base = ifd + 2 + i * 12;
+        let tag = tiff_u16(bytes, le, base)?;
+        let typ = tiff_u16(bytes, le, base + 2)?;
+        let count = tiff_u32(bytes, le, base + 4)? as usize;
+        tags.insert(tag, (typ, count, base + 8));
+    }
+    let one = |tag: u16, what: &str| -> Result<u32> {
+        let (typ, count, voff) = tags.get(&tag).copied().ok_or_else(|| {
+            TerraneError::Invalid(format!("TIFF is missing the {what} tag ({tag})"))
+        })?;
+        let v = tiff_shorts(bytes, le, typ, count, voff)?;
+        v.first()
+            .copied()
+            .ok_or_else(|| TerraneError::Invalid(format!("TIFF {what} tag is empty")))
+    };
+    let w = one(256, "ImageWidth")? as usize;
+    let h = one(257, "ImageLength")? as usize;
+    let spp = one(277, "SamplesPerPixel")? as usize;
+    let compression = tags
+        .get(&259)
+        .map(|_| one(259, "Compression"))
+        .transpose()?
+        .unwrap_or(1);
+    if compression != 1 {
+        let name = match compression {
+            2 => "CCITT RLE",
+            5 => "LZW",
+            6 => "old JPEG",
+            7 => "JPEG",
+            8 | 32946 => "Deflate",
+            32773 => "PackBits",
+            other => return Err(TerraneError::Invalid(format!(
+                "TIFF compression {other} is not supported: save uncompressed 16-bit unsigned or 32-bit float single-channel TIFF"
+            ))),
+        };
+        return Err(TerraneError::Invalid(format!(
+            "TIFF compression {name} is not supported: save uncompressed 16-bit unsigned or 32-bit float single-channel TIFF"
+        )));
+    }
+    if spp != 1 {
+        return Err(TerraneError::Invalid(format!(
+            "TIFF heightfield must be single-channel (SamplesPerPixel 1), found {spp}"
+        )));
+    }
+    let photometric = tags
+        .get(&262)
+        .map(|_| one(262, "PhotometricInterpretation"))
+        .transpose()?
+        .unwrap_or(1);
+    if photometric != 1 && photometric != 0 {
+        return Err(TerraneError::Invalid(format!(
+            "TIFF heightfield must be grayscale (PhotometricInterpretation 1), found {photometric}"
+        )));
+    }
+    if tags.contains_key(&324) || tags.contains_key(&325) {
+        return Err(TerraneError::Invalid(
+            "tiled TIFF is not supported: save a stripped uncompressed TIFF".to_string(),
+        ));
+    }
+    let (bits_typ, bits_n, bits_off) = tags.get(&258).copied().ok_or_else(|| {
+        TerraneError::Invalid("TIFF is missing the BitsPerSample tag (258)".to_string())
+    })?;
+    let bits = tiff_shorts(bytes, le, bits_typ, bits_n, bits_off)?;
+    let bits = *bits
+        .first()
+        .ok_or_else(|| TerraneError::Invalid("TIFF BitsPerSample is empty".to_string()))?;
+    let sample_format = match tags.get(&339).copied() {
+        Some((typ, count, voff)) => *tiff_shorts(bytes, le, typ, count, voff)?
+            .first()
+            .unwrap_or(&1),
+        None => 1,
+    };
+    let float = match (bits, sample_format) {
+        (16, 1) => false,
+        (32, 3) => true,
+        (b, f) => {
+            return Err(TerraneError::Invalid(format!(
+                "unsupported TIFF sample format (bits {b}, sample format {f}): use 16-bit unsigned or 32-bit float"
+            )))
+        }
+    };
+    let (off_typ, off_n, off_off) = tags
+        .get(&273)
+        .copied()
+        .ok_or_else(|| TerraneError::Invalid("TIFF is missing StripOffsets (273)".to_string()))?;
+    let offsets = tiff_shorts(bytes, le, off_typ, off_n, off_off)?;
+    let (cnt_typ, cnt_n, cnt_off) = tags.get(&279).copied().ok_or_else(|| {
+        TerraneError::Invalid("TIFF is missing StripByteCounts (279)".to_string())
+    })?;
+    let counts = tiff_shorts(bytes, le, cnt_typ, cnt_n, cnt_off)?;
+    if offsets.len() != counts.len() || offsets.is_empty() {
+        return Err(TerraneError::Invalid(
+            "TIFF strip offsets and byte counts do not match".to_string(),
+        ));
+    }
+    let cells = w
+        .checked_mul(h)
+        .ok_or_else(|| TerraneError::Invalid("grid size overflow".to_string()))?;
+    let bps = if float { 4 } else { 2 };
+    let mut data = Vec::with_capacity(cells * bps);
+    for (o, c) in offsets.iter().zip(counts.iter()) {
+        let start = *o as usize;
+        let len = *c as usize;
+        if start
+            .checked_add(len)
+            .map(|e| e > bytes.len())
+            .unwrap_or(true)
+        {
+            return Err(TerraneError::Invalid(
+                "TIFF strip data is truncated".to_string(),
+            ));
+        }
+        data.extend_from_slice(&bytes[start..start + len]);
+    }
+    if data.len() != cells * bps {
+        return Err(TerraneError::Invalid(format!(
+            "TIFF sample data has {} bytes, expected {} for {w}x{h}",
+            data.len(),
+            cells * bps
+        )));
+    }
+    let mut values = Vec::with_capacity(cells);
+    if float {
+        for c in data.chunks_exact(4) {
+            let b = [c[0], c[1], c[2], c[3]];
+            let v = if le {
+                f32::from_le_bytes(b)
+            } else {
+                f32::from_be_bytes(b)
+            };
+            if !v.is_finite() {
+                return Err(TerraneError::Invalid(
+                    "TIFF heightfield contains a non-finite float sample".to_string(),
+                ));
+            }
+            values.push(v);
+        }
+    } else {
+        for c in data.chunks_exact(2) {
+            let v = if le {
+                u16::from_le_bytes([c[0], c[1]])
+            } else {
+                u16::from_be_bytes([c[0], c[1]])
+            };
+            values.push(v as f32 / 65535.0);
+        }
+    }
+    let geotiff = tags.contains_key(&34735);
+    let hf = Heightfield::from_data(w, h, values, import_meta(w, h))?;
+    Ok((hf, geotiff))
+}
+
+/// Import raw single-channel height samples: `raw16` is 16-bit unsigned
+/// little-endian (0..65535 maps to 0..1, like `maps::save_raw16`), `raw32` is
+/// 32-bit IEEE float little-endian (normalized grid heights, like
+/// `maps::save_raw32`). RAW carries no size, so width and height are required.
+pub fn import_raw_heightfield(
+    bytes: &[u8],
+    width: usize,
+    height: usize,
+    float: bool,
+) -> Result<Heightfield> {
+    if width == 0 || height == 0 {
+        return Err(TerraneError::Invalid(
+            "RAW import needs a width and height above zero".to_string(),
+        ));
+    }
+    let cells = width
+        .checked_mul(height)
+        .ok_or_else(|| TerraneError::Invalid("grid size overflow".to_string()))?;
+    let bps = if float { 4 } else { 2 };
+    if bytes.len() != cells * bps {
+        return Err(TerraneError::Invalid(format!(
+            "RAW {} file has {} bytes, expected {} for {width}x{height}",
+            if float { "f32" } else { "u16" },
+            bytes.len(),
+            cells * bps
+        )));
+    }
+    let mut values = Vec::with_capacity(cells);
+    if float {
+        for c in bytes.chunks_exact(4) {
+            let v = f32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+            if !v.is_finite() {
+                return Err(TerraneError::Invalid(
+                    "RAW f32 heightfield contains a non-finite sample".to_string(),
+                ));
+            }
+            values.push(v);
+        }
+    } else {
+        for c in bytes.chunks_exact(2) {
+            values.push(u16::from_le_bytes([c[0], c[1]]) as f32 / 65535.0);
+        }
+    }
+    Heightfield::from_data(width, height, values, import_meta(width, height))
+}
+
+/// Georeferencing tags of a GeoTIFF read back from bytes, if present.
+pub fn tiff_georef_summary(bytes: &[u8]) -> Option<String> {
+    if !is_tiff_bytes(bytes) {
+        return None;
+    }
+    let le = bytes[0] == b'I';
+    let ifd = tiff_u32(bytes, le, 4).ok()? as usize;
+    let n = tiff_u16(bytes, le, ifd).ok()? as usize;
+    let mut out = None;
+    for i in 0..n {
+        let base = ifd + 2 + i * 12;
+        let tag = tiff_u16(bytes, le, base).ok()?;
+        let typ = tiff_u16(bytes, le, base + 2).ok()?;
+        let count = tiff_u32(bytes, le, base + 4).ok()? as usize;
+        if tag == 33550 && typ == 12 && count >= 2 {
+            let off = tiff_u32(bytes, le, base + 8).ok()? as usize;
+            let sx = tiff_f64(bytes, le, off).ok()?;
+            let sy = tiff_f64(bytes, le, off + 8).ok()?;
+            out = Some(format!("pixel size {sx}x{sy} m"));
+        }
+    }
+    out
 }
 
 fn import_png_heightfield(bytes: &[u8]) -> Result<Heightfield> {
