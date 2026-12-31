@@ -137,6 +137,8 @@ struct State {
     ready: bool,
     erosion_run: Option<erosion::HydraulicErosion>,
     erosion_thermal: Option<erosion::ThermalParams>,
+    /// Combined mask (mask layer * (1 - protect)) for the active erosion run.
+    erosion_mask: Option<Vec<f32>>,
     erosion_reports: serde_json::Map<String, Value>,
     stage: Option<SessionStage>,
     stage_target: Option<(String, usize)>,
@@ -164,6 +166,7 @@ impl State {
             ready: false,
             erosion_run: None,
             erosion_thermal: None,
+            erosion_mask: None,
             erosion_reports: serde_json::Map::new(),
             stage: None,
             stage_target: None,
@@ -254,6 +257,12 @@ impl State {
             "riverCount": self.project.rivers.len(),
             "roadCount": self.project.roads.len(),
             "maskCount": self.project.masks.len(),
+            "maskNames": self
+                .project
+                .masks
+                .iter()
+                .map(|m| m.name.clone())
+                .collect::<Vec<_>>(),
             "gridLimit": [MIN_GRID, MAX_GRID],
             "undoLimit": self.undo_limit(),
             "lastExportBytes": self.last_export_bytes,
@@ -501,6 +510,68 @@ fn erosion_progress(state: &State) -> Value {
     }
 }
 
+/// Build the erosion mask from an optional named mask layer and an optional
+/// protect mask. The protect mask is the core project protection mask
+/// (rivers, roads, pads and the painted `protect` mask layer), combined with
+/// the base mask as `base * (1 - protect)` by `terrane_core::protect`.
+/// Returns `(combined mask, mask layer name, protect applied)`.
+fn build_erosion_mask(
+    state: &State,
+    input: &Value,
+) -> Result<(Option<Vec<f32>>, Option<String>, bool), String> {
+    let layer_name = input_name(input, "mask");
+    let base = match &layer_name {
+        Some(name) => Some(find_mask(state, name)?.data),
+        None => None,
+    };
+    let protect = input.get("protect").filter(|v| !v.is_null());
+    if base.is_none() && protect.is_none() {
+        return Ok((None, None, false));
+    }
+    let hf = state.height();
+    let cells = hf.cells();
+    if let Some(b) = &base {
+        if b.len() != cells {
+            return Err(format!(
+                "erosion mask has {} values, expected {cells}",
+                b.len()
+            ));
+        }
+    }
+    let Some(prot) = protect else {
+        return Ok((base, layer_name, false));
+    };
+    if !prot.is_object() {
+        return Err(
+            "erosion protect must be an object like {\"rivers\":true,\"roads\":true,\"marginM\":0,\"featherM\":12}"
+                .to_string(),
+        );
+    }
+    let margin = f32_of(prot, "marginM", 0.0);
+    let feather = f32_of(prot, "featherM", 12.0);
+    let use_rivers = prot.get("rivers").and_then(Value::as_bool).unwrap_or(true);
+    let use_roads = prot.get("roads").and_then(Value::as_bool).unwrap_or(true);
+    let rivers: &[terrane_core::RiverSpec] = if use_rivers {
+        &state.project.rivers
+    } else {
+        &[]
+    };
+    let roads: &[terrane_core::RoadSpec] = if use_roads { &state.project.roads } else { &[] };
+    let protect_mask = terrane_core::protect::project_protect_mask(
+        hf,
+        rivers,
+        roads,
+        &state.project.pads,
+        &state.project.masks,
+        margin,
+        feather,
+    )
+    .map_err(|e| format!("protect mask failed: {e}"))?;
+    let combined = terrane_core::protect::combine_with_mask(base.as_deref(), &protect_mask)
+        .map_err(|e| format!("erosion mask failed: {e}"))?;
+    Ok((Some(combined), layer_name, true))
+}
+
 /// Starts an erosion run: validates inputs, takes one undo snapshot and
 /// prepares the hydraulic waves. No height changes yet.
 fn begin_erode(state: &mut State, input: &Value) -> Result<Value, String> {
@@ -514,9 +585,20 @@ fn begin_erode(state: &mut State, input: &Value) -> Result<Value, String> {
     if hydraulic.is_none() && thermal.is_none() {
         return Err("erosion needs hydraulic or thermal settings".to_string());
     }
+    let cells = state.height().cells();
+    let has_protect = input.get("protect").map(|v| !v.is_null()).unwrap_or(false);
+    let has_mask = input_name(input, "mask").is_some();
+    if has_protect || has_mask {
+        guard_aux_bytes(
+            state,
+            cells * 4 * if has_protect { 3 } else { 1 },
+            "erosion mask",
+        )?;
+    }
+    let (mask, mask_layer, protect_used) = build_erosion_mask(state, input)?;
     let run = match &hydraulic {
         Some(params) => Some(
-            erosion::HydraulicErosion::new(&state.project.heightfield, params, None)
+            erosion::HydraulicErosion::new(&state.project.heightfield, params, mask.as_deref())
                 .map_err(|e| format!("hydraulic erosion failed: {e}"))?,
         ),
         None => None,
@@ -524,7 +606,18 @@ fn begin_erode(state: &mut State, input: &Value) -> Result<Value, String> {
     state.snapshot();
     state.erosion_run = run;
     state.erosion_thermal = thermal;
+    state.erosion_mask = mask;
     state.erosion_reports = serde_json::Map::new();
+    state.erosion_reports.insert(
+        "maskLayer".to_string(),
+        match mask_layer {
+            Some(name) => Value::String(name),
+            None => Value::Null,
+        },
+    );
+    state
+        .erosion_reports
+        .insert("protect".to_string(), Value::Bool(protect_used));
     Ok(erosion_progress(state))
 }
 
@@ -548,6 +641,7 @@ fn step_erode(state: &mut State, input: &Value) -> Result<Value, String> {
 fn finish_erode(state: &mut State) -> Result<Value, String> {
     let run = state.erosion_run.take();
     let thermal = state.erosion_thermal.take();
+    let mask = state.erosion_mask.take();
     if run.is_none() && thermal.is_none() {
         return Err("no erosion run is active; call erode begin first".to_string());
     }
@@ -568,8 +662,13 @@ fn finish_erode(state: &mut State) -> Result<Value, String> {
         );
     }
     if let Some(params) = &thermal {
-        let report = erosion::erode_thermal(&mut state.project.heightfield, params, None)
-            .map_err(|e| format!("thermal erosion failed: {e}"))?;
+        let report = erosion::erode_thermal_masked(
+            &mut state.project.heightfield,
+            params,
+            None,
+            mask.as_deref(),
+        )
+        .map_err(|e| format!("thermal erosion failed: {e}"))?;
         state.erosion_reports.insert(
             "thermal".to_string(),
             serde_json::to_value(report).map_err(|e| e.to_string())?,
@@ -2307,6 +2406,7 @@ pub extern "C" fn tw_session_commit() -> u32 {
         }
         s.erosion_run = None;
         s.erosion_thermal = None;
+        s.erosion_mask = None;
         s.erosion_reports = serde_json::Map::new();
         s.ready = true;
         s.message = format!(
@@ -2395,6 +2495,7 @@ pub extern "C" fn tw_session_load() -> u32 {
         s.reset_aux();
         s.erosion_run = None;
         s.erosion_thermal = None;
+        s.erosion_mask = None;
         s.erosion_reports = serde_json::Map::new();
         s.ready = true;
         s.message = format!(

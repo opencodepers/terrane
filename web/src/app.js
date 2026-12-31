@@ -68,6 +68,10 @@ const state = {
     talusAngleDeg: 36,
     thermalIterations: 12,
     thermalRate: 0.35,
+    mask: "",
+    protect: false,
+    protectMargin: 0,
+    protectFeather: 12,
   },
   aux: { masks: [], active: "", splat: null, maskBytes: 0, splatBytes: 0, lastMessage: "", lastRefused: "", lastPaint: null, exportBytes: 0, exportMessage: "" },
   auxPreview: null,
@@ -80,6 +84,7 @@ const state = {
     lvInLow: 0, lvInHigh: 1, lvGamma: 1, lvOutLow: 0, lvOutHigh: 1,
     combMode: "multiply", combAmount: 0.5,
     paintX: 0.5, paintY: 0.5, paintRadius: 0.1, paintStrength: 0.8, paintValue: 1, paintLayer: "",
+    protectMargin: 0, protectFeather: 12,
   },
   splatCfg: { material: "rock", fromMask: "", weight: 0.7, replace: false, previewPlane: false, newMaterial: "" },
   meshMax: 65536,
@@ -1993,6 +1998,8 @@ async function doErode(overrides) {
   if (e.useThermal) {
     params.thermal = { talusAngleDeg: e.talusAngleDeg, iterations: e.thermalIterations, rate: e.thermalRate };
   }
+  if (e.mask) params.mask = e.mask;
+  if (e.protect) params.protect = { rivers: true, roads: true, marginM: e.protectMargin, featherM: e.protectFeather };
   state.progressLog = [];
   const stats = await runCore("Running hydraulic and thermal erosion…", (p) =>
     state.engine.erodeChunked(p, (progress) => {
@@ -2004,7 +2011,11 @@ async function doErode(overrides) {
     state.lastErosion = stats.erosion;
     const hyd = stats.erosion.hydraulic;
     const th = stats.erosion.thermal;
-    setMessage(`Erosion done in ${state.lastMs.toFixed(0)} ms: ${hyd.droplets.toLocaleString("en-US")} droplets, max erosion ${Number(stats.maxErosion).toFixed(4)}${th ? `, thermal ${th.iterations} iterations` : ""}`);
+    const em = stats.erosion || {};
+    const maskBits = [];
+    if (em.maskLayer) maskBits.push(`mask '${em.maskLayer}'`);
+    if (em.protect) maskBits.push("protect mask");
+    setMessage(`Erosion done in ${state.lastMs.toFixed(0)} ms: ${hyd.droplets.toLocaleString("en-US")} droplets, max erosion ${Number(stats.maxErosion).toFixed(4)}${th ? `, thermal ${th.iterations} iterations` : ""}${maskBits.length ? `, applied ${maskBits.join(" + ")}` : ""}`);
     if (state.panel === "erosion") renderPanel();
   }
   return stats;
@@ -2169,6 +2180,7 @@ function maskGeneratorPayload() {
     case "wetness": return { type: "wetness", radius: Math.round(c.wetRadius) };
     case "noise": return { type: "noise", seed: Math.round(c.noiseSeed), frequency: c.noiseFreq, octaves: Math.round(c.noiseOct), lacunarity: c.noiseLac, gain: c.noiseGain, offset: c.noiseOffset };
     case "painted": return { type: "painted", name: (c.paintedName || "painted").trim() };
+    case "protect": return { type: "protect", margin_m: c.protectMargin, feather_m: c.protectFeather };
     default: return { type: "noise" };
   }
 }
@@ -2381,7 +2393,7 @@ function renderMasksPanel() {
   body.innerHTML = `
     <div class="tw-section">
       <div class="s2-Section-header"><span data-icon="table"></span> Mask layers</div>
-      <p class="s2-Section-note">Mask layers come from <code>terrane-core</code>'s <code>MaskGenerator</code> (slope, height, curvature, flow, wetness, noise, painted) and <code>apply_mask_op_sized</code> (invert, blur, erode, dilate, levels, combine). Previews draw in the Map view. Every allocation is priced against the 1,024 MiB resident budget before it happens, including the last export buffer.</p>
+      <p class="s2-Section-note">Mask layers come from <code>terrane-core</code>'s <code>MaskGenerator</code> (slope, height, curvature, flow, wetness, noise, painted, protect) and <code>apply_mask_op_sized</code> (invert, blur, erode, dilate, levels, combine). The protect generator marks the stored river and road corridors (plus margin and feather); a painted layer named <code>protect</code> protects its cells when Protect is on in the Erosion panel. Previews draw in the Map view. Every allocation is priced against the 1,024 MiB resident budget before it happens, including the last export buffer.</p>
       ${rowSelect("mask-active", "Active mask", c.active, maskOptions, `${names.length} layer${names.length === 1 ? "" : "s"}`)}
       <div class="tw-btn-row">
         <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-mask-preview" type="button"><span data-icon="image"></span> Preview mask</button>
@@ -2392,7 +2404,7 @@ function renderMasksPanel() {
     </div>
     <div class="tw-section">
       <div class="s2-Section-header"><span data-icon="image"></span> Generate a mask</div>
-      ${rowSelect("mask-gen", "Generator", gen, [["slope", "Slope (degrees to 0..1)"], ["height", "Height range"], ["curvature", "Curvature"], ["flow", "Flow accumulation"], ["wetness", "Wetness (blurred flow)"], ["noise", "fBm noise"], ["painted", "Painted layer"]])}
+      ${rowSelect("mask-gen", "Generator", gen, [["slope", "Slope (degrees to 0..1)"], ["height", "Height range"], ["curvature", "Curvature"], ["flow", "Flow accumulation"], ["wetness", "Wetness (blurred flow)"], ["noise", "fBm noise"], ["painted", "Painted layer"], ["protect", "Protect rivers and roads"]])}
       ${rowText("mask-name", "Layer name", c.name, "saved over a layer with the same name", 'maxlength="32" autocomplete="off" spellcheck="false"')}
       ${gen === "slope" ? rowRange("mask-slope-min", "Min angle (deg)", c.slopeMin, 0, 89, 1, "mapped to 0", 0) : ""}
       ${gen === "slope" ? rowRange("mask-slope-max", "Max angle (deg)", c.slopeMax, 1, 90, 1, "mapped to 1", 0) : ""}
@@ -2408,6 +2420,8 @@ function renderMasksPanel() {
       ${gen === "noise" ? rowRange("mask-noise-offset", "Offset", c.noiseOffset, -0.5, 0.5, 0.01, "added after normalization") : ""}
       ${gen === "painted" ? rowText("mask-painted-name", "Painted layer", c.paintedName, "existing painted mask layer name", 'maxlength="32" autocomplete="off" spellcheck="false"') : ""}
       ${gen === "painted" ? rowRange("mask-create-value", "Base value", c.createValue, 0, 1, 0.05, "filled before painting", 2) : ""}
+      ${gen === "protect" ? rowRange("mask-protect-margin", "Corridor margin (m)", c.protectMargin, 0, 2000, 10, "extra width around rivers and roads", 0) : ""}
+      ${gen === "protect" ? rowRange("mask-protect-feather", "Feather (m)", c.protectFeather, 0, 2000, 10, "protection fade distance", 0) : ""}
       <div class="tw-btn-row">
         <button class="s2-Button s2-Button--primary s2-Button--S" id="btn-mask-generate" type="button"><span data-icon="play"></span> Generate mask</button>
         ${gen === "painted" ? `<button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-mask-create" type="button">Create painted base</button>` : ""}
@@ -2486,6 +2500,8 @@ function renderMasksPanel() {
   if ($("mask-noise-offset")) bindRange("mask-noise-offset", c, "noiseOffset");
   if ($("mask-painted-name")) $("mask-painted-name").addEventListener("input", (ev) => { c.paintedName = ev.target.value; });
   if ($("mask-create-value")) bindRange("mask-create-value", c, "createValue");
+  if ($("mask-protect-margin")) bindRange("mask-protect-margin", c, "protectMargin", 0);
+  if ($("mask-protect-feather")) bindRange("mask-protect-feather", c, "protectFeather", 0);
   $("btn-mask-generate").addEventListener("click", () => doMaskGenerate());
   if ($("btn-mask-create")) $("btn-mask-create").addEventListener("click", () => doMaskCreate());
   $("mask-op").addEventListener("change", (ev) => { c.op = ev.target.value; renderMasksPanel(); });
@@ -2974,6 +2990,10 @@ function renderPanel() {
   }
 
   if (panel === "erosion") {
+    const statMaskNames = state.stats && Array.isArray(state.stats.maskNames) ? state.stats.maskNames : [];
+    const auxMaskNames = (state.aux.masks || []).map((m) => m.name);
+    const eroMaskNames = [...new Set([...statMaskNames, ...auxMaskNames])];
+    if (e.mask && !eroMaskNames.includes(e.mask)) e.mask = "";
     body.innerHTML = `
       <div class="tw-section">
         <div class="s2-Section-header"><span data-icon="zap"></span> Hydraulic erosion</div>
@@ -2992,6 +3012,14 @@ function renderPanel() {
         ${rowRange("ero-seed", "Erosion seed", e.seed, 1, 9999, 1, "", 0)}
       </div>
       <div class="tw-section">
+        <div class="s2-Section-header"><span data-icon="table"></span> Mask layers and protect masks</div>
+        <p class="s2-Section-note">These run the same <code>terrane-core</code> evaluation as the desktop graph: the chosen mask layer scales erosion, and Protect combines the core project protection mask (stored rivers, roads, pads and any painted mask layer named <code>protect</code>) as <code>base * (1 - protect)</code> before hydraulic and thermal erosion run.</p>
+        ${rowSelect("ero-mask", "Erosion mask layer", e.mask || "", [["", "None (erode everywhere)"], ...eroMaskNames.map((n) => [n, n])], `${eroMaskNames.length} mask layer${eroMaskNames.length === 1 ? "" : "s"}`)}
+        <div class="s2-Field-row tw-row-toggle"><label for="ero-protect">Protect rivers, roads, pads and painted 'protect' mask</label><input class="s2-Switch" type="checkbox" id="ero-protect"${e.protect ? " checked" : ""}></div>
+        ${rowRange("ero-protect-margin", "Protect margin (m)", e.protectMargin, 0, 2000, 10, "extra corridor width", 0)}
+        ${rowRange("ero-protect-feather", "Protect feather (m)", e.protectFeather, 0, 2000, 10, "fade distance", 0)}
+      </div>
+      <div class="tw-section">
         <div class="s2-Section-header"><span data-icon="gear"></span> Thermal erosion</div>
         <div class="s2-Field-row tw-row-toggle"><label for="ero-thermal">Run thermal erosion after hydraulic</label><input class="s2-Switch" type="checkbox" id="ero-thermal"${e.useThermal ? " checked" : ""}></div>
         ${rowRange("ero-talus", "Talus angle (deg)", e.talusAngleDeg, 20, 60, 1, "slope limit", 0)}
@@ -3001,7 +3029,7 @@ function renderPanel() {
           <button class="s2-Button s2-Button--primary s2-Button--S" id="btn-erode" type="button"><span data-icon="zap"></span> Apply erosion</button>
         </div>
         <div class="s2-InlineAlert tw-info-box" id="erosion-report" hidden></div>
-        <p class="s2-Section-note">Desktop only: protect corridors, extended processes (fluvial, coastal, wind, glacial, snow, debris), stratification hardness and GPU erosion.</p>
+        <p class="s2-Section-note">Desktop only: extended processes (fluvial, coastal, wind, glacial, snow, debris), stratification hardness and GPU erosion.</p>
       </div>`;
     bindRange("ero-droplets", e, "droplets");
     bindRange("ero-capacity", e, "capacity");
@@ -3019,6 +3047,10 @@ function renderPanel() {
     bindRange("ero-titer", e, "thermalIterations");
     bindRange("ero-trate", e, "thermalRate");
     $("ero-thermal").addEventListener("change", (ev) => { e.useThermal = ev.target.checked; });
+    $("ero-mask").addEventListener("change", (ev) => { e.mask = ev.target.value; });
+    $("ero-protect").addEventListener("change", (ev) => { e.protect = ev.target.checked; });
+    bindRange("ero-protect-margin", e, "protectMargin", 0);
+    bindRange("ero-protect-feather", e, "protectFeather", 0);
     $("btn-erode").addEventListener("click", () => doErode());
     updateErosionReport();
     return;
