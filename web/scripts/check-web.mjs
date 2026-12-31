@@ -2590,6 +2590,159 @@ try {
     await tpCtx.close();
   }
 
+  // ---------------------------------------------------------------- pads
+  section("Pads: click to add, drag to move, edit, remove, protect mask path, undo, .terrane and .tses round trip");
+  {
+    const pErrors = [];
+    const { context: pCtx, page: pp } = await boot(browser, base, { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 }, pErrors);
+    const pStatus = () => pp.evaluate(() => window.__terrane.status());
+    const pIdle = async (ms = 250) => { await pp.waitForTimeout(ms); await pp.waitForFunction(() => !window.__terrane.status().busy, null, { timeout: 60000 }); };
+    const pHeight = () => pp.evaluate(() => window.__terrane.heightSum());
+    await pp.click('.tw-rail-btn[data-panel="paths"]');
+    await pp.click('.tw-view-tab[data-view="map"]');
+    await pp.waitForTimeout(300);
+    await pp.selectOption("#path-kind", "pads");
+    await pp.waitForTimeout(200);
+    const padPanel = await pp.locator("#panel-body").innerText();
+    ok("pads panel lists pad controls and the shared-core note",
+      /Rivers, roads and pads/.test(padPanel) && /flatten_pads/.test(padPanel) && await pp.locator("#btn-pad-add").count() === 1 && await pp.locator("#pad-radius").count() === 1,
+      "add, radius, falloff and height controls present");
+    const h0 = await pHeight();
+    const ptAdd = await pp.evaluate(() => window.__terrane.viewportPoint(0.35, 0.4));
+    await pp.mouse.click(ptAdd.x, ptAdd.y);
+    await pp.waitForFunction(() => /^Pad pad1:/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 30000 });
+    await pIdle();
+    let ps = await pStatus();
+    const pad1 = ps.paths.pads[0];
+    const h1 = await pHeight();
+    ok("click on the map adds a pad at that point and flattens it into the terrain",
+      ps.paths.pads.length === 1 && pad1.name === "pad1" && Math.abs(pad1.center[0] - 0.35) < 0.02 && Math.abs(pad1.center[1] - 0.4) < 0.02
+      && pad1.radius_m === 120 && pad1.falloff_m === 40 && pad1.height_m == null && Math.abs(h1 - h0) > 0.001 && ps.stats.padCount === 1 && ps.stats.undo >= 1,
+      `center ${pad1 ? pad1.center.map((n) => n.toFixed(3)).join(", ") : "none"}, radius ${pad1?.radius_m} m, height delta ${(h1 - h0).toFixed(4)}, padCount ${ps.stats.padCount}`);
+    ok("pad add stores a report and pad list entry", /cells flattened/.test(ps.paths.padReport || "") && ps.paths.padReport.includes("pad1"),
+      ps.paths.padReport || "no report");
+
+    const from = await pp.evaluate(() => window.__terrane.viewportPoint(0.35, 0.4));
+    const to = await pp.evaluate(() => window.__terrane.viewportPoint(0.55, 0.52));
+    await pp.mouse.move(from.x, from.y);
+    await pp.mouse.down();
+    await pp.mouse.move((from.x + to.x) / 2, (from.y + to.y) / 2, { steps: 4 });
+    await pp.mouse.move(to.x, to.y, { steps: 4 });
+    await pp.mouse.up();
+    await pp.waitForFunction(() => /^Pad pad1 updated:/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 30000 });
+    await pIdle();
+    ps = await pStatus();
+    const h2 = await pHeight();
+    const movedPad = ps.paths.pads[0];
+    ok("dragging a pad moves its centre and flattens it at the new place in one undo step",
+      Math.abs(movedPad.center[0] - 0.55) < 0.03 && Math.abs(movedPad.center[1] - 0.52) < 0.03 && Math.abs(h2 - h1) > 0.001 && ps.stats.undo >= 2,
+      `center ${movedPad.center.map((n) => n.toFixed(3)).join(", ")}, height delta ${(h2 - h1).toFixed(4)}, undo ${ps.stats.undo}`);
+
+    await pp.evaluate(() => {
+      const set = (id, v) => { const n = document.getElementById(id + "-n"); n.value = String(v); n.dispatchEvent(new Event("change", { bubbles: true })); };
+      set("pad-radius", 180); set("pad-falloff", 60);
+    });
+    await pp.uncheck("#pad-auto-height");
+    await pp.waitForTimeout(150);
+    await pp.evaluate(() => {
+      const n = document.getElementById("pad-height-n");
+      n.value = "100"; n.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const h3 = await pHeight();
+    await pp.click("#btn-pad-update");
+    await pp.waitForFunction(() => /^Pad pad1 updated:/.test(window.__terrane.status().message) && !window.__terrane.status().busy && /180 m radius/.test(window.__terrane.status().message), null, { timeout: 30000 });
+    await pIdle();
+    ps = await pStatus();
+    const h4 = await pHeight();
+    const edited = ps.paths.pads[0];
+    ok("editing pad radius, falloff and target height updates the stored pad and terrain",
+      edited.radius_m === 180 && edited.falloff_m === 60 && Math.abs(edited.height_m - 100) < 1e-4 && Math.abs(h4 - h3) > 0.001,
+      `radius ${edited.radius_m} m, falloff ${edited.falloff_m} m, height ${edited.height_m} m, height delta ${(h4 - h3).toFixed(4)}`);
+    const padCentreH = await pp.evaluate(() => window.__terrane.heightSample(0.55, 0.52));
+    const padWantedH = 100 / (ps.stats.heightScaleM || 1);
+    ok("pad target height levels the pad interior near 100 m", Math.abs(padCentreH - padWantedH) < 0.005,
+      `centre height ${(padCentreH * (ps.stats.heightScaleM || 1)).toFixed(2)} m (sampled ${padCentreH.toFixed(4)}, wanted ${padWantedH.toFixed(4)} normalized)`);
+
+    await pp.click('.tw-rail-btn[data-panel="erosion"]');
+    await pp.waitForTimeout(250);
+    await pp.uncheck("#ero-thermal");
+    await pp.evaluate(() => {
+      const n = document.getElementById("ero-droplets-n");
+      n.value = "2000"; n.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await pp.check("#ero-protect");
+    await pp.click("#btn-erode");
+    await pp.waitForFunction(() => /applied protect mask/.test(window.__terrane.status().message) && !window.__terrane.status().busy && window.__terrane.status().stats.erosion, null, { timeout: 120000 });
+    await pIdle();
+    ps = await pStatus();
+    ok("pads feed the same project protect mask path used by erosion Protect (pad-only project)",
+      ps.stats.erosion && ps.stats.erosion.protect === true && /applied protect mask/.test(ps.message),
+      `erosion.protect ${ps.stats.erosion?.protect}, message "${ps.message}"`);
+
+    await pp.click('.tw-rail-btn[data-panel="paths"]');
+    await pp.waitForTimeout(250);
+    const hBeforeRemove = await pHeight();
+    await pp.click("#btn-pad-remove");
+    await pp.waitForFunction(() => /removed; terrain left as it is/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 30000 });
+    await pIdle();
+    ps = await pStatus();
+    const hAfterRemove = await pHeight();
+    ok("removing a pad drops it from project.pads and leaves the terrain as it is",
+      ps.paths.pads.length === 0 && ps.stats.padCount === 0 && Math.abs(hAfterRemove - hBeforeRemove) < 1e-5,
+      `pads ${ps.paths.pads.length}, height delta ${(hAfterRemove - hBeforeRemove).toExponential(2)}`);
+    await pp.click("#btn-undo");
+    await pp.waitForFunction(() => !window.__terrane.status().busy, null, { timeout: 30000 });
+    await pp.waitForTimeout(250);
+    ps = await pStatus();
+    ok("undo restores the removed pad with its edited values", ps.paths.pads.length === 1 && ps.paths.pads[0].radius_m === 180 && Math.abs(ps.paths.pads[0].height_m - 100) < 1e-4,
+      `pads ${ps.paths.pads.length}, radius ${ps.paths.pads[0]?.radius_m}, height ${ps.paths.pads[0]?.height_m}`);
+    await pp.screenshot({ path: path.join(CHECKS, "desktop-pads-1440.png") });
+
+    await pp.click('.tw-rail-btn[data-panel="export"]');
+    await pp.waitForTimeout(200);
+    const padDl = await grabDownload(pp, () => pp.click("#btn-save-project"));
+    await pp.click('.tw-rail-btn[data-panel="generate"]');
+    await pp.selectOption("#gen-size", "512");
+    await pp.click("#btn-generate");
+    await waitStats(pp, () => /^Generated 512/.test(window.__terrane.status().message) && !window.__terrane.status().busy, 120000);
+    await pp.click('.tw-rail-btn[data-panel="paths"]');
+    await pp.selectOption("#path-kind", "pads");
+    await pp.waitForTimeout(200);
+    const clearedPads = (await pStatus()).paths.pads.length;
+    await pp.setInputFiles("#file-open", padDl.path);
+    await pp.waitForFunction(() => /^Opened /.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 60000 });
+    await pIdle();
+    await pp.click('.tw-rail-btn[data-panel="paths"]');
+    await pp.selectOption("#path-kind", "pads");
+    await pp.waitForTimeout(200);
+    ps = await pStatus();
+    ok("pads and their parameters survive the .terrane round trip",
+      clearedPads === 0 && ps.paths.pads.length === 1 && ps.paths.pads[0].name === "pad1" && ps.paths.pads[0].radius_m === 180
+      && ps.paths.pads[0].falloff_m === 60 && Math.abs(ps.paths.pads[0].height_m - 100) < 1e-4 && Math.abs(ps.paths.pads[0].center[0] - 0.55) < 0.03,
+      `cleared ${clearedPads}, restored ${ps.paths.pads.length}: ${ps.paths.pads.map((p) => `${p.name} ${p.radius_m}m/${p.falloff_m}m/${p.height_m}m`).join(", ")}`);
+
+    await pp.click('.tw-rail-btn[data-panel="export"]');
+    await pp.waitForTimeout(200);
+    const padTses = await grabDownload(pp, () => pp.click("#btn-export-session"));
+    await pp.click('.tw-rail-btn[data-panel="generate"]');
+    await pp.selectOption("#gen-size", "512");
+    await pp.click("#btn-generate");
+    await waitStats(pp, () => /^Generated 512/.test(window.__terrane.status().message) && !window.__terrane.status().busy, 120000);
+    await pp.setInputFiles("#file-session", padTses.path);
+    await pp.waitForFunction(() => /^Session .* imported:/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 120000 });
+    await pIdle(400);
+    await pp.click('.tw-rail-btn[data-panel="paths"]');
+    await pp.selectOption("#path-kind", "pads");
+    await pp.waitForTimeout(250);
+    ps = await pStatus();
+    ok("pads survive the .tses session round trip",
+      ps.paths.pads.length === 1 && ps.paths.pads[0].name === "pad1" && ps.paths.pads[0].radius_m === 180 && Math.abs(ps.paths.pads[0].height_m - 100) < 1e-4,
+      `restored ${ps.paths.pads.length} pad(s): ${ps.paths.pads.map((p) => `${p.name} ${p.radius_m}m`).join(", ")}, ${padTses.buf.length} bytes`);
+    numbers.pads = { clicked: true, dragged: true, radiusM: ps.paths.pads[0]?.radius_m, falloffM: ps.paths.pads[0]?.falloff_m, heightM: ps.paths.pads[0]?.height_m, projectBytes: padDl.buf.length, sessionBytes: padTses.buf.length };
+    ok("pads page has no console errors", pErrors.length === 0, pErrors.join(" | ").slice(0, 220));
+    await pCtx.close();
+  }
+
   // ------------------------------------------------------------ window resize
   // Regression for the v1.6.0 live bug: loading near 1000 px wide and then
   // widening to 1440×900 cleared the WebGL buffer on resize but drew no frame,
