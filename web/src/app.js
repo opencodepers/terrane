@@ -1887,7 +1887,7 @@ function updateStatus() {
     $("status-grid").innerHTML = `grid <b>${s.width}×${s.height}</b> (${Number(s.cells).toLocaleString("en-US")} cells)`;
     $("status-backend").innerHTML = `renderer <b>${esc(state.backend)}</b>`;
     const res = state.lastExportBytes ? ` · last export buffer ${mibOf(state.lastExportBytes)} resident` : "";
-    $("status-limits").innerHTML = `limits: grid 64–4096 (8192 refused by the 1,024 MiB resident plan; the last export buffer counts toward it${res}) · hydraulic + thermal erosion only (hydraulic waves report real progress) · core calls run in a Web Worker · undo ${s.undoLimit} steps · named local save slots in IndexedDB (512 MiB budget each, separate snapshots) with folders and tags + part-based .tses export/import (v3 header keeps slot name, folder and tags; 512 MiB budget; reads old v1/v2 files) · rivers and roads with carved-river and road masks · masks and splat maps (browser session) · no materials, objects, node graph or extended processes in the browser`;
+    $("status-limits").innerHTML = `limits: grid 64–4096 (8192 refused by the 1,024 MiB resident plan; the last export buffer counts toward it${res}) · hydraulic + thermal erosion only (hydraulic waves report real progress) · core calls run in a Web Worker · undo ${s.undoLimit} steps · named local save slots in IndexedDB (512 MiB budget each, separate snapshots) with folders and tags + part-based .tses export/import (v3 header keeps slot name, folder and tags; 512 MiB budget; reads old v1/v2 files) · rivers and roads with carved-river and road masks · masks and splat maps (browser session) · no materials or node graph in the browser`;
   } else {
     $("status-grid").textContent = "grid —";
     $("status-backend").innerHTML = `renderer <b>${esc(state.backend)}</b>`;
@@ -3245,7 +3245,7 @@ function renderPanel() {
       </div>
       <div class="tw-section">
         <div class="s2-Section-header"><span data-icon="file-binary"></span> Project</div>
-        <p class="s2-Section-note">The <code>.terrane</code> file is encoded by the repository's project writer (schema v2, envelope 7) and opens in the desktop app. It holds the heightfield, erosion maps, river and road paths, carved-river and road masks, browser mask layers and splat weights; materials, graph, textures and objects are desktop only.</p>
+        <p class="s2-Section-note">The <code>.terrane</code> file is encoded by the repository's project writer (schema v2, envelope 7) and opens in the desktop app. It holds the heightfield, erosion maps, river and road paths, carved-river and road masks, browser mask layers and splat weights; materials, graph and textures are desktop only; mesh objects are saved in the project.</p>
         <div class="tw-btn-row">
           <button class="s2-Button s2-Button--primary s2-Button--S" id="btn-save-project" type="button"><span data-icon="download"></span> Save .terrane</button>
           <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-open-project" type="button"><span data-icon="upload"></span> Open .terrane</button>

@@ -2644,18 +2644,23 @@ try {
     await op.click("#btn-generate");
     await waitStats(op, () => /^Generated 512/.test(window.__terrane.status().message) && window.__terrane.status().gridW === 512, 180000);
     await pickPanel();
+    await op.waitForSelector("#btn-object-add", { timeout: 15000 });
     const panelText = await op.locator("#panel-body").innerText();
-    ok("objects panel shows the shared-core controls (add, terrain CSG, mesh CSG)",
-      /Mesh objects/.test(panelText) && /Add object/.test(panelText)
-      && await op.locator("#btn-object-add").count() === 1 && await op.locator("#btn-object-terrain").count() === 0,
-      "add visible; terrain controls appear once an object exists");
+    const addCount = await op.locator("#btn-object-add").count();
+    const preTerrain = await op.locator("#btn-object-terrain").count();
+    ok("objects panel opens with the shared-core add controls (terrain and mesh CSG follow the first object)",
+      /Mesh objects/.test(panelText) && /Add object/.test(panelText) && addCount === 1 && preTerrain === 0,
+      `heading ${/Mesh objects/.test(panelText)}, add text ${/Add object/.test(panelText)}, add button ${addCount}, terrain button before objects ${preTerrain}`);
     await op.click("#btn-object-add");
     await op.waitForFunction(() => /Object 'box' saved/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 30000 });
     await oIdle();
     let os = await oStatus();
-    ok("add object: box is stored in the project through the worker",
-      os.stats.objectCount === 1 && os.stats.objectNames[0] === "box" && os.objects.names.includes("box"),
-      `objects ${os.stats.objectNames.join(", ")}, count ${os.stats.objectCount}`);
+    const postPanel = await op.locator("#panel-body").innerText();
+    ok("add object: box is stored in the project and terrain and mesh CSG controls appear",
+      os.stats.objectCount === 1 && os.stats.objectNames[0] === "box" && os.objects.names.includes("box")
+        && await op.locator("#btn-object-terrain").count() === 1 && await op.locator("#btn-object-mesh").count() === 1
+        && /CSG with the heightfield/.test(postPanel) && /CSG between two objects/.test(postPanel),
+      `objects ${os.stats.objectNames.join(", ")}, count ${os.stats.objectCount}, terrain ${await op.locator("#btn-object-terrain").count()}, mesh ${await op.locator("#btn-object-mesh").count()}`);
 
     await setSel("#obj-kind", "cylinder");
     await op.waitForTimeout(100);
