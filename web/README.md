@@ -62,13 +62,25 @@ No install, no account, no server: a static site that runs the repository's own
   wave size, seed) and thermal erosion (talus angle, iterations, rate). Erosion
   stores its maps and they appear in the Map view. Hydraulic erosion runs wave
   by wave through `terrane_core::HydraulicErosion`, so the busy label shows the
-  core's finished droplet and wave counts (and the thermal phase).
+  core's finished droplet and wave counts (and the thermal phase). Mask layers
+  and protect masks run the same core evaluation as the desktop:
+  `terrane_core::protect::project_protect_mask` (stored rivers, roads, pads and
+  a painted mask layer named `protect`) combined as `base * (1 - protect)` by
+  `combine_with_mask`, then passed to `HydraulicErosion` and
+  `erode_thermal_masked`. The Erosion panel has a mask-layer picker and a
+  Protect switch with margin and feather. Extended processes run
+  `terrane_core::erosion_extra::ProcessParams::apply_masked` for fluvial,
+  coastal, wind, glacial, snow and debris with the same mask layer and Protect
+  settings, iterations and seed; each run is one undo step and reports in
+  `stats.erosion.process`. Measurements: `docs/measurements/v1.7.0-item5.md`,
+  `docs/measurements/v1.7.0-item2.md`.
 - **Brush:** raise, lower, smooth, flatten and Erode (deterministic local
   erosion simulation writing the erosion and deposition maps) with radius and
   strength, painted by dragging on the Terrain or Map view; stroke-level undo
   and redo in the same history stack as path edits.
 - **Masks and splat:** mask layers from `terrane-core` generators (slope,
-  height, curvature, flow, wetness, noise, painted) with invert, blur, erode,
+  height, curvature, flow, wetness, noise, painted, protect rivers and roads
+  with corridor margin and feather) with invert, blur, erode,
   dilate, levels and combine operations and painted dabs; a splat map with one
   normalized weight plane per material (grass, rock, sand, snow by default, add
   a material, assign from a mask or the whole field, replace switch, paint
@@ -88,7 +100,12 @@ No install, no account, no server: a static site that runs the repository's own
 - **Project library:** folders and tags over the named local save slots;
   search by name or tag, filter by folder or exact tag, rename a slot, move it
   between folders, delete inside a folder, create/rename/delete folders (slots
-  move to Unfiled). Slot cards show the saved mask layers (name and bytes) and
+  move to Unfiled). Folders, tags and slot metadata are browser-local (this
+  browser profile only; nothing is uploaded or synced). The part-based `.tses`
+  export writes the active slot's name, folder name and tags into an additive
+  `library` field of the version 3 header (validated by the core), and Import
+  session restores them onto the target slot, recreating a missing folder;
+  reload keeps them (`docs/measurements/v1.7.0-item4.md`). Slot cards show the saved mask layers (name and bytes) and
   splat materials/weight bytes from the slot metadata; old slot records load
   with no layers listed. Folders and tags are additive IndexedDB meta records,
   so old slot records load with no folder and no tags; the 512 MiB per-slot
@@ -107,15 +124,25 @@ No install, no account, no server: a static site that runs the repository's own
   writes `mask_*` / `splat_*` channels into height EXR16/EXR32 exports; PNG16
   cannot carry extra channels and reports the dropped layer names. The combined
   export is priced against the 1,024 MiB resident plan before allocation and
-  refused with the breakdown when it would cross the ceiling.
-- **Import heightmap:** the Generate panel imports a heightfield from a 16-bit
-  or 8-bit grayscale PNG (samples 0–65535 map to 0–1) or an uncompressed
-  single-channel OpenEXR (half or float) through `tw_import_heightmap`. The
-  core reader checks the grid (64–4096 per side) and prices the import against
-  the resident plan, including the last export buffer, before the terrain is
-  replaced; undo/redo are cleared. A height PNG16 or EXR exported here imports
-  back; the browser check round-trips the exported 16-bit height PNG through
-  the file input.
+  refused with the breakdown when it would cross the ceiling. glTF and GLB
+  scene export uses the shared `terrane_core::gltf::export_scene_bytes` path
+  with the mesh vertex budget (terrain mesh, material maps, splat layers when
+  present).
+- **Import heightmap:** the Generate panel imports a heightfield through the
+  shared `terrane-core::interchange` readers: 16-bit or 8-bit grayscale PNG
+  (samples 0–65535 map to 0–1), uncompressed single-channel OpenEXR (half or
+  float), uncompressed single-channel TIFF (16-bit unsigned or 32-bit float),
+  GeoTIFF (detected by GeoKeys tag 34735) and RAW (raw16 little-endian uint16
+  or raw32 little-endian float32, with width and height fields in the panel).
+  `tw_import_heightmap_ex` packs a small JSON header and the file bytes;
+  compressed, tiled, multi-sample or colour TIFF/GeoTIFF and compressed EXR are
+  refused with a clear message and the current terrain stays. The core reader
+  checks the grid (64–4096 per side) and prices the import against the resident
+  plan, including the last export buffer, before the terrain is replaced;
+  undo/redo are cleared. Committed fixtures in `web/checks/fixtures/`
+  (`height-64.exr32.exr`, `height-64.tiff16.tiff`, `height-64.geotiff32.tif`,
+  `height-64.raw16.raw`, `height-64.raw32.raw`, `compressed-lzw.tiff`) are read
+  back by `check-web.mjs`; measurements: `docs/measurements/v1.7.0-item3.md`.
 - **Worker and busy label:** while a core call runs, the busy label shows real
   elapsed time and "running in Web Worker". For erosion it also shows real
   progress from the core: `hydraulic 2,048 / 20,000 droplets (10%)` while waves
@@ -428,28 +455,28 @@ ceiling; 8192×8192 stays closed.
 
 Plainly: this browser build does not do the desktop's wgpu offscreen renderer
 and tile farm, node graph editor, material layers, colour stacks, textures,
-pads/protect masks, mesh objects with CSG, extended erosion processes,
-plugins, EXR/TIFF/GeoTIFF/RAW/glTF export, OBJ/STL/glTF import, native file
+pad editing (stored pads do enter the protect mask), mesh objects with CSG,
+plugins, TIFF/GeoTIFF/RAW raster export, OBJ/STL/glTF import, native file
 dialogs, prompt plans, CLI or MCP server, grids above 4096×4096 (8192×8192 is
-refused by the memory plan), wasm threads, persistence of masks and splat
-maps in project files, or local saves synced between browsers or devices
-(named slots with folders and tags, and `.tses` export/import files exist).
+refused by the memory plan), wasm threads, or local saves synced between
+browsers or devices (named slots with folders and tags, and `.tses`
+export/import files with library metadata exist in this browser only).
 
 - The wgpu offscreen renderer (colour render with materials and objects) and
   the tile render farm.
-- The node graph editor; material layers, colour/albedo stack, textures, pads,
-  protect masks and mesh objects with CSG. Masks and splat maps are session
-  state in the browser; carved-river and road masks persist in `.terrane`.
-- Extended erosion processes (fluvial, coastal, wind, glacial, snow, debris),
-  stratification hardness, erosion protection and WASM plugins.
-- TIFF, GeoTIFF, RAW, still-image and multi-channel EXR export, glTF/GLB
-  scene export; OBJ/STL/glTF import; native file dialogs; the
-  prompt-to-heightmap plans; the CLI and MCP server. The browser does write
-  16-bit grayscale PNG and uncompressed half-float OpenEXR of the height and
-  erosion maps (also flow, deposition, wetness, sediment and shaded) from the
-  Export and Views panels, and imports heightfields from a single-channel
-  grayscale PNG (8/16-bit) or uncompressed EXR heightmap through the Generate
-  panel (not general EXR files with several channels or compression).
+- The node graph editor; material layers, colour/albedo stack, textures, pad
+  editing and mesh objects with CSG. Masks and splat maps are saved in
+  `.terrane` (envelope 7), `.tses` (version 3) and local slots; carved-river
+  and road masks persist in `.terrane`.
+- Stratification hardness, GPU erosion and WASM plugins (extended processes
+  fluvial, coastal, wind, glacial, snow and debris now run in the browser with
+  mask layers and protect masks; `docs/measurements/v1.7.0-item2.md`).
+- TIFF/GeoTIFF/RAW raster export, still-image and multi-channel EXR export;
+  OBJ/STL/glTF import; native file dialogs; the prompt-to-heightmap plans; the
+  CLI and MCP server. The browser writes 16-bit grayscale PNG, uncompressed
+  half-float OpenEXR, glTF and GLB and imports grayscale PNG (8/16-bit),
+  uncompressed single-channel EXR, uncompressed single-channel TIFF/GeoTIFF
+  and RAW (raw16/raw32 with width and height) through the Generate panel.
 - Grids larger than 4096×4096 (the desktop app handles 8192×8192). The memory
   plan above prices 8192×8192 at 3,200 MiB resident (above the 1,024 MiB
   ceiling) and refuses it before allocation; 4096×4096 fits with 1 undo step
@@ -782,11 +809,12 @@ terrain drawn at 1440×900).
   (the worker result: the freeze is gone, wall time unchanged), so the page
   stays responsive. Erosion progress comes from the core (hydraulic droplets
   and waves, then the thermal phase); no wasm threads and no grids above 4096.
-- Hydraulic and thermal erosion only; no extended processes, stratification,
-  protection masks or plugins.
+- Hydraulic, thermal and extended erosion processes (fluvial, coastal, wind,
+  glacial, snow, debris) with mask layers and protect masks; no stratification
+  hardness, GPU erosion or plugins.
 - No node graph, material layers, colour stacks, textures, objects or CSG.
-  Masks and splat are browser session state and are not saved in `.terrane`
-  or `.tses`; rivers and roads are edited, carved and saved in `.terrane`.
+  Masks and splat are saved in `.terrane` (envelope 7), `.tses` (version 3) and
+  local slots; rivers and roads are edited, carved and saved in `.terrane`.
 - Named save slots in IndexedDB (slots 1–3 by default plus extra named slots;
   512 MiB budget each, priced before encoding so an over-budget session is
   refused and the last save kept; snapshots stored separately) with folders
@@ -794,10 +822,9 @@ terrain drawn at 1440×900).
   (format version 2, 512 MiB budget; old single-blob version 1 files still
   import); undo keeps 8 steps at 256×256 and below, 4 up to 2048×2048 and 1
   at 4096×4096. No sync between browsers or devices.
-- Project files hold the heightfield, erosion maps, rivers, roads and
-  carved-river/road masks; browser masks and splat, materials, colour stacks,
-  textures, graph and objects are not saved (materials, graph and objects are
-  desktop only).
+- Project files hold the heightfield, erosion maps, rivers, roads, carved
+  masks, browser mask layers and splat weights; materials, colour stacks,
+  textures, graph and objects are not saved (they are desktop only).
 
 ## Files
 
