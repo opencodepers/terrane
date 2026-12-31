@@ -72,6 +72,9 @@ const state = {
     protect: false,
     protectMargin: 0,
     protectFeather: 12,
+    proc: "fluvial",
+    procIterations: 8,
+    procSeed: 7,
   },
   aux: { masks: [], active: "", splat: null, maskBytes: 0, splatBytes: 0, lastMessage: "", lastRefused: "", lastPaint: null, exportBytes: 0, exportMessage: "" },
   auxPreview: null,
@@ -2021,6 +2024,26 @@ async function doErode(overrides) {
   return stats;
 }
 
+async function doProcess(overrides) {
+  if (!state.ready) { setMessage("Generate terrain first", true); return null; }
+  if (overrides) Object.assign(state.ero, overrides);
+  const e = state.ero;
+  const params = { kind: e.proc, iterations: e.procIterations, seed: e.procSeed };
+  if (e.mask) params.mask = e.mask;
+  if (e.protect) params.protect = { rivers: true, roads: true, marginM: e.protectMargin, featherM: e.protectFeather };
+  const stats = await runCore(`Running ${e.proc} process…`, (p) => state.engine.process(p), params);
+  if (stats) {
+    if (stats.erosion && stats.erosion.hydraulic) state.lastErosion = stats.erosion;
+    const pr = (stats.erosion || {}).process || {};
+    const maskBits = [];
+    if ((stats.erosion || {}).maskLayer) maskBits.push(`mask '${stats.erosion.maskLayer}'`);
+    if ((stats.erosion || {}).protect) maskBits.push("protect mask");
+    setMessage(`Process ${pr.operator || e.proc} done in ${state.lastMs.toFixed(0)} ms: total erosion ${Number(pr.total_erosion || 0).toFixed(4)}, total deposition ${Number(pr.total_deposition || 0).toFixed(4)}, max erosion ${Number(pr.max_erosion || 0).toFixed(4)}${maskBits.length ? `, applied ${maskBits.join(" + ")}` : ""}`);
+    if (state.panel === "erosion") renderPanel();
+  }
+  return stats;
+}
+
 async function doBrush(params) {
   if (!state.ready) { setMessage("Generate terrain first", true); return null; }
   try {
@@ -3021,6 +3044,16 @@ function renderPanel() {
         ${rowRange("ero-protect-feather", "Protect feather (m)", e.protectFeather, 0, 2000, 10, "fade distance", 0)}
       </div>
       <div class="tw-section">
+        <div class="s2-Section-header"><span data-icon="zap"></span> Extended processes</div>
+        <p class="s2-Section-note">Desktop parity from the node graph: runs <code>terrane_core::erosion_extra::ProcessParams::apply_masked</code> for fluvial, coastal, wind, glacial, snow or debris, using the mask layer and Protect settings above. One undo step per run; the report is in <code>stats.erosion.process</code>.</p>
+        ${rowSelect("proc-kind", "Process", e.proc, [["fluvial", "Fluvial (stream power)"], ["coastal", "Coastal (waves)"], ["wind", "Wind"], ["glacial", "Glacial"], ["snow", "Snow accumulation"], ["debris", "Debris flow"]])}
+        ${rowRange("proc-iter", "Iterations", e.procIterations, 1, 64, 1, "core parameter", 0)}
+        ${rowRange("proc-seed", "Seed", e.procSeed, 1, 9999, 1, "deterministic", 0)}
+        <div class="tw-btn-row">
+          <button class="s2-Button s2-Button--primary s2-Button--S" id="btn-process" type="button"><span data-icon="play"></span> Run extended process</button>
+        </div>
+      </div>
+      <div class="tw-section">
         <div class="s2-Section-header"><span data-icon="gear"></span> Thermal erosion</div>
         <div class="s2-Field-row tw-row-toggle"><label for="ero-thermal">Run thermal erosion after hydraulic</label><input class="s2-Switch" type="checkbox" id="ero-thermal"${e.useThermal ? " checked" : ""}></div>
         ${rowRange("ero-talus", "Talus angle (deg)", e.talusAngleDeg, 20, 60, 1, "slope limit", 0)}
@@ -3030,7 +3063,7 @@ function renderPanel() {
           <button class="s2-Button s2-Button--primary s2-Button--S" id="btn-erode" type="button"><span data-icon="zap"></span> Apply erosion</button>
         </div>
         <div class="s2-InlineAlert tw-info-box" id="erosion-report" hidden></div>
-        <p class="s2-Section-note">Desktop only: extended processes (fluvial, coastal, wind, glacial, snow, debris), stratification hardness and GPU erosion.</p>
+        <p class="s2-Section-note">Desktop only: stratification hardness and GPU erosion.</p>
       </div>`;
     bindRange("ero-droplets", e, "droplets");
     bindRange("ero-capacity", e, "capacity");
@@ -3052,6 +3085,10 @@ function renderPanel() {
     $("ero-protect").addEventListener("change", (ev) => { e.protect = ev.target.checked; });
     bindRange("ero-protect-margin", e, "protectMargin", 0);
     bindRange("ero-protect-feather", e, "protectFeather", 0);
+    $("proc-kind").addEventListener("change", (ev) => { e.proc = ev.target.value; });
+    bindRange("proc-iter", e, "procIterations", 0);
+    bindRange("proc-seed", e, "procSeed", 0);
+    $("btn-process").addEventListener("click", () => doProcess());
     $("btn-erode").addEventListener("click", () => doErode());
     updateErosionReport();
     return;
@@ -3369,7 +3406,7 @@ function graphNodes() {
   const genLabel = g.preset === "custom" ? g.kind : g.preset;
   return [
     { id: "generator", cardId: "gen1", title: "Generator", sub: `${genLabel} · ${s ? s.width + "×" + s.height : "—"}`, x: 8, y: 16, panel: "generate" },
-    { id: "erosion", cardId: "ero1", title: "Erosion", sub: ero ? `${ero.hydraulic.droplets.toLocaleString("en-US")} droplets` : (s && s.hasMaps ? "maps present" : "not run yet"), x: 8, y: 104, panel: "erosion" },
+    { id: "erosion", cardId: "ero1", title: "Erosion", sub: ero && ero.hydraulic ? `${ero.hydraulic.droplets.toLocaleString("en-US")} droplets` : (s && s.hasMaps ? "maps present" : "not run yet"), x: 8, y: 104, panel: "erosion" },
     { id: "brush", cardId: "bsh1", title: "Brush", sub: state.lastBrush ? `last: ${state.lastBrush.tool}` : "paint height", x: 8, y: 192, panel: "brush" },
     { id: "maps", cardId: "map1", title: "Maps", sub: state.view === "map" ? `showing ${state.mapKind}` : (s && s.hasMaps ? "maps ready" : "needs erosion"), x: 176, y: 60, panel: "views" },
     { id: "output", cardId: "out1", title: "Export", sub: "PNG · OBJ · STL", x: 176, y: 148, panel: "export" },

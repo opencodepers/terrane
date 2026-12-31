@@ -1632,9 +1632,58 @@ try {
     const emS8 = await emSum();
     ok("undo restores the heights from before the masked erosion run", Math.abs(emS8 - emS6) < 1e-3,
       `height sum ${emS8.toFixed(2)} vs before run ${emS6.toFixed(2)}, undo ${emUndo0} → ${emUndo0 - 1}`);
+    // Swapped item 2: extended processes from terrane-core (ProcessParams::apply_masked).
+    const procOpts = await em.locator("#proc-kind option").evaluateAll((els) => els.map((o) => o.value));
+    ok("erosion panel offers the six core extended processes with iterations and seed",
+      ["fluvial", "coastal", "wind", "glacial", "snow", "debris"].every((k) => procOpts.includes(k))
+        && (await em.locator("#proc-iter").count()) === 1 && (await em.locator("#proc-seed").count()) === 1,
+      `processes ${procOpts.join(", ")}`);
+    await em.selectOption("#proc-kind", "fluvial");
+    await emSet("proc-iter", 4);
+    await emSet("proc-seed", 7);
+    await em.selectOption("#ero-mask", "");
+    await em.uncheck("#ero-protect");
+    const pS0 = await emSum();
+    await em.click("#btn-process");
+    await emWait(/^Process fluvial done/);
+    const pS1 = await emSum();
+    const pR1 = await emStatus();
+    const pRep = pR1.stats.erosion && pR1.stats.erosion.process;
+    ok("fluvial process runs terrane-core ProcessParams::apply_masked and reports in stats.erosion.process",
+      Math.abs(pS1 - pS0) > 0.001 && pRep && pRep.operator === "fluvial" && pRep.iterations === 4 && pRep.total_erosion > 0
+        && pR1.stats.erosion.processKind === "fluvial" && pR1.stats.erosion.protect === false,
+      `height sum ${pS0.toFixed(2)} → ${pS1.toFixed(2)}, ${pRep ? `${pRep.operator} iterations ${pRep.iterations}, total erosion ${Number(pRep.total_erosion).toFixed(4)}` : "no report"}`);
+    await em.selectOption("#ero-mask", "zero");
+    const mS0 = await emSum();
+    await em.click("#btn-process");
+    await emWait(/applied mask 'zero'/);
+    const mS1 = await emSum();
+    const mR = await emStatus();
+    ok("process with mask layer 'zero' leaves heights unchanged and reports maskLayer",
+      Math.abs(mS1 - mS0) < 1e-6 && mR.stats.erosion && mR.stats.erosion.maskLayer === "zero"
+        && mR.stats.erosion.process && mR.stats.erosion.process.total_erosion === 0,
+      `height sum delta ${(mS1 - mS0).toFixed(6)}, maskLayer ${mR.stats.erosion ? mR.stats.erosion.maskLayer : "?"}, total erosion ${mR.stats.erosion && mR.stats.erosion.process ? mR.stats.erosion.process.total_erosion : "?"}`);
+    await em.selectOption("#ero-mask", "");
+    await em.selectOption("#proc-kind", "coastal");
+    const cQ0 = await em.evaluate(() => window.__terrane.heightSqSum());
+    const cSum0 = await emSum();
+    await em.click("#btn-process");
+    await emWait(/^Process coastal done/);
+    const cQ1 = await em.evaluate(() => window.__terrane.heightSqSum());
+    const cR = await emStatus();
+    const cRep = cR.stats.erosion && cR.stats.erosion.process;
+    ok("coastal process runs through the same core path and reshapes the terrain",
+      cRep && cRep.operator === "coastal" && cRep.total_erosion > 0 && cRep.max_erosion > 0 && Math.abs(cQ1 - cQ0) > 1e-6,
+      `heightSqSum ${cQ0.toFixed(4)} → ${cQ1.toFixed(4)}, operator ${cRep ? cRep.operator : "?"}, total erosion ${cRep ? Number(cRep.total_erosion).toFixed(4) : "?"}`);
+    await em.click("#tb-undo");
+    await em.waitForFunction((u) => window.__terrane.status().stats.undo === u - 1 && !window.__terrane.status().busy, cR.stats.undo, { timeout: 30000 });
+    const uSum = await emSum();
+    ok("undo restores the terrain from before the coastal process run", Math.abs(uSum - cSum0) < 1e-3,
+      `height sum ${uSum.toFixed(4)} vs before run ${cSum0.toFixed(4)}`);
     await em.screenshot({ path: path.join(CHECKS, "desktop-erosion-masks-1440.png") });
     ok("erosion masks page has no console errors", emErrors.length === 0, emErrors.join(" | ").slice(0, 220));
     numbers.erosionMasks = { maskOptions: emOpts.filter(Boolean), deltaMaskZero: Number((emS3 - emS2).toFixed(6)), deltaProtectAllOne: Number((emS5 - emS4).toFixed(6)), deltaUnmasked: Number((emS1 - emS0).toFixed(6)) };
+    numbers.extendedProcesses = { options: procOpts, fluvial: { iterations: 4, seed: 7, delta: Number(Math.abs(pS1 - pS0).toFixed(6)), totalErosion: pRep ? pRep.total_erosion : null, totalDeposition: pRep ? pRep.total_deposition : null, maxErosion: pRep ? pRep.max_erosion : null }, coastalSqDelta: Number(Math.abs(cQ1 - cQ0).toFixed(6)) };
     await emCtx.close();
   }
 

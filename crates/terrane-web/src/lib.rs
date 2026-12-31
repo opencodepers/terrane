@@ -1335,6 +1335,125 @@ pub extern "C" fn tw_erode_step() -> u32 {
 }
 
 /// Finish the erosion run: maps, thermal erosion and stats JSON.
+/// Run one extended erosion process (`ProcessParams::apply_masked` from
+/// terrane-core) with the same optional mask layer and protect mask as
+/// hydraulic/thermal erosion. One undo snapshot; the report lands in
+/// `stats.erosion.process`.
+fn apply_process(state: &mut State, input: &Value) -> Result<Value, String> {
+    if !state.ready {
+        return Err("no terrain yet: generate one first".to_string());
+    }
+    let kind = input
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("fluvial")
+        .to_ascii_lowercase();
+    let iterations = u32_of(input, "iterations", 8).clamp(1, 256);
+    let seed = u32_of(input, "seed", 7) as u64;
+    let cells = state.height().cells();
+    let has_protect = input.get("protect").map(|v| !v.is_null()).unwrap_or(false);
+    let has_mask = input_name(input, "mask").is_some();
+    if has_protect || has_mask {
+        guard_aux_bytes(
+            state,
+            cells * 4 * if has_protect { 3 } else { 1 },
+            "process mask",
+        )?;
+    }
+    let (mask, mask_layer, protect_used) = build_erosion_mask(state, input)?;
+    {
+        use terrane_core::erosion_extra::{
+            CoastalParams, DebrisParams, FluvialParams, GlacialParams, ProcessParams, SnowParams,
+            WindParams,
+        };
+        let params = match kind.as_str() {
+            "fluvial" => ProcessParams::Fluvial(FluvialParams {
+                iterations,
+                seed,
+                ..Default::default()
+            }),
+            "coastal" => ProcessParams::Coastal(CoastalParams {
+                iterations,
+                seed,
+                ..Default::default()
+            }),
+            "wind" => ProcessParams::Wind(WindParams {
+                iterations,
+                seed,
+                ..Default::default()
+            }),
+            "glacial" => ProcessParams::Glacial(GlacialParams {
+                iterations,
+                seed,
+                ..Default::default()
+            }),
+            "snow" => ProcessParams::Snow(SnowParams {
+                iterations,
+                seed,
+                ..Default::default()
+            }),
+            "debris" => ProcessParams::Debris(DebrisParams {
+                iterations,
+                seed,
+                ..Default::default()
+            }),
+            other => {
+                return Err(format!(
+                "unknown process '{other}' (use fluvial, coastal, wind, glacial, snow or debris)"
+            ))
+            }
+        };
+        state.snapshot();
+        let report = params
+            .apply_masked(&mut state.project.heightfield, mask.as_deref())
+            .map_err(|e| format!("{kind} process failed: {e}"))?;
+        let rep = serde_json::to_value(&report).unwrap_or(Value::Null);
+        state.erosion_reports = serde_json::Map::new();
+        state.erosion_reports.insert("process".to_string(), rep);
+        state
+            .erosion_reports
+            .insert("processKind".to_string(), Value::String(kind.clone()));
+        state.erosion_reports.insert(
+            "maskLayer".to_string(),
+            match &mask_layer {
+                Some(name) => Value::String(name.clone()),
+                None => Value::Null,
+            },
+        );
+        state
+            .erosion_reports
+            .insert("protect".to_string(), Value::Bool(protect_used));
+        let mask_text = match (&mask_layer, protect_used) {
+            (Some(n), true) => format!(", applied mask '{n}' + protect mask"),
+            (Some(n), false) => format!(", applied mask '{n}'"),
+            (None, true) => ", applied protect mask".to_string(),
+            (None, false) => String::new(),
+        };
+        state.message = format!(
+            "Process {kind} done: total erosion {:.4}, total deposition {:.4}, max erosion {:.4}{mask_text}",
+            report.total_erosion, report.total_deposition, report.max_erosion
+        );
+    }
+    let mut out = state.stats();
+    if let Some(obj) = out.as_object_mut() {
+        obj.insert(
+            "erosion".to_string(),
+            Value::Object(std::mem::take(&mut state.erosion_reports)),
+        );
+        obj.insert("ok".to_string(), Value::Bool(true));
+    }
+    Ok(out)
+}
+
+#[no_mangle]
+pub extern "C" fn tw_process() -> u32 {
+    let r = with_state(|s| {
+        let input = read_input(s)?;
+        apply_process(s, &input)
+    });
+    finish_json(r)
+}
+
 #[no_mangle]
 pub extern "C" fn tw_erode_finish() -> u32 {
     let r = with_state(finish_erode);
