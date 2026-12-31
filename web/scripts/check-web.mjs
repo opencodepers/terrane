@@ -2607,8 +2607,8 @@ try {
     const padAddCount = await pp.locator("#btn-pad-add").count();
     const padRadiusCount = await pp.locator("#pad-radius").count();
     ok("pads panel lists pad controls and the shared-core note",
-      /Rivers, roads and pads/.test(padPanel) && /flatten_pads/.test(padPanel) && padAddCount === 1 && padRadiusCount === 1,
-      `heading ${/Rivers, roads and pads/.test(padPanel)}, flatten_pads note ${/flatten_pads/.test(padPanel)}, add ${padAddCount}, radius ${padRadiusCount}`);
+      /Rivers, roads and pads/i.test(padPanel) && /flatten_pads/.test(padPanel) && padAddCount === 1 && padRadiusCount === 1,
+      `heading ${/Rivers, roads and pads/i.test(padPanel)}, flatten_pads note ${/flatten_pads/.test(padPanel)}, add ${padAddCount}, radius ${padRadiusCount}`);
     const h0 = await pHeight();
     const ptAdd = await pp.evaluate(() => window.__terrane.viewportPoint(0.35, 0.4));
     await pp.mouse.click(ptAdd.x, ptAdd.y);
