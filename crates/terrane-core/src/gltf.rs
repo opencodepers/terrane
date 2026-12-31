@@ -888,6 +888,19 @@ pub fn export_scene(
     stride: usize,
     glb: bool,
 ) -> Result<GltfExportReport> {
+    let (bytes, report) = export_scene_bytes(project, stride, glb)?;
+    std::fs::write(path, &bytes)?;
+    Ok(report)
+}
+
+/// Export the whole project as glTF (`glb = false`, self-contained JSON with a
+/// base64 data-URI buffer) or GLB (`glb = true`) bytes in memory, with the
+/// same validation, mesh, material maps and extras as [`export_scene`].
+pub fn export_scene_bytes(
+    project: &Project,
+    stride: usize,
+    glb: bool,
+) -> Result<(Vec<u8>, GltfExportReport)> {
     let hf = &project.heightfield;
     hf.validate()?;
     for o in &project.objects {
@@ -1124,8 +1137,7 @@ pub fn export_scene(
         serde_json::to_vec_pretty(&root)
             .map_err(|e| TerraneError::Invalid(format!("cannot encode glTF JSON: {e}")))?
     };
-    std::fs::write(path, &bytes)?;
-    Ok(GltfExportReport {
+    let report = GltfExportReport {
         format: if glb {
             "glb".to_string()
         } else {
@@ -1138,7 +1150,8 @@ pub fn export_scene(
         materials: 2,
         splat_layers,
         bytes: bytes.len() as u64,
-    })
+    };
+    Ok((bytes, report))
 }
 
 /// Export the whole scene as a self-contained `.gltf` (data-URI buffer).

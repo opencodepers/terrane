@@ -1285,6 +1285,49 @@ pub extern "C" fn tw_export_mesh() -> u32 {
     }
 }
 
+fn export_scene_bytes(state: &mut State, input: &Value) -> Result<(), String> {
+    if !state.ready {
+        return Err("no terrain yet: generate one first".to_string());
+    }
+    let format = input
+        .get("format")
+        .and_then(Value::as_str)
+        .unwrap_or("gltf")
+        .to_ascii_lowercase();
+    let glb = match format.as_str() {
+        "gltf" => false,
+        "glb" => true,
+        other => return Err(format!("unknown scene format '{other}' (use gltf or glb)")),
+    };
+    let max_vertices = u32_of(input, "maxVertices", 65_536).max(2) as usize;
+    let hf = state.height();
+    let stride = terrane_core::mesh_stride(hf.width, hf.height, max_vertices);
+    let (bytes, report) = terrane_core::gltf::export_scene_bytes(&state.project, stride, glb)
+        .map_err(|e| format!("{} export failed: {e}", format.to_ascii_uppercase()))?;
+    state.message = format!(
+        "{} exported ({} bytes, stride {stride}, {} terrain vertices, {} triangles, {} images)",
+        report.format.to_ascii_uppercase(),
+        bytes.len(),
+        report.terrain_vertices,
+        report.terrain_triangles,
+        report.images
+    );
+    state.last_export_bytes = bytes.len();
+    state.output = bytes;
+    Ok(())
+}
+
+#[no_mangle]
+pub extern "C" fn tw_export_scene() -> u32 {
+    match with_state(|s| {
+        let input = read_input(s)?;
+        export_scene_bytes(s, &input)
+    }) {
+        Some(()) => 0,
+        None => 1,
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn tw_save_project() -> u32 {
     match with_state(|s| {
@@ -1386,6 +1429,108 @@ fn import_heightmap(state: &mut State) -> Result<Value, String> {
 #[no_mangle]
 pub extern "C" fn tw_import_heightmap() -> u32 {
     let r = with_state(import_heightmap);
+    finish_json(r)
+}
+
+/// Shared install path after a heightfield was decoded from any format:
+/// browser grid range, resident guard, replace terrain and clear history.
+fn install_imported_heightfield(
+    state: &mut State,
+    hf: Heightfield,
+    kind: &str,
+) -> Result<Value, String> {
+    let (w, h) = (hf.width, hf.height);
+    check_web_heightmap_size(w, h)?;
+    guard_import_cells(w * h, state.last_export_bytes)?;
+    let name = hf.meta.name.clone();
+    let cells = hf.cells();
+    state.project = Project::new(hf);
+    state.undo.clear();
+    state.redo.clear();
+    state.reset_aux();
+    state.stage = None;
+    state.ready = true;
+    state.last_export_bytes = 0;
+    state.message = format!("Heightfield imported from {kind}: {name} ({w}x{h}, {cells} cells)");
+    Ok(state.stats())
+}
+
+/// Split a packed import input: 4-byte little-endian JSON header length, JSON
+/// header, then raw file bytes.
+fn parse_packed_input(input: &[u8]) -> Result<(Value, Vec<u8>), String> {
+    if input.len() < 4 {
+        return Err("import input is truncated".to_string());
+    }
+    let n = u32::from_le_bytes([input[0], input[1], input[2], input[3]]) as usize;
+    if n > 65_536 || 4 + n > input.len() {
+        return Err("import header is truncated".to_string());
+    }
+    let spec: Value = serde_json::from_slice(&input[4..4 + n])
+        .map_err(|e| format!("import header is not JSON: {e}"))?;
+    Ok((spec, input[4 + n..].to_vec()))
+}
+
+/// Import a heightfield in any supported browser format: grayscale PNG,
+/// uncompressed OpenEXR, uncompressed single-channel TIFF or GeoTIFF (detected
+/// from the bytes), and raw samples when the header gives `format`
+/// (`raw16`/`raw32`), `width` and `height`. Uses the same core readers as the
+/// desktop (`terrane_core::interchange`).
+fn import_heightmap_ex(state: &mut State) -> Result<Value, String> {
+    let input = state.input.clone();
+    let (spec, bytes) =
+        parse_packed_input(&input).map_err(|e| format!("heightfield import failed: {e}"))?;
+    let raw_format = spec
+        .get("format")
+        .and_then(Value::as_str)
+        .unwrap_or("auto")
+        .to_ascii_lowercase();
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        let hf = terrane_core::interchange::import_heightfield_bytes(&bytes)
+            .map_err(|e| format!("heightfield import failed: {e}"))?;
+        return install_imported_heightfield(state, hf, "PNG");
+    }
+    if bytes.starts_with(&[0x76, 0x2F, 0x31, 0x01]) {
+        let hf = terrane_core::interchange::import_heightfield_bytes(&bytes)
+            .map_err(|e| format!("heightfield import failed: {e}"))?;
+        return install_imported_heightfield(state, hf, "EXR");
+    }
+    if terrane_core::interchange::is_tiff_bytes(&bytes) {
+        let (hf, geotiff) = terrane_core::interchange::import_tiff_heightfield(&bytes)
+            .map_err(|e| format!("heightfield import failed: {e}"))?;
+        let kind = if geotiff { "GeoTIFF" } else { "TIFF" };
+        return install_imported_heightfield(state, hf, kind);
+    }
+    match raw_format.as_str() {
+        "raw16" | "raw32" | "raw" => {
+            let float = raw_format == "raw32";
+            let width = spec
+                .get("width")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| {
+                    "heightfield import failed: RAW import needs width and height".to_string()
+                })? as usize;
+            let height = spec
+                .get("height")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| {
+                    "heightfield import failed: RAW import needs width and height".to_string()
+                })? as usize;
+            let hf = terrane_core::interchange::import_raw_heightfield(&bytes, width, height, float)
+                .map_err(|e| format!("heightfield import failed: {e}"))?;
+            install_imported_heightfield(state, hf, if float { "RAW32" } else { "RAW16" })
+        }
+        "auto" => Err(
+            "heightfield import failed: unrecognized format. Supported: grayscale PNG (16-bit or 8-bit), uncompressed single-channel OpenEXR, uncompressed 16-bit or 32-bit float TIFF/GeoTIFF, and RAW (pick RAW16 or RAW32 and give width and height)".to_string(),
+        ),
+        other => Err(format!(
+            "heightfield import failed: unknown import format '{other}' (use auto, raw16 or raw32)"
+        )),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn tw_import_heightmap_ex() -> u32 {
+    let r = with_state(import_heightmap_ex);
     finish_json(r)
 }
 
