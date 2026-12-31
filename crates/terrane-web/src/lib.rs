@@ -515,10 +515,9 @@ fn erosion_progress(state: &State) -> Value {
 /// (rivers, roads, pads and the painted `protect` mask layer), combined with
 /// the base mask as `base * (1 - protect)` by `terrane_core::protect`.
 /// Returns `(combined mask, mask layer name, protect applied)`.
-fn build_erosion_mask(
-    state: &State,
-    input: &Value,
-) -> Result<(Option<Vec<f32>>, Option<String>, bool), String> {
+type ErosionMaskBuild = (Option<Vec<f32>>, Option<String>, bool);
+
+fn build_erosion_mask(state: &State, input: &Value) -> Result<ErosionMaskBuild, String> {
     let layer_name = input_name(input, "mask");
     let base = match &layer_name {
         Some(name) => Some(find_mask(state, name)?.data),
