@@ -2230,6 +2230,7 @@ function applyAuxResult(res) {
   if (res.paint) a.lastPaint = res.paint;
   if (state.stats) {
     state.stats.maskCount = a.masks.length;
+    state.stats.maskNames = a.masks.map((m) => m.name);
     state.stats.maskBytes = a.maskBytes;
     state.stats.hasSplat = Boolean(a.splat);
   }
