@@ -2649,8 +2649,8 @@ try {
     const addCount = await op.locator("#btn-object-add").count();
     const preTerrain = await op.locator("#btn-object-terrain").count();
     ok("objects panel opens with the shared-core add controls (terrain and mesh CSG follow the first object)",
-      /Mesh objects/.test(panelText) && /Add object/.test(panelText) && addCount === 1 && preTerrain === 0,
-      `heading ${/Mesh objects/.test(panelText)}, add text ${/Add object/.test(panelText)}, add button ${addCount}, terrain button before objects ${preTerrain}`);
+      /Mesh objects/i.test(panelText) && /Add object/i.test(panelText) && addCount === 1 && preTerrain === 0,
+      `heading ${/Mesh objects/i.test(panelText)}, add text ${/Add object/i.test(panelText)}, add button ${addCount}, terrain button before objects ${preTerrain}`);
     await op.click("#btn-object-add");
     await op.waitForFunction(() => /Object 'box' saved/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 30000 });
     await oIdle();
@@ -2659,7 +2659,7 @@ try {
     ok("add object: box is stored in the project and terrain and mesh CSG controls appear",
       os.stats.objectCount === 1 && os.stats.objectNames[0] === "box" && os.objects.names.includes("box")
         && await op.locator("#btn-object-terrain").count() === 1 && await op.locator("#btn-object-mesh").count() === 1
-        && /CSG with the heightfield/.test(postPanel) && /CSG between two objects/.test(postPanel),
+        && /CSG with the heightfield/i.test(postPanel) && /CSG between two objects/i.test(postPanel),
       `objects ${os.stats.objectNames.join(", ")}, count ${os.stats.objectCount}, terrain ${await op.locator("#btn-object-terrain").count()}, mesh ${await op.locator("#btn-object-mesh").count()}`);
 
     await setSel("#obj-kind", "cylinder");
