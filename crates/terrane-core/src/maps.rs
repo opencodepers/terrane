@@ -867,7 +867,12 @@ pub fn load_png_rgba(path: &Path) -> Result<(usize, usize, Vec<u8>)> {
     let mut file = File::open(path)?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
-    let mut decoder = png::Decoder::new(std::io::Cursor::new(&bytes));
+    load_png_rgba_bytes(&bytes)
+}
+
+/// Decode any PNG byte slice as RGBA8 pixels (same rules as `load_png_rgba`).
+pub fn load_png_rgba_bytes(bytes: &[u8]) -> Result<(usize, usize, Vec<u8>)> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::EXPAND);
     let mut reader = decoder
         .read_info()

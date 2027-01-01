@@ -2174,6 +2174,229 @@ try {
     await mCtx.close();
   }
 
+  // -------------------------------------------- Colour/albedo stack and PNG textures
+  section("Colour and textures: shared-core albedo stack, PNG texture import and mapping, channel previews, bake cost and .terrane round trip");
+  {
+    const cErrors = [];
+    const { context: cCtx, page: cp } = await boot(browser, base, { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 }, cErrors);
+    const cStatus = () => cp.evaluate(() => window.__terrane.status());
+    const cfx = (name) => path.join(CHECKS, "fixtures", name);
+    const waitColour = () => cp.waitForFunction(() => !!document.getElementById("btn-albedo-add") && !window.__terrane.status().busy, null, { timeout: 30000 });
+    await cp.click('.tw-rail-btn[data-panel="colour"]');
+    await waitColour();
+    const cText = await cp.locator("#panel-body").innerText();
+    ok("colour panel exists with layer kinds, PNG texture import, mapping fields and channel controls",
+      /Colour and texture stack/i.test(cText) && /Albedo layer kind/i.test(cText) && /PNG textures/i.test(cText)
+        && /Triplanar projection/i.test(cText) && (await cp.locator("#btn-albedo-preview").count()) === 1
+        && (await cp.locator("#btn-albedo-add").count()) === 1 && (await cp.locator("#albedo-texture-file").count()) === 1,
+      `heading ${/Colour and texture stack/i.test(cText)}, add ${await cp.locator("#btn-albedo-add").count()}, import ${await cp.locator("#albedo-texture-file").count()}`);
+
+    // Import three committed PNG fixtures (albedo, roughness, normal) through the core decoder.
+    for (const [kind, file, name] of [["albedo", "texture-albedo.png", "grass"], ["roughness", "texture-roughness.png", "rough"], ["normal", "texture-normal.png", "nrm"]]) {
+      await waitColour();
+      await cp.selectOption("#albedo-texture-kind", kind);
+      await cp.fill("#albedo-texture-name", name);
+      await cp.dispatchEvent("#albedo-texture-name", "input");
+      await cp.setInputFiles("#albedo-texture-file", cfx(file));
+      await cp.waitForFunction((n) => new RegExp(`^Texture '${n}' imported:`).test(window.__terrane.status().message) && !window.__terrane.status().busy, name, { timeout: 60000 });
+      await waitColour();
+    }
+    let cv = (await cStatus()).albedoView;
+    ok("PNG texture import stores albedo, roughness and normal textures with sizes and bytes",
+      cv && cv.textures.length === 3 && cv.textures.every((t) => t.width === 8 && t.height === 8 && t.bytes === 256)
+        && cv.textures.map((t) => t.kind).join(",") === "albedo,roughness,normal",
+      `textures ${cv ? cv.textures.map((t) => `${t.name}:${t.kind}:${t.width}x${t.height}:${t.bytes}`).join(", ") : "none"}`);
+
+    // A bad PNG is refused with a readable message and no texture added.
+    await waitColour();
+    await cp.fill("#albedo-texture-name", "badtex");
+    await cp.dispatchEvent("#albedo-texture-name", "input");
+    await cp.setInputFiles("#albedo-texture-file", cfx("bad.gltf"));
+    await cp.waitForFunction(() => /texture import failed:/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 30000 });
+    await waitColour();
+    cv = (await cStatus()).albedoView;
+    ok("non-PNG texture bytes are refused and the texture list stays unchanged",
+      /texture import failed:/.test((await cStatus()).message) && cv.textures.length === 3,
+      `message "${(await cStatus()).message.slice(0, 90)}", textures ${cv.textures.length}`);
+
+    // Initialize the splat map so a splat-mask layer can reference material rock.
+    await cp.click('.tw-rail-btn[data-panel="masks"]');
+    await cp.waitForFunction(() => !!document.getElementById("btn-splat-init"), null, { timeout: 15000 });
+    await cp.click("#btn-splat-init");
+    await cp.waitForFunction(() => { const st = window.__terrane.status(); return !st.busy && st.aux.splat && st.aux.splat.materials.includes("rock"); }, null, { timeout: 60000 });
+    await cp.click('.tw-rail-btn[data-panel="colour"]');
+    await waitColour();
+
+    // Add all six layer kinds through the panel.
+    const addLayer = async (kind, name, extra = async () => {}) => {
+      await waitColour();
+      await cp.selectOption("#albedo-new-kind", kind);
+      await cp.fill("#albedo-new-name", name);
+      await cp.dispatchEvent("#albedo-new-name", "input");
+      await extra();
+      await cp.click("#btn-albedo-add");
+      await cp.waitForFunction((n) => new RegExp(`^Albedo layer '${n}' added`).test(window.__terrane.status().message) && !window.__terrane.status().busy, name, { timeout: 60000 });
+      await waitColour();
+    };
+    await addLayer("colour", "base");
+    await addLayer("slope", "slopes");
+    await addLayer("height", "high");
+    await addLayer("noise", "grain");
+    await addLayer("texture", "grass_tex", async () => {
+      await cp.selectOption("#albedo-new-texture", "grass");
+      await cp.evaluate(() => {
+        for (const [id, v] of [["albedo-new-tiling", "3"], ["albedo-new-scale", "1.5"], ["albedo-new-rotation", "25"]]) {
+          const el = document.getElementById(id); el.value = v; el.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+        const tri = document.getElementById("albedo-new-triplanar"); tri.checked = true; tri.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+    });
+    await addLayer("splat-mask", "splat_rock");
+    cv = (await cStatus()).albedoView;
+    ok("adding colour, slope, height, noise, texture and splat-mask layers builds the shared-core stack",
+      cv && cv.layers.length === 6 && cv.layers.map((l) => l.kind).join(",") === "colour,slope,height,noise,texture,splat_mask",
+      `layers ${cv ? cv.layers.map((l) => `${l.name}:${l.kind}`).join(", ") : "none"}`);
+    const texLayer = cv.layers.find((l) => l.name === "grass_tex");
+    ok("texture layer keeps tiling, scale, rotation and triplanar mapping parameters",
+      texLayer && texLayer.kindData.tiling === 3 && texLayer.kindData.scale === 1.5 && texLayer.kindData.rotation_deg === 25 && texLayer.kindData.triplanar === true,
+      `mapping ${texLayer ? JSON.stringify(texLayer.kindData) : "missing"}`);
+
+    // Update opacity and blend mode through the panel; digest changes and stays valid.
+    await cp.selectOption('[data-albedo-blend="grass_tex"]', "overlay");
+    await cp.waitForFunction(() => /Albedo layer 'grass_tex' updated/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 30000 });
+    await waitColour();
+    const cvBlend = (await cStatus()).albedoView;
+    ok("editing a layer blend mode updates the shared-core stack digest",
+      cvBlend.layers.find((l) => l.name === "grass_tex").blend === "overlay" && cvBlend.digest !== cv.digest,
+      `blend overlay, digest ${cv.digest} -> ${cvBlend.digest}`);
+    cv = cvBlend;
+
+    // Bake and preview all three material channels in the Map view.
+    const previews = {};
+    for (const channel of ["albedo", "roughness", "normal"]) {
+      await waitColour();
+      await cp.selectOption("#albedo-channel", channel);
+      await cp.click("#btn-albedo-preview");
+      await cp.waitForFunction((ch) => window.__terrane.status().message.startsWith(`Colour bake ready (${ch})`) && !window.__terrane.status().busy && window.__terrane.status().view === "map", channel, { timeout: 60000 });
+      await cp.waitForTimeout(180);
+      const px = await cp.evaluate(() => window.__terrane.renderNow());
+      const st = await cStatus();
+      previews[channel] = { mean: px ? Number(px.mean.toFixed(2)) : null, mapW: st.mapW, plan: st.albedoView.plan };
+      ok(`material channel ${channel} bakes through core and previews in the Map view`,
+        px && px.mean > 0.1 && st.mapW === 256 && st.albedoView.bakeBytes === 256 * 256 * 7,
+        `mean ${px ? px.mean.toFixed(2) : "none"}, map ${st.mapW}×${st.gridH}, bake ${st.albedoView.bakeBytes} bytes, plan ${(st.albedoView.plan.peakBytes / 1048576).toFixed(1)} MiB`);
+    }
+    ok("albedo, roughness and normal previews produce different views",
+      previews.albedo.mean !== previews.roughness.mean || previews.roughness.mean !== previews.normal.mean || previews.albedo.mean !== previews.normal.mean,
+      `means albedo ${previews.albedo.mean}, roughness ${previews.roughness.mean}, normal ${previews.normal.mean}`);
+
+    // Channel settings persist in the view.
+    await cp.selectOption("#albedo-rough-texture", "rough");
+    await cp.selectOption("#albedo-normal-texture", "nrm");
+    await cp.click("#btn-albedo-channels");
+    await cp.waitForFunction(() => /Material channel settings updated/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 30000 });
+    await waitColour();
+    const cvChan = (await cStatus()).albedoView;
+    ok("roughness and normal channel textures are accepted and saved in the stack view",
+      cvChan.roughness.texture === "rough" && cvChan.normal.texture === "nrm" && cvChan.normal.strength === 1,
+      `roughness ${cvChan.roughness.texture}, normal ${cvChan.normal.texture}`);
+
+    // .terrane save + open keeps layers, mapping, textures and digest.
+    const colourDigest = cvChan.digest;
+    await cp.click('.tw-rail-btn[data-panel="export"]');
+    await cp.waitForTimeout(200);
+    const colDl = await grabDownload(cp, () => cp.click("#btn-save-project"), 120000);
+    await cp.click('.tw-rail-btn[data-panel="generate"]');
+    await cp.waitForTimeout(150);
+    await cp.selectOption("#gen-preset", "alpine");
+    await cp.click("#btn-generate");
+    await waitStats(cp, () => /^Generated 256/.test(window.__terrane.status().message) && !window.__terrane.status().busy, 120000);
+    await cp.click('.tw-rail-btn[data-panel="colour"]');
+    await waitColour();
+    await cp.click("#btn-albedo-refresh");
+    await cp.waitForFunction(() => window.__terrane.status().albedoView && window.__terrane.status().albedoView.layers.length === 0, null, { timeout: 30000 });
+    await cp.setInputFiles("#file-open", colDl.path);
+    await cp.waitForFunction(() => /^Opened /.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 60000 });
+    await cp.click('.tw-rail-btn[data-panel="colour"]');
+    await cp.waitForFunction((d) => window.__terrane.status().albedoView && window.__terrane.status().albedoView.digest === d, colourDigest, { timeout: 30000 });
+    const reopened = (await cStatus()).albedoView;
+    ok(".terrane project save and open keeps albedo layers, mapping params, textures and digest",
+      reopened.digest === colourDigest && reopened.layers.length === 6 && reopened.textures.length === 3
+        && reopened.layers.find((l) => l.name === "grass_tex").kindData.tiling === 3
+        && reopened.layers.find((l) => l.name === "grass_tex").kindData.rotation_deg === 25
+        && reopened.roughness.texture === "rough" && reopened.normal.texture === "nrm",
+      `saved ${colourDigest}, reopened ${reopened.digest}, layers ${reopened.layers.length}, textures ${reopened.textures.length}, project ${colDl.buf.length} bytes`);
+
+    // Narrow layout: no sideways scroll and no clipped text on the colour panel.
+    await cp.setViewportSize({ width: 390, height: 844 });
+    await cp.waitForTimeout(250);
+    const cScan = await layoutScan(cp);
+    ok("colour panel at 390 px: no sideways scroll and no clipped text",
+      cScan.scrollWidth <= 390 && cScan.bad.length === 0,
+      `scrollWidth ${cScan.scrollWidth}/${cScan.innerWidth}, issues ${cScan.bad.length ? cScan.bad.join(" ; ") : "none"}`);
+    await cp.setViewportSize({ width: 1440, height: 900 });
+    await cp.waitForTimeout(200);
+
+    // Measured bake cost at 512² and 1024² with a texture layer and a rAF main-thread probe.
+    const bakeCost = {};
+    for (const size of [512, 1024]) {
+      await cp.click('.tw-rail-btn[data-panel="generate"]');
+      await cp.waitForTimeout(150);
+      await cp.selectOption("#gen-preset", "alpine");
+      await cp.selectOption("#gen-size", String(size));
+      await setNumber(cp, "gen-seed", 7);
+      await cp.click("#btn-generate");
+      await cp.waitForFunction((s) => window.__terrane.status().gridW === s && /^Generated /.test(window.__terrane.status().message) && !window.__terrane.status().busy, size, { timeout: 240000 });
+      await cp.click('.tw-rail-btn[data-panel="colour"]');
+      await waitColour();
+      // Import the albedo PNG and add a texture layer on this grid.
+      await cp.selectOption("#albedo-texture-kind", "albedo");
+      await cp.fill("#albedo-texture-name", "grass");
+      await cp.dispatchEvent("#albedo-texture-name", "input");
+      await cp.setInputFiles("#albedo-texture-file", cfx("texture-albedo.png"));
+      await cp.waitForFunction(() => /^Texture 'grass' imported:/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 60000 });
+      await waitColour();
+      await cp.selectOption("#albedo-new-kind", "texture");
+      await cp.fill("#albedo-new-name", "cover");
+      await cp.dispatchEvent("#albedo-new-name", "input");
+      await cp.selectOption("#albedo-new-texture", "grass");
+      await cp.click("#btn-albedo-add");
+      await cp.waitForFunction(() => /^Albedo layer 'cover' added/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 60000 });
+      await waitColour();
+      await cp.evaluate(() => {
+        window.__albProbe = { frames: 0, maxGap: 0, last: performance.now() };
+        const loop = () => {
+          const p = window.__albProbe; const now = performance.now();
+          p.frames++; const gap = now - p.last; if (gap > p.maxGap) p.maxGap = gap; p.last = now;
+          requestAnimationFrame(loop);
+        };
+        requestAnimationFrame(loop);
+      });
+      await cp.click("#btn-albedo-preview");
+      await cp.waitForFunction((s) => window.__terrane.status().message.startsWith("Colour bake ready (albedo)") && window.__terrane.status().gridW === s && window.__terrane.status().view === "map" && !window.__terrane.status().busy, size, { timeout: 120000 });
+      const st = await cStatus();
+      const probe = await cp.evaluate(() => window.__albProbe);
+      bakeCost[size] = {
+        wallMs: Number(st.lastMs.toFixed(1)),
+        frames: probe.frames,
+        maxGapMs: Number(probe.maxGap.toFixed(1)),
+        cells: st.albedoView.plan.cells,
+        bakeBytes: st.albedoView.bakeBytes,
+        textureBytes: st.albedoView.textureBytes,
+        peakPlanBytes: st.albedoView.plan.peakBytes,
+        budgetBytes: st.albedoView.plan.budgetBytes,
+        workerPeakWasmBytes: st.memory.workerPeakWasmBytes,
+      };
+      ok(`colour bake at ${size}² runs in the worker, previews the channel and prices memory against the 1,024 MiB plan`,
+        st.lastMs > 0 && probe.frames >= 1 && probe.maxGap < 500 && st.mapW === size && st.albedoView.plan.budgetBytes === 1024 * 1024 * 1024
+          && st.albedoView.plan.peakBytes >= st.albedoView.bakeBytes + st.albedoView.textureBytes,
+        `${st.lastMs.toFixed(1)} ms, ${probe.frames} frames, longest main-thread gap ${probe.maxGap.toFixed(0)} ms, plan ${(st.albedoView.plan.peakBytes / 1048576).toFixed(1)} / 1024 MiB, worker peak wasm ${(st.memory.workerPeakWasmBytes / 1048576).toFixed(1)} MiB`);
+    }
+    ok("colour panel has no console errors", cErrors.length === 0, cErrors.join(" | ").slice(0, 220));
+    numbers.colour = { textures: cvChan.textures, layers: cvChan.layers.length, digest: colourDigest, projectBytes: colDl.buf.length, previews, bakeCost };
+    await cCtx.close();
+  }
+
   // ---------------------------- interchange part two: 32-bit TIFF/RAW + glTF/GLB import
   section("Interchange part two: 32-bit TIFF/RAW export and committed glTF/GLB fixtures through core");
   {

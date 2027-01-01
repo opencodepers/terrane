@@ -13,7 +13,9 @@ use std::sync::Mutex;
 use terrane_core::carve::{
     carve_rivers, carve_roads, validate_rivers, validate_roads, RiverSpec, RoadSpec,
 };
-use terrane_core::color::BlendMode;
+use terrane_core::color::{
+    bake_color, AlbedoKind, AlbedoLayer, BakedColor, BlendMode, Texture, TextureKind, TextureRef,
+};
 use terrane_core::csg::{csg_mesh_objects, csg_terrain_heightfield, CsgOp};
 use terrane_core::erosion::{ErosionParams, ThermalParams};
 use terrane_core::erosion_extra::{FluvialParams, ProcessParams};
@@ -5229,6 +5231,601 @@ fn materials_action(state: &mut State, input: &Value) -> Result<Value, String> {
     Ok(materials_reply(state, preview))
 }
 
+// ---------------------------------------------------------------------------
+// Albedo colour layer stack, stored PNG textures and baked material channels.
+// All stack evaluation and baking runs in terrane-core::color::bake_color.
+// ---------------------------------------------------------------------------
+
+fn rgb3_of(input: &Value, key: &str, default: [f32; 3]) -> [f32; 3] {
+    match input.get(key).and_then(Value::as_array) {
+        Some(a) if a.len() >= 3 => [
+            a[0].as_f64().unwrap_or(default[0] as f64) as f32,
+            a[1].as_f64().unwrap_or(default[1] as f64) as f32,
+            a[2].as_f64().unwrap_or(default[2] as f64) as f32,
+        ],
+        _ => default,
+    }
+}
+
+fn texture_kind_of(input: &Value) -> Result<TextureKind, String> {
+    match input
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("albedo")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "albedo" | "colour" | "color" => Ok(TextureKind::Albedo),
+        "roughness" => Ok(TextureKind::Roughness),
+        "normal" => Ok(TextureKind::Normal),
+        other => Err(format!(
+            "texture kind '{other}' is not one of albedo, roughness, normal"
+        )),
+    }
+}
+
+fn blend_of(input: &Value) -> Result<BlendMode, String> {
+    match input
+        .get("blend")
+        .and_then(Value::as_str)
+        .unwrap_or("normal")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "normal" => Ok(BlendMode::Normal),
+        "multiply" => Ok(BlendMode::Multiply),
+        "add" => Ok(BlendMode::Add),
+        "screen" => Ok(BlendMode::Screen),
+        "overlay" => Ok(BlendMode::Overlay),
+        other => Err(format!(
+            "albedo blend mode '{other}' is not one of normal, multiply, add, screen, overlay"
+        )),
+    }
+}
+
+fn albedo_kind_from_input(input: &Value, project: &Project) -> Result<AlbedoKind, String> {
+    let kind = input
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("colour")
+        .to_ascii_lowercase();
+    match kind.as_str() {
+        "colour" | "color" => Ok(AlbedoKind::Colour {
+            color: rgb3_of(input, "color", [0.45, 0.5, 0.35]),
+        }),
+        "slope" => Ok(AlbedoKind::Slope {
+            min_deg: f32_of(input, "minDeg", 0.0),
+            max_deg: f32_of(input, "maxDeg", 60.0),
+            color: rgb3_of(input, "color", [0.5, 0.45, 0.4]),
+        }),
+        "height" => Ok(AlbedoKind::Height {
+            low: f32_of(input, "low", 0.0),
+            high: f32_of(input, "high", 1.0),
+            color: rgb3_of(input, "color", [0.85, 0.85, 0.8]),
+        }),
+        "noise" | "noise_layer" => Ok(AlbedoKind::Noise {
+            seed: u64_of(input, "seed", 1),
+            frequency: f32_of(input, "frequency", 4.0),
+            octaves: u32_of(input, "octaves", 8),
+            lacunarity: f32_of(input, "lacunarity", 2.0),
+            gain: f32_of(input, "gain", 0.5),
+            color_a: rgb3_of(input, "colorA", [0.2, 0.3, 0.15]),
+            color_b: rgb3_of(input, "colorB", [0.7, 0.65, 0.5]),
+        }),
+        "splat_mask" | "splat-mask" | "splat" => {
+            let material = input_name(input, "material")
+                .or_else(|| {
+                    project
+                        .splat
+                        .as_ref()
+                        .and_then(|s| s.materials.first().cloned())
+                })
+                .ok_or_else(|| {
+                    "splat-mask albedo layer needs a splat material: initialize the splat map first"
+                        .to_string()
+                })?;
+            Ok(AlbedoKind::SplatMask {
+                material,
+                color: rgb3_of(input, "color", [0.55, 0.42, 0.3]),
+            })
+        }
+        "texture" => {
+            let texture = input_name(input, "texture")
+                .or_else(|| {
+                    project
+                        .textures
+                        .iter()
+                        .find(|t| t.kind == TextureKind::Albedo)
+                        .map(|t| t.name.clone())
+                })
+                .ok_or_else(|| {
+                    "texture albedo layer needs an albedo texture: import a PNG texture first"
+                        .to_string()
+                })?;
+            Ok(AlbedoKind::Texture {
+                texture,
+                tiling: f32_of(input, "tiling", 1.0),
+                scale: f32_of(input, "scale", 1.0),
+                rotation_deg: f32_of(input, "rotationDeg", 0.0),
+                triplanar: input
+                    .get("triplanar")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true),
+            })
+        }
+        other => Err(format!(
+            "unknown albedo layer kind '{other}' (choose colour, slope, height, noise, splat-mask or texture)"
+        )),
+    }
+}
+
+fn albedo_layer_mut<'a>(
+    layers: &'a mut [AlbedoLayer],
+    name: &str,
+) -> Result<&'a mut AlbedoLayer, String> {
+    layers
+        .iter_mut()
+        .find(|l| l.name == name)
+        .ok_or_else(|| format!("albedo layer '{name}' does not exist"))
+}
+
+fn albedo_digest(state: &State) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    let mut feed = |bytes: &[u8]| {
+        for b in bytes {
+            h ^= *b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+    };
+    if let Ok(bytes) = serde_json::to_vec(&state.project.albedo) {
+        feed(&bytes);
+    }
+    for t in &state.project.textures {
+        feed(t.name.as_bytes());
+        feed(t.kind.as_str().as_bytes());
+        feed(&(t.width as u64).to_le_bytes());
+        feed(&(t.height as u64).to_le_bytes());
+        let step = (t.pixels.len() / 4096).max(1);
+        for i in (0..t.pixels.len()).step_by(step) {
+            feed(&[t.pixels[i]]);
+        }
+    }
+    format!("{h:016x}")
+}
+
+fn albedo_plan(state: &State, extra_bytes: usize) -> Value {
+    let hf = state.height();
+    let cells = hf.cells();
+    let terrain = cells * 24 * (1 + undo_limit_for_cells(cells));
+    let used = state.aux_bytes();
+    let texture_bytes: usize = state.project.textures.iter().map(|t| t.pixels.len()).sum();
+    let peak = terrain
+        .saturating_add(SESSION_COPY_BYTES)
+        .saturating_add(state.last_export_bytes)
+        .saturating_add(used)
+        .saturating_add(texture_bytes)
+        .saturating_add(extra_bytes);
+    json!({
+        "cells": cells,
+        "terrainBytes": terrain,
+        "sessionCopyBytes": SESSION_COPY_BYTES,
+        "lastExportBytes": state.last_export_bytes,
+        "auxBytes": used,
+        "textureBytes": texture_bytes,
+        "requestBytes": extra_bytes,
+        "peakBytes": peak,
+        "budgetBytes": GRID_BUDGET_BYTES,
+    })
+}
+
+fn albedo_reply(state: &State, preview: Option<Value>) -> Value {
+    let layers: Vec<Value> = state
+        .project
+        .albedo
+        .layers
+        .iter()
+        .map(|l| {
+            let kind = l.kind.kind();
+            let mut obj = serde_json::to_value(&l.kind).unwrap_or_else(|_| json!({}));
+            if let Some(m) = obj.as_object_mut() {
+                m.insert("type".to_string(), json!(kind));
+            }
+            json!({
+                "name": l.name,
+                "kind": kind,
+                "kindData": obj,
+                "opacity": l.opacity,
+                "blend": l.blend.as_str(),
+                "enabled": l.enabled,
+                "mask": l.mask,
+            })
+        })
+        .collect();
+    let textures: Vec<Value> = state
+        .project
+        .textures
+        .iter()
+        .map(|t| {
+            json!({
+                "name": t.name,
+                "kind": t.kind.as_str(),
+                "width": t.width,
+                "height": t.height,
+                "bytes": t.pixels.len(),
+            })
+        })
+        .collect();
+    let tex_bytes: usize = state.project.textures.iter().map(|t| t.pixels.len()).sum();
+    let cells = state.height().cells();
+    let bake_bytes = cells * 7;
+    let mut out = match preview {
+        Some(p) => merge_aux_status(state, p),
+        None => aux_status(state),
+    };
+    if let Some(obj) = out.as_object_mut() {
+        obj.insert(
+            "albedoView".to_string(),
+            json!({
+                "layers": layers,
+                "textures": textures,
+                "textureBytes": tex_bytes,
+                "bakeBytes": bake_bytes,
+                "digest": albedo_digest(state),
+                "roughness": {
+                    "base": state.project.albedo.roughness.base,
+                    "strength": state.project.albedo.roughness.strength,
+                    "texture": state.project.albedo.roughness.texture.as_ref().map(|t| t.texture.clone()),
+                },
+                "normal": {
+                    "strength": state.project.albedo.normal.strength,
+                    "texture": state.project.albedo.normal.texture.as_ref().map(|t| t.texture.clone()),
+                },
+                "plan": albedo_plan(state, 0),
+                "message": state.message,
+            }),
+        );
+    }
+    out
+}
+
+fn albedo_preview(state: &mut State, channel: &str) -> Result<Value, String> {
+    let (w, h, cells) = {
+        let hf = state.height();
+        (hf.width, hf.height, hf.cells())
+    };
+    let channel = match channel.to_ascii_lowercase().as_str() {
+        "albedo" | "colour" | "color" => "albedo",
+        "roughness" => "roughness",
+        "normal" => "normal",
+        "base" => "base",
+        other => {
+            return Err(format!(
+                "unknown material channel '{other}' (choose albedo, roughness, normal or base)"
+            ))
+        }
+    };
+    let (pw, ph) = preview_dims(w, h);
+    let preview_extra = pw * ph * 4;
+    // BakedColor holds RGB8 albedo (3 B/cell), roughness f32 (4 B/cell) and
+    // RGB8 normal (3 B/cell): 10 B/cell while baking, plus the preview raster.
+    let texture_bytes: usize = state.project.textures.iter().map(|t| t.pixels.len()).sum();
+    guard_aux_bytes(
+        state,
+        texture_bytes + cells * 10 + preview_extra,
+        "colour bake",
+    )?;
+    let baked: BakedColor = if channel == "base" {
+        let rgb = maps::normal_map(state.height(), 1.0)
+            .map_err(|e| format!("base normal map error: {e}"))?;
+        BakedColor {
+            width: w,
+            height: h,
+            albedo: vec![128; cells * 3],
+            roughness: vec![0.5; cells],
+            normal: rgb,
+        }
+    } else {
+        bake_color(
+            state.height(),
+            &state.project.masks,
+            state.project.splat.as_ref(),
+            &state.project.textures,
+            &state.project.albedo,
+        )
+        .map_err(|e| format!("colour bake failed: {e}"))?
+    };
+    let mut raster = Vec::with_capacity(pw * ph * 4);
+    for py in 0..ph {
+        let sy = (py * h) / ph;
+        for px in 0..pw {
+            let sx = (px * w) / pw;
+            let i = sy * w + sx;
+            match channel {
+                "albedo" => {
+                    let o = i * 3;
+                    raster.extend_from_slice(&[
+                        baked.albedo[o],
+                        baked.albedo[o + 1],
+                        baked.albedo[o + 2],
+                        255,
+                    ]);
+                }
+                "roughness" => {
+                    let v = (baked.roughness[i].clamp(0.0, 1.0) * 255.0).round() as u8;
+                    raster.extend_from_slice(&[v, v, v, 255]);
+                }
+                _ => {
+                    let o = i * 3;
+                    raster.extend_from_slice(&[
+                        baked.normal[o],
+                        baked.normal[o + 1],
+                        baked.normal[o + 2],
+                        255,
+                    ]);
+                }
+            }
+        }
+    }
+    state.raster = raster;
+    state.raster_w = pw;
+    state.raster_h = ph;
+    Ok(json!({
+        "preview": true,
+        "previewKind": "albedo",
+        "previewName": channel,
+        "previewChannel": channel,
+        "previewWidth": pw,
+        "previewHeight": ph,
+        "previewBytes": pw * ph * 4,
+        "bakeBytes": cells * 10,
+        "plan": albedo_plan(state, cells * 10 + preview_extra),
+    }))
+}
+
+fn albedo_action(state: &mut State, input: &Value) -> Result<Value, String> {
+    if !state.ready {
+        return Err("no terrain yet: generate one first".to_string());
+    }
+    let action = input
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("status")
+        .to_ascii_lowercase();
+    let (w, h, cells) = {
+        let hf = state.height();
+        (hf.width, hf.height, hf.cells())
+    };
+    match action.as_str() {
+        "status" | "list" | "view" => {}
+        "import-texture" => {
+            let packed = state.input.clone();
+            let (spec, bytes) = parse_packed_input(&packed)
+                .map_err(|e| format!("texture import failed: {e}"))?;
+            if bytes.is_empty() {
+                return Err("texture import failed: file is empty".to_string());
+            }
+            if bytes.len() > (64 << 20) {
+                return Err(format!(
+                    "texture import failed: PNG is too large ({} bytes; maximum 64 MiB)",
+                    bytes.len()
+                ));
+            }
+            let name = input_name(&spec, "name").ok_or_else(|| {
+                "texture import failed: texture name must not be empty".to_string()
+            })?;
+            let kind =
+                texture_kind_of(&spec).map_err(|e| format!("texture import failed: {e}"))?;
+            if state.project.textures.iter().any(|t| t.name == name) {
+                return Err(format!(
+                    "texture import failed: texture '{name}' already exists; remove it first"
+                ));
+            }
+            let tex = Texture::from_png_bytes(&bytes, &name, kind)
+                .map_err(|e| format!("texture import failed: {e}"))?;
+            guard_aux_bytes(
+                state,
+                bytes.len().saturating_add(tex.pixels.len()),
+                "texture import",
+            )?;
+            let dims = (tex.width, tex.height, tex.pixels.len());
+            let mut next = state.project.clone();
+            next.textures.push(tex);
+            next.albedo
+                .validate(&next.textures, &next.masks, next.splat.as_ref())
+                .map_err(|e| format!("texture import failed: {e}"))?;
+            state.snapshot();
+            state.project = next;
+            state.message = format!(
+                "Texture '{name}' imported: {}x{}, {} kind, {} bytes RGBA8",
+                dims.0,
+                dims.1,
+                kind.as_str(),
+                dims.2
+            );
+        }
+        "remove-texture" => {
+            let name = input_name(input, "name")
+                .ok_or_else(|| "texture name must not be empty".to_string())?;
+            let mut next = state.project.clone();
+            let before = next.textures.len();
+            next.textures.retain(|t| t.name != name);
+            if next.textures.len() == before {
+                return Err(format!("texture '{name}' does not exist"));
+            }
+            next.albedo
+                .validate(&next.textures, &next.masks, next.splat.as_ref())
+                .map_err(|e| format!("texture remove refused: {e}"))?;
+            state.snapshot();
+            state.project = next;
+            state.message = format!("Texture '{name}' removed");
+        }
+        "add-layer" => {
+            let kind = input
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or("colour")
+                .to_ascii_lowercase();
+            let name = match input_name(input, "name") {
+                Some(n) => n,
+                None => {
+                    let mut n = kind.clone();
+                    let mut i = state.project.albedo.layers.len() + 1;
+                    while state.project.albedo.layers.iter().any(|l| l.name == n) {
+                        n = format!("{kind} {i}");
+                        i += 1;
+                    }
+                    n
+                }
+            };
+            let mut layer =
+                AlbedoLayer::new(name.clone(), albedo_kind_from_input(input, &state.project)?);
+            layer.opacity = f32_of(input, "opacity", 1.0);
+            layer.blend = blend_of(input)?;
+            layer.enabled = input
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let mut next = state.project.clone();
+            next.albedo.layers.push(layer);
+            next.albedo
+                .validate(&next.textures, &next.masks, next.splat.as_ref())
+                .map_err(|e| format!("albedo layer error: {e}"))?;
+            let n = next.albedo.layers.len();
+            state.snapshot();
+            state.project = next;
+            state.message = format!("Albedo layer '{name}' added ({kind}); {n} layer(s)");
+        }
+        "update-layer" => {
+            let name = input_name(input, "name")
+                .ok_or_else(|| "albedo layer name must not be empty".to_string())?;
+            let mut next = state.project.clone();
+            {
+                let project = next.clone();
+                let layer = albedo_layer_mut(&mut next.albedo.layers, &name)?;
+                if input.get("kind").is_some() {
+                    layer.kind = albedo_kind_from_input(input, &project)?;
+                }
+                if let Some(v) = input.get("opacity").and_then(Value::as_f64) {
+                    layer.opacity = v as f32;
+                }
+                if input.get("blend").is_some() {
+                    layer.blend = blend_of(input)?;
+                }
+                if let Some(v) = input.get("enabled").and_then(Value::as_bool) {
+                    layer.enabled = v;
+                }
+            }
+            next.albedo
+                .validate(&next.textures, &next.masks, next.splat.as_ref())
+                .map_err(|e| format!("albedo layer error: {e}"))?;
+            state.snapshot();
+            state.project = next;
+            state.message = format!("Albedo layer '{name}' updated");
+        }
+        "remove-layer" => {
+            let name = input_name(input, "name")
+                .ok_or_else(|| "albedo layer name must not be empty".to_string())?;
+            let mut next = state.project.clone();
+            let before = next.albedo.layers.len();
+            next.albedo.layers.retain(|l| l.name != name);
+            if next.albedo.layers.len() == before {
+                return Err(format!("albedo layer '{name}' does not exist"));
+            }
+            state.snapshot();
+            state.project = next;
+            state.message = format!("Albedo layer '{name}' removed");
+        }
+        "move-layer" => {
+            let name = input_name(input, "name")
+                .ok_or_else(|| "albedo layer name must not be empty".to_string())?;
+            let mut next = state.project.clone();
+            let from = next
+                .albedo
+                .layers
+                .iter()
+                .position(|l| l.name == name)
+                .ok_or_else(|| format!("albedo layer '{name}' does not exist"))?;
+            let to = (u32_of(input, "to", from as u32) as usize)
+                .min(next.albedo.layers.len().saturating_sub(1));
+            let layer = next.albedo.layers.remove(from);
+            next.albedo.layers.insert(to, layer);
+            state.snapshot();
+            state.project = next;
+            state.message = format!("Albedo layer '{name}' moved to position {}", to + 1);
+        }
+        "channels" => {
+            let mut next = state.project.clone();
+            if let Some(v) = input.get("roughnessBase").and_then(Value::as_f64) {
+                next.albedo.roughness.base = v as f32;
+            }
+            if let Some(v) = input.get("roughnessStrength").and_then(Value::as_f64) {
+                next.albedo.roughness.strength = v as f32;
+            }
+            if let Some(v) = input.get("normalStrength").and_then(Value::as_f64) {
+                next.albedo.normal.strength = v as f32;
+            }
+            if let Some(obj) = input.as_object() {
+                if obj.contains_key("roughnessTexture") {
+                    let t = input_name(input, "roughnessTexture");
+                    next.albedo.roughness.texture = t.map(TextureRef::new);
+                }
+                if obj.contains_key("normalTexture") {
+                    let t = input_name(input, "normalTexture");
+                    next.albedo.normal.texture = t.map(TextureRef::new);
+                }
+            }
+            next.albedo
+                .validate(&next.textures, &next.masks, next.splat.as_ref())
+                .map_err(|e| format!("material channel error: {e}"))?;
+            state.snapshot();
+            state.project = next;
+            state.message = "Material channel settings updated".to_string();
+        }
+        "preview" | "bake" => {
+            let channel = input
+                .get("channel")
+                .and_then(Value::as_str)
+                .unwrap_or("albedo");
+            let preview = albedo_preview(state, channel)?;
+            state.message = format!(
+                "Colour bake ready ({channel}): {}x{} preview, {} bytes baked maps, plan {} MiB / {} MiB",
+                w,
+                h,
+                cells * 7,
+                preview["plan"]["peakBytes"].as_u64().unwrap_or(0) >> 20,
+                GRID_BUDGET_BYTES >> 20
+            );
+            let plan = preview.get("plan").cloned();
+            let mut reply = albedo_reply(state, Some(preview));
+            if let Some(obj) = reply.as_object_mut() {
+                obj.insert("message".to_string(), json!(state.message));
+                if let (Some(view), Some(plan)) = (obj.get_mut("albedoView"), plan) {
+                    if let Some(v) = view.as_object_mut() {
+                        v.insert("plan".to_string(), plan);
+                    }
+                }
+            }
+            return Ok(reply);
+        }
+        other => {
+            return Err(format!(
+                "unknown albedo action '{other}' (choose status, import-texture, remove-texture, add-layer, update-layer, remove-layer, move-layer, channels, preview or bake)"
+            ))
+        }
+    }
+    Ok(albedo_reply(state, None))
+}
+
+#[no_mangle]
+pub extern "C" fn tw_albedo() -> u32 {
+    let r = with_state(|s| match read_input(s) {
+        Ok(Value::Null) => albedo_action(s, &json!({"action": "import-texture"})),
+        Ok(input) => albedo_action(s, &input),
+        Err(_) => albedo_action(s, &json!({"action": "import-texture"})),
+    });
+    finish_json(r)
+}
+
 #[no_mangle]
 pub extern "C" fn tw_materials() -> u32 {
     let r = with_state(|s| {
@@ -7078,6 +7675,202 @@ mod tests {
         out.extend_from_slice(&header);
         out.extend_from_slice(bytes);
         out
+    }
+
+    #[test]
+    fn albedo_stack_textures_bake_and_roundtrip() {
+        let _guard = lock_tests();
+        send(r#"{"preset":"alpine","size":128,"seed":11,"name":"Colour"}"#);
+        assert_eq!(tw_new(), 0);
+
+        // Import committed PNG texture fixtures through the shared core decoder.
+        let albedo_png = include_bytes!("../../../web/checks/fixtures/texture-albedo.png");
+        let rough_png = include_bytes!("../../../web/checks/fixtures/texture-roughness.png");
+        let normal_png = include_bytes!("../../../web/checks/fixtures/texture-normal.png");
+        for (name, kind, bytes) in [
+            ("grass", "albedo", &albedo_png[..]),
+            ("rough", "roughness", &rough_png[..]),
+            ("nrm", "normal", &normal_png[..]),
+        ] {
+            let blob = packed_input(&json!({"name": name, "kind": kind}), bytes);
+            with_state(|s| {
+                s.input = blob;
+                Ok(())
+            });
+            assert_eq!(tw_albedo(), 0, "{}", message());
+        }
+        let st = out();
+        let view = &st["albedoView"];
+        assert_eq!(view["textures"].as_array().unwrap().len(), 3);
+        assert_eq!(view["textures"][0]["width"], 8);
+        assert_eq!(view["textures"][0]["height"], 8);
+        assert!(
+            message().contains("Texture 'nrm' imported: 8x8"),
+            "{}",
+            message()
+        );
+
+        // Clear refusals: bad PNG, duplicate name, missing texture layer, bad mapping.
+        let bad = packed_input(&json!({"name": "bad", "kind": "albedo"}), b"not a png");
+        with_state(|s| {
+            s.input = bad;
+            Ok(())
+        });
+        assert_eq!(tw_albedo(), 1);
+        assert!(
+            message().contains("texture import failed:"),
+            "{}",
+            message()
+        );
+        let dup = packed_input(&json!({"name": "grass", "kind": "albedo"}), albedo_png);
+        with_state(|s| {
+            s.input = dup;
+            Ok(())
+        });
+        assert_eq!(tw_albedo(), 1);
+        assert!(message().contains("already exists"), "{}", message());
+        send_json(json!({"action":"add-layer","name":"tex","kind":"texture","texture":"missing"}));
+        assert_eq!(tw_albedo(), 1);
+        assert!(
+            message().contains("texture 'missing' does not exist"),
+            "{}",
+            message()
+        );
+        send_json(
+            json!({"action":"add-layer","name":"badmap","kind":"texture","texture":"grass","tiling":0.0}),
+        );
+        assert_eq!(tw_albedo(), 1);
+        assert!(
+            message().contains("tiling must be positive"),
+            "{}",
+            message()
+        );
+
+        // Add colour, slope, height, noise and texture layers plus splat-mask.
+        for (name, payload) in [
+            (
+                "base",
+                json!({"action":"add-layer","name":"base","kind":"colour","color":[0.3,0.5,0.25]}),
+            ),
+            (
+                "slopes",
+                json!({"action":"add-layer","name":"slopes","kind":"slope","minDeg":20.0,"maxDeg":55.0,"color":[0.5,0.45,0.4]}),
+            ),
+            (
+                "high",
+                json!({"action":"add-layer","name":"high","kind":"height","low":0.5,"high":0.9,"color":[0.95,0.95,0.95]}),
+            ),
+            (
+                "noise",
+                json!({"action":"add-layer","name":"noise","kind":"noise","frequency":6.0,"octaves":4,"colorA":[0.2,0.3,0.1],"colorB":[0.7,0.6,0.4]}),
+            ),
+            (
+                "tex",
+                json!({"action":"add-layer","name":"tex","kind":"texture","texture":"grass","tiling":3.0,"scale":1.5,"rotationDeg":25.0,"triplanar":true}),
+            ),
+        ] {
+            send_json(payload);
+            assert_eq!(tw_albedo(), 0, "{name}: {}", message());
+        }
+        // Splat-mask layer needs the splat map first.
+        send_json(
+            json!({"action":"add-layer","name":"splatmask","kind":"splat-mask","material":"rock"}),
+        );
+        assert_eq!(tw_albedo(), 1);
+        assert!(
+            message().contains("needs a splat map with material 'rock'"),
+            "{}",
+            message()
+        );
+        send_json(json!({"action":"auto","layers":["grass","rock","sand","snow"]}));
+        assert_eq!(tw_materials(), 0, "{}", message());
+        let auto_st = out();
+        assert!(auto_st["splat"].is_object(), "auto reply: {auto_st}");
+        assert!(
+            with_state(|s| Ok(s.project.splat.is_some()
+                && s.project
+                    .splat
+                    .as_ref()
+                    .unwrap()
+                    .materials
+                    .iter()
+                    .any(|m| m == "rock")))
+            .unwrap(),
+            "splat state"
+        );
+        send_json(
+            json!({"action":"add-layer","name":"splatmask","kind":"splat-mask","material":"rock"}),
+        );
+        assert_eq!(tw_albedo(), 0, "{}", message());
+        assert_eq!(out()["albedoView"]["layers"].as_array().unwrap().len(), 6);
+        assert!(message().contains("6 layer(s)"), "{}", message());
+
+        // Update opacity/blend/enabled, reorder, channels.
+        send_json(json!({"action":"update-layer","name":"tex","opacity":0.75,"blend":"overlay"}));
+        assert_eq!(tw_albedo(), 0, "{}", message());
+        send_json(json!({"action":"move-layer","name":"base","to":0}));
+        assert_eq!(tw_albedo(), 0, "{}", message());
+        send_json(
+            json!({"action":"channels","roughnessBase":0.4,"roughnessStrength":0.8,"roughnessTexture":"rough","normalStrength":1.5,"normalTexture":"nrm"}),
+        );
+        assert_eq!(tw_albedo(), 0, "{}", message());
+        assert_eq!(out()["albedoView"]["normal"]["texture"], "nrm");
+        send_json(json!({"action":"channels","normalTexture":null}));
+        // null is ignored by input_name? input_name returns None, mapping clears only if key present; null should clear.
+        // The UI sends "" to clear; verify clear via empty string.
+        send_json(json!({"action":"channels","normalTexture":""}));
+        assert_eq!(tw_albedo(), 0, "{}", message());
+        assert!(out()["albedoView"]["normal"]["texture"].is_null());
+
+        // Bake all three channels through core bake_color; previews differ.
+        let mut previews = Vec::new();
+        for channel in ["albedo", "roughness", "normal"] {
+            send_json(json!({"action":"preview","channel":channel}));
+            assert_eq!(tw_albedo(), 0, "{}", message());
+            let st = out();
+            assert_eq!(st["previewChannel"], channel);
+            assert_eq!(st["previewWidth"], 128);
+            assert_eq!(st["previewHeight"], 128);
+            assert_eq!(st["bakeBytes"], 128 * 128 * 10);
+            let raster = with_state(|s| Ok(s.raster.clone())).unwrap();
+            assert_eq!(raster.len(), 128 * 128 * 4);
+            previews.push(raster);
+        }
+        assert_ne!(previews[0], previews[1]);
+        assert_ne!(previews[1], previews[2]);
+
+        // `.terrane` save/open keeps layers, mapping params and texture pixels.
+        let digest_before = out()["albedoView"]["digest"].as_str().unwrap().to_string();
+        assert_eq!(tw_save_project(), 0, "{}", message());
+        let blob = with_state(|s| Ok(s.output.clone())).unwrap();
+        with_state(|s| {
+            s.input = blob;
+            s.last_export_bytes = 0;
+            Ok(())
+        });
+        assert_eq!(tw_load_project(), 0, "{}", message());
+        send_json(json!({"action":"status"}));
+        assert_eq!(tw_albedo(), 0, "{}", message());
+        let st = out();
+        let view = &st["albedoView"];
+        assert_eq!(view["digest"], digest_before);
+        assert_eq!(view["layers"].as_array().unwrap().len(), 6);
+        assert_eq!(view["textures"].as_array().unwrap().len(), 3);
+        assert_eq!(view["layers"][4]["blend"], "overlay");
+        assert_eq!(view["layers"][4]["kindData"]["tiling"], 3.0);
+        assert_eq!(view["layers"][4]["kindData"]["rotation_deg"], 25.0);
+        assert_eq!(view["layers"][4]["kindData"]["triplanar"], true);
+        assert_eq!(view["normal"]["texture"], Value::Null);
+
+        // Memory guard: a fully occupied budget refuses the bake before allocation.
+        with_state(|s| {
+            s.last_export_bytes = GRID_BUDGET_BYTES;
+            Ok(())
+        });
+        send_json(json!({"action":"preview","channel":"albedo"}));
+        assert_eq!(tw_albedo(), 1);
+        assert!(message().contains("colour bake refused"), "{}", message());
+        assert!(message().contains("1024 MiB"), "{}", message());
     }
 
     #[test]

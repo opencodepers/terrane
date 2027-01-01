@@ -98,6 +98,12 @@ const state = {
   graphCfg: { addKind: "generator", from: "", to: "", selected: "" },
   materialsCfg: { newName: "", paintBrush: "", paintRadius: 0.08, paintStrength: 0.8 },
   materialsView: null,
+  albedoView: null,
+  albedoCfg: {
+    newName: "", newKind: "colour", newTexture: "", newMaterial: "",
+    newTiling: 2, newScale: 1, newRotation: 0, newTriplanar: true,
+    textureName: "", textureKind: "albedo", channel: "albedo",
+  },
   meshMax: 65536,
   exportMapKind: "shaded",
   importFormat: "auto",
@@ -2175,8 +2181,14 @@ async function refreshMap() {
   if (state.auxPreview) {
     const p = state.auxPreview;
     try {
-      const payload = p.kind === "splat" ? { action: "preview", plane: p.plane || undefined } : { action: "preview", name: p.name };
-      const data = p.kind === "splat" ? await state.engine.splat(payload) : await state.engine.mask(payload);
+      let data;
+      if (p.kind === "albedo") {
+        data = await state.engine.albedo({ action: "preview", channel: p.name || "albedo" });
+        if (data.albedoView) state.albedoView = data.albedoView;
+      } else {
+        const payload = p.kind === "splat" ? { action: "preview", plane: p.plane || undefined } : { action: "preview", name: p.name };
+        data = p.kind === "splat" ? await state.engine.splat(payload) : await state.engine.mask(payload);
+      }
       if (!data.raster) throw new Error(data.message || "preview failed");
       state.mapData = { width: data.previewWidth, height: data.previewHeight, raster: data.raster };
       uploadMapTexture();
@@ -2895,6 +2907,241 @@ function renderMasksPanel() {
   $("btn-splat-export-plane").addEventListener("click", () => exportSplat("plane"));
 }
 
+
+// ---------------------------------------------------------------------------
+// Colour and textures: shared-core albedo stack, PNG textures, baked channels.
+// ---------------------------------------------------------------------------
+function applyAlbedoResult(res) {
+  if (res.albedoView) state.albedoView = res.albedoView;
+  if (res.masks !== undefined) state.aux.masks = res.masks;
+  if (res.active !== undefined) state.aux.active = res.active;
+  if (res.splat !== undefined) state.aux.splat = res.splat;
+  if (res.maskBytes !== undefined) state.aux.maskBytes = res.maskBytes;
+  if (res.splatBytes !== undefined) state.aux.splatBytes = res.splatBytes;
+  if (res.message) state.aux.lastMessage = res.message;
+  state.aux.lastRefused = "";
+  if (res.preview && res.raster) {
+    state.auxPreview = { kind: "albedo", name: res.previewChannel || "albedo", plane: "" };
+    state.mapData = { width: res.previewWidth, height: res.previewHeight, raster: res.raster };
+    uploadMapTexture();
+    if (state.view !== "map") switchView("map");
+    else { $("canvas-msg").hidden = true; draw(); }
+  }
+  if (res.message) setMessage(res.message);
+  if (state.stats) {
+    state.stats.maskCount = state.aux.masks.length;
+    state.stats.maskNames = state.aux.masks.map((m) => m.name);
+    state.stats.maskBytes = state.aux.maskBytes;
+    state.stats.hasSplat = Boolean(state.aux.splat);
+  }
+  updateLayerCards();
+  if (!state.persist.suppress) schedulePersist();
+}
+
+async function albedoCall(payload, label) {
+  if (!state.ready) { setMessage("Generate terrain first", true); return null; }
+  setBusy(label + "…");
+  await new Promise((r) => setTimeout(r, 20));
+  try {
+    const t0 = performance.now();
+    const res = await state.engine.albedo(payload);
+    state.lastMs = performance.now() - t0;
+    applyAlbedoResult(res);
+    return res;
+  } catch (err) {
+    state.aux.lastRefused = String((err && err.message) || err);
+    setMessage(state.aux.lastRefused, true);
+    return null;
+  } finally {
+    setBusy(null);
+    if (state.panel === "colour") renderColourPanel();
+  }
+}
+
+async function refreshAlbedo() {
+  if (!state.ready) return;
+  try {
+    const res = await state.engine.albedo({ action: "status" });
+    applyAlbedoResult(res);
+    if (state.panel === "colour") renderColourPanel();
+  } catch (err) {
+    setMessage(String((err && err.message) || err), true);
+  }
+}
+
+function albedoLayerSummary(l) {
+  const k = l.kindData || {};
+  if (l.kind === "colour") return `colour ${(k.color || []).map((v) => Number(v).toFixed(2)).join(", ")}`;
+  if (l.kind === "slope") return `slope ${k.min_deg}..${k.max_deg}° · colour ${(k.color || []).map((v) => Number(v).toFixed(2)).join(", ")}`;
+  if (l.kind === "height") return `height ${k.low}..${k.high} · colour ${(k.color || []).map((v) => Number(v).toFixed(2)).join(", ")}`;
+  if (l.kind === "noise") return `noise seed ${k.seed} · ${k.frequency} cycles · ${k.octaves} oct`;
+  if (l.kind === "splat_mask") return `splat material ${k.material}`;
+  if (l.kind === "texture") return `texture ${k.texture} · tiling ${k.tiling} · scale ${k.scale} · rotation ${k.rotation_deg}° · triplanar ${k.triplanar ? "on" : "off"}`;
+  return l.kind;
+}
+
+function renderColourPanel(body = $("panel-body")) {
+  const av = state.albedoView;
+  const layers = av ? av.layers : [];
+  const textures = av ? av.textures : [];
+  const c = state.albedoCfg;
+  const texOpts = (kind, selected) => textures.filter((t) => t.kind === kind).map((t) => `<option value="${esc(t.name)}"${t.name === selected ? " selected" : ""}>${esc(t.name)} (${t.width}×${t.height})</option>`).join("");
+  const rows = layers.map((l, i) => `<div class="s2-ListItem tw-mat-row" data-albedo-row="${esc(l.name)}">
+      <div class="tw-mat-info">
+        <strong>${esc(l.name)}</strong>${l.enabled ? "" : " (off)"} · ${esc(l.kind)} · blend ${esc(l.blend)}
+        <div class="tw-mat-detail">${esc(albedoLayerSummary(l))}</div>
+        <div class="tw-btn-row">
+          <label class="s2-Field-label" for="alb-op-${i}">Opacity</label>
+          <input class="s2-NumberField tw-num" id="alb-op-${i}" data-albedo-opacity="${esc(l.name)}" type="number" min="0" max="1" step="0.05" value="${Number(l.opacity).toFixed(2)}">
+          <label class="s2-Field-label" for="alb-blend-${i}">Blend</label>
+          <select class="s2-Picker-input" id="alb-blend-${i}" data-albedo-blend="${esc(l.name)}">${["normal", "multiply", "add", "screen", "overlay"].map((m) => `<option value="${m}"${l.blend === m ? " selected" : ""}>${m}</option>`).join("")}</select>
+          <label class="s2-SwitchField"><input class="s2-Switch" type="checkbox" data-albedo-enabled="${esc(l.name)}"${l.enabled ? " checked" : ""}><span>On</span></label>
+        </div>
+      </div>
+      <div class="tw-btn-row">
+        <button class="s2-Button s2-Button--secondary s2-Button--S" type="button" data-albedo-action="up" data-albedo-name="${esc(l.name)}"${i === 0 ? " disabled" : ""} aria-label="Move ${esc(l.name)} up">Move up</button>
+        <button class="s2-Button s2-Button--secondary s2-Button--S" type="button" data-albedo-action="down" data-albedo-name="${esc(l.name)}"${i === layers.length - 1 ? " disabled" : ""} aria-label="Move ${esc(l.name)} down">Move down</button>
+        <button class="s2-Button s2-Button--negative s2-Button--S" type="button" data-albedo-action="remove" data-albedo-name="${esc(l.name)}">Remove</button>
+      </div>
+    </div>`).join("");
+  const texRows = textures.map((t) => `<div class="s2-ListItem tw-mat-row" data-albedo-texture="${esc(t.name)}">
+      <div class="tw-mat-info"><strong>${esc(t.name)}</strong> · ${esc(t.kind)} · ${t.width}×${t.height} · ${Number(t.bytes).toLocaleString("en-US")} bytes RGBA8</div>
+      <button class="s2-Button s2-Button--negative s2-Button--S" type="button" data-albedo-texture-remove="${esc(t.name)}">Remove</button>
+    </div>`).join("");
+  const plan = av ? av.plan : null;
+  body.innerHTML = `
+    <div class="tw-section" id="colour-panel">
+      <div class="s2-Section-header"><span data-icon="image"></span> Colour and texture stack</div>
+      <p class="s2-Section-note">The stack uses the shared <code>terrane-core</code> <code>AlbedoLayer</code> kinds: colour, slope, height, noise, splat mask and PNG texture. <code>bake_color</code> produces albedo, roughness and normal channels; layers, mapping parameters and texture pixels are saved in <code>.terrane</code>.</p>
+      ${av ? `<div class="s2-InlineAlert tw-info-box" id="albedo-digest">Digest ${esc(av.digest)} · ${layers.length} layer(s) · ${textures.length} texture(s) · ${Number(av.textureBytes).toLocaleString("en-US")} bytes of texture pixels · bake ${Number(av.bakeBytes).toLocaleString("en-US")} bytes${plan ? ` · plan ${(plan.peakBytes / 1048576).toFixed(1)} / ${(plan.budgetBytes / 1048576).toFixed(0)} MiB` : ""}</div>` : `<div class="s2-InlineAlert tw-info-box" id="albedo-digest">No colour stack loaded yet: open the panel after a terrain exists.</div>`}
+      <div class="tw-btn-row">
+        <label class="s2-Field-label" for="albedo-channel">Channel</label>
+        <select class="s2-Picker-input" id="albedo-channel">${["albedo", "roughness", "normal"].map((m) => `<option value="${m}"${c.channel === m ? " selected" : ""}>${m}</option>`).join("")}</select>
+        <button class="s2-Button s2-Button--primary s2-Button--S" id="btn-albedo-preview" type="button"><span data-icon="image"></span>Preview channel on map</button>
+        <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-albedo-refresh" type="button"><span data-icon="sync"></span>Refresh</button>
+      </div>
+      ${layers.length ? `<div class="tw-section" id="albedo-layers">${rows}</div>` : `<div class="s2-Section-note" id="albedo-empty">No albedo layers yet. Add a colour layer below.</div>`}
+    </div>
+    <div class="tw-section" id="albedo-add-section">
+      <div class="s2-Section-header"><span data-icon="plus"></span> Add an albedo layer</div>
+      <div class="s2-Field tw-row"><label class="s2-Field-label" for="albedo-new-name">Layer name</label><input class="s2-TextField" id="albedo-new-name" type="text" maxlength="32" value="${esc(c.newName)}" placeholder="e.g. grass" autocomplete="off" spellcheck="false"></div>
+      <div class="s2-Field tw-row"><label class="s2-Field-label" for="albedo-new-kind">Kind</label><select class="s2-Picker-input" id="albedo-new-kind">${[["colour", "Colour"], ["slope", "Slope"], ["height", "Height"], ["noise", "Noise"], ["splat-mask", "Splat mask"], ["texture", "PNG texture"]].map(([v, l]) => `<option value="${v}"${c.newKind === v ? " selected" : ""}>${l}</option>`).join("")}</select></div>
+      <div class="s2-Field tw-row"><label class="s2-Field-label" for="albedo-new-texture">Albedo texture</label><select class="s2-Picker-input" id="albedo-new-texture">${texOpts("albedo", c.newTexture) || "<option value=\"\">Import an albedo PNG first</option>"}</select></div>
+      <div class="tw-grid">
+        <div class="s2-Field tw-row"><label class="s2-Field-label" for="albedo-new-tiling">Tiling</label><input class="s2-NumberField tw-num" id="albedo-new-tiling" type="number" min="0.01" max="64" step="0.25" value="${c.newTiling}"></div>
+        <div class="s2-Field tw-row"><label class="s2-Field-label" for="albedo-new-scale">Scale</label><input class="s2-NumberField tw-num" id="albedo-new-scale" type="number" min="0.01" max="32" step="0.25" value="${c.newScale}"></div>
+        <div class="s2-Field tw-row"><label class="s2-Field-label" for="albedo-new-rotation">Rotation°</label><input class="s2-NumberField tw-num" id="albedo-new-rotation" type="number" min="-360" max="360" step="5" value="${c.newRotation}"></div>
+      </div>
+      <div class="tw-row-toggle"><label class="s2-SwitchField"><input class="s2-Switch" id="albedo-new-triplanar" type="checkbox"${c.newTriplanar ? " checked" : ""}><span>Triplanar projection on steep faces</span></label></div>
+      <div class="tw-btn-row"><button class="s2-Button s2-Button--primary s2-Button--S" id="btn-albedo-add" type="button"><span data-icon="plus"></span>Add albedo layer</button></div>
+    </div>
+    <div class="tw-section" id="albedo-texture-section">
+      <div class="s2-Section-header"><span data-icon="download"></span> PNG textures</div>
+      <p class="s2-Section-note">PNG bytes are decoded by the shared <code>terrane-core</code> decoder and stored in the project as RGBA8. Pick a PNG, a channel kind and an optional name; it is saved in <code>.terrane</code> and counted in the 1,024 MiB resident plan.</p>
+      <div class="s2-Field tw-row"><label class="s2-Field-label" for="albedo-texture-file">PNG file</label><input class="s2-TextField" id="albedo-texture-file" type="file" accept="image/png,.png"></div>
+      <div class="tw-grid">
+        <div class="s2-Field tw-row"><label class="s2-Field-label" for="albedo-texture-kind">Kind</label><select class="s2-Picker-input" id="albedo-texture-kind">${["albedo", "roughness", "normal"].map((k) => `<option value="${k}"${c.textureKind === k ? " selected" : ""}>${k}</option>`).join("")}</select></div>
+        <div class="s2-Field tw-row"><label class="s2-Field-label" for="albedo-texture-name">Name (optional)</label><input class="s2-TextField" id="albedo-texture-name" type="text" maxlength="32" value="${esc(c.textureName)}" placeholder="from file name" autocomplete="off" spellcheck="false"></div>
+      </div>
+      ${textures.length ? `<div class="tw-section" id="albedo-textures">${texRows}</div>` : `<div class="s2-Section-note" id="albedo-textures-empty">No textures imported yet.</div>`}
+    </div>
+    <div class="tw-section" id="albedo-channels">
+      <div class="s2-Section-header"><span data-icon="gear"></span> Material channels</div>
+      <p class="s2-Section-note">Roughness base and texture, plus optional normal texture, feed the core <code>MaterialMaps</code> bake. The preview buttons draw the baked channel in the Map view.</p>
+      <div class="tw-grid">
+        <div class="s2-Field tw-row"><label class="s2-Field-label" for="albedo-rough-base">Roughness base</label><input class="s2-NumberField tw-num" id="albedo-rough-base" type="number" min="0" max="1" step="0.05" value="${av ? Number(av.roughness.base).toFixed(2) : "0.55"}"></div>
+        <div class="s2-Field tw-row"><label class="s2-Field-label" for="albedo-rough-strength">Roughness strength</label><input class="s2-NumberField tw-num" id="albedo-rough-strength" type="number" min="0" max="4" step="0.1" value="${av ? Number(av.roughness.strength).toFixed(2) : "0.50"}"></div>
+        <div class="s2-Field tw-row"><label class="s2-Field-label" for="albedo-normal-strength">Normal strength</label><input class="s2-NumberField tw-num" id="albedo-normal-strength" type="number" min="0" max="4" step="0.1" value="${av ? Number(av.normal.strength).toFixed(2) : "1.00"}"></div>
+      </div>
+      <div class="tw-grid">
+        <div class="s2-Field tw-row"><label class="s2-Field-label" for="albedo-rough-texture">Roughness texture</label><select class="s2-Picker-input" id="albedo-rough-texture"><option value="">None</option>${texOpts("roughness", av && av.roughness.texture ? av.roughness.texture : "")}</select></div>
+        <div class="s2-Field tw-row"><label class="s2-Field-label" for="albedo-normal-texture">Normal texture</label><select class="s2-Picker-input" id="albedo-normal-texture"><option value="">None</option>${texOpts("normal", av && av.normal.texture ? av.normal.texture : "")}</select></div>
+      </div>
+      <div class="tw-btn-row"><button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-albedo-channels" type="button"><span data-icon="check"></span>Apply channel settings</button></div>
+    </div>`;
+
+  const nameInput = $("albedo-new-name");
+  if (nameInput) nameInput.addEventListener("input", (ev) => { c.newName = ev.target.value; });
+  $("albedo-new-kind").addEventListener("change", (ev) => { c.newKind = ev.target.value; });
+  $("albedo-new-texture").addEventListener("change", (ev) => { c.newTexture = ev.target.value; });
+  $("albedo-new-tiling").addEventListener("input", (ev) => { c.newTiling = Number(ev.target.value); });
+  $("albedo-new-scale").addEventListener("input", (ev) => { c.newScale = Number(ev.target.value); });
+  $("albedo-new-rotation").addEventListener("input", (ev) => { c.newRotation = Number(ev.target.value); });
+  $("albedo-new-triplanar").addEventListener("change", (ev) => { c.newTriplanar = ev.target.checked; });
+  $("albedo-channel").addEventListener("change", (ev) => { c.channel = ev.target.value; });
+  $("albedo-texture-kind").addEventListener("change", (ev) => { c.textureKind = ev.target.value; });
+  $("albedo-texture-name").addEventListener("input", (ev) => { c.textureName = ev.target.value; });
+  $("btn-albedo-preview").addEventListener("click", () => albedoCall({ action: "preview", channel: c.channel }, "Baking material channel"));
+  $("btn-albedo-refresh").addEventListener("click", () => refreshAlbedo());
+  $("btn-albedo-add").addEventListener("click", () => {
+    const payload = { action: "add-layer", kind: c.newKind };
+    if ((c.newName || "").trim()) payload.name = c.newName.trim();
+    if (c.newKind === "texture") {
+      payload.texture = c.newTexture || (textures.find((t) => t.kind === "albedo") || {}).name || "";
+      payload.tiling = c.newTiling;
+      payload.scale = c.newScale;
+      payload.rotationDeg = c.newRotation;
+      payload.triplanar = Boolean(c.newTriplanar);
+    }
+    if (c.newKind === "splat-mask" && state.aux.splat && state.aux.splat.materials.length) payload.material = state.aux.splat.materials[0];
+    albedoCall(payload, "Adding albedo layer").then((res) => { if (res) { c.newName = ""; renderColourPanel(); } });
+  });
+  $("btn-albedo-channels").addEventListener("click", () => {
+    albedoCall({
+      action: "channels",
+      roughnessBase: Number($("albedo-rough-base").value),
+      roughnessStrength: Number($("albedo-rough-strength").value),
+      normalStrength: Number($("albedo-normal-strength").value),
+      roughnessTexture: $("albedo-rough-texture").value,
+      normalTexture: $("albedo-normal-texture").value,
+    }, "Updating material channels");
+  });
+  $("albedo-texture-file").addEventListener("change", async (ev) => {
+    const file = ev.target.files && ev.target.files[0];
+    if (!file) return;
+    const stem = (c.textureName || file.name.replace(/\.png$/i, "") || "texture").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 32);
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      setBusy("Importing PNG texture…");
+      await new Promise((r) => setTimeout(r, 20));
+      const t0 = performance.now();
+      const res = await state.engine.albedoImport(bytes, { name: stem, kind: c.textureKind });
+      state.lastMs = performance.now() - t0;
+      applyAlbedoResult(res);
+      c.textureName = "";
+      if (state.panel === "colour") renderColourPanel();
+    } catch (err) {
+      state.aux.lastRefused = String((err && err.message) || err);
+      setMessage(state.aux.lastRefused, true);
+      if (state.panel === "colour") renderColourPanel();
+    } finally {
+      setBusy(null);
+    }
+  });
+  for (const b of body.querySelectorAll("[data-albedo-texture-remove]")) {
+    b.addEventListener("click", () => albedoCall({ action: "remove-texture", name: b.dataset.albedoTextureRemove }, "Removing texture"));
+  }
+  for (const sel of body.querySelectorAll("[data-albedo-blend]")) {
+    sel.addEventListener("change", () => albedoCall({ action: "update-layer", name: sel.dataset.albedoBlend, blend: sel.value }, "Setting albedo blend mode"));
+  }
+  for (const inp of body.querySelectorAll("[data-albedo-opacity]")) {
+    inp.addEventListener("change", () => albedoCall({ action: "update-layer", name: inp.dataset.albedoOpacity, opacity: Number(inp.value) }, "Setting layer opacity"));
+  }
+  for (const chk of body.querySelectorAll("[data-albedo-enabled]")) {
+    chk.addEventListener("change", () => albedoCall({ action: "update-layer", name: chk.dataset.albedoEnabled, enabled: chk.checked }, "Updating albedo layer"));
+  }
+  for (const b of body.querySelectorAll("[data-albedo-action]")) {
+    b.addEventListener("click", () => {
+      const name = b.dataset.albedoName;
+      const act = b.dataset.albedoAction;
+      const idx = layers.findIndex((l) => l.name === name);
+      if (act === "up") albedoCall({ action: "move-layer", name, to: Math.max(0, idx - 1) }, "Moving albedo layer");
+      else if (act === "down") albedoCall({ action: "move-layer", name, to: Math.min(layers.length - 1, idx + 1) }, "Moving albedo layer");
+      else if (act === "remove") albedoCall({ action: "remove-layer", name }, "Removing albedo layer");
+    });
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Panels
 // ---------------------------------------------------------------------------
@@ -2907,6 +3154,7 @@ const PANEL_META = {
   views: { title: "Views and maps", icon: "table", chip: "WebGL" },
   masks: { title: "Masks and splat", icon: "table", chip: "masks · splat PNG8" },
   materials: { title: "Material layers", icon: "image", chip: "core weights · shared" },
+  colour: { title: "Colour and textures", icon: "image", chip: "core albedo · bake" },
   export: { title: "Export", icon: "download", chip: "PNG · TIFF · OBJ · project" },
   library: { title: "Project library", icon: "book", chip: "folders · tags · slots" },
   graph: { title: "Node graph", icon: "gear", chip: "shared core · terrane-core graph" },
@@ -3284,6 +3532,10 @@ function renderPanel() {
     renderMaterialsPanel(body);
     return;
   }
+  if (panel === "colour") {
+    renderColourPanel(body);
+    return;
+  }
 
   if (panel === "generate") {
     const presetOptions = [
@@ -3616,7 +3868,7 @@ function renderPanel() {
       </div>
       <div class="tw-section">
         <div class="s2-Section-header"><span data-icon="file-binary"></span> Project</div>
-        <p class="s2-Section-note">The <code>.terrane</code> file is encoded by the repository's project writer (schema v2, envelope 7) and opens in the desktop app. It holds the heightfield, erosion maps, river and road paths, pads, carved-river and road masks, mesh objects, browser mask layers and splat weights; node graph and textures are desktop only; material layers open here and on the desktop.</p>
+        <p class="s2-Section-note">The <code>.terrane</code> file is encoded by the repository's project writer (schema v2, envelope 7) and opens in the desktop app. It holds the heightfield, erosion maps, river and road paths, pads, carved-river and road masks, mesh objects, browser mask layers and splat weights; node graph, material layers, colour stacks and PNG textures open here and on the desktop; GPU erosion stays desktop only.</p>
         <div class="tw-btn-row">
           <button class="s2-Button s2-Button--primary s2-Button--S" id="btn-save-project" type="button"><span data-icon="download"></span> Save .terrane</button>
           <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-open-project" type="button"><span data-icon="upload"></span> Open .terrane</button>
@@ -3691,6 +3943,7 @@ function selectPanel(name) {
   if (!PANEL_META[name]) return;
   state.panel = name;
   if (name === "materials" && state.ready) refreshMaterials();
+  if (name === "colour" && state.ready) refreshAlbedo();
   for (const b of document.querySelectorAll(".tw-rail-btn")) {
     const active = b.dataset.panel === name;
     b.classList.toggle("is-active", active);
@@ -3726,6 +3979,7 @@ const LAYER_META = {
   views: { title: "Views and maps", icon: "table", line1: "Terrain, Map and Mesh views", line2: "nine map layers · WebGL 2" },
   masks: { title: "Masks and splat", icon: "table", line1: "Mask generators, ops, splat", line2: "8-bit PNG splat export" },
   materials: { title: "Material layers", icon: "image", line1: "Layer stack with auto weights", line2: "shared core · splat planes" },
+  colour: { title: "Colour and textures", icon: "image", line1: "Albedo stack and PNG textures", line2: "material channel bake" },
   export: { title: "Export", icon: "download", line1: "PNG, OBJ, STL, .terrane", line2: "local save slots and .tses" },
   library: { title: "Project library", icon: "book", line1: "Folders, tags, search", line2: "named local slots" },
 };
@@ -3740,6 +3994,7 @@ function layerDetail(panel) {
   if (panel === "views") return `view: ${state.view}${state.view === "map" ? " · " + state.mapKind : ""}`;
   if (panel === "masks") return state.aux.masks.length ? `${state.aux.masks.length} masks · splat ${state.aux.splat ? state.aux.splat.materials.length + " materials" : "not initialized"}` : LAYER_META.masks.line2;
   if (panel === "materials") return state.materialsView && state.materialsView.layers.length ? `${state.materialsView.layers.length} layers · ${state.materialsView.digest.slice(0, 8)}` : LAYER_META.materials.line2;
+  if (panel === "colour") return state.albedoView ? `${state.albedoView.layers.length} layers · ${state.albedoView.textures.length} textures` : LAYER_META.colour.line2;
   if (panel === "export") return LAYER_META.export.line2;
   if (panel === "library") {
     const nf = state.library.folders.length;
@@ -4512,6 +4767,7 @@ window.__terrane = {
     graphCfg: { ...state.graphCfg },
     lastGraphEval: state.lastGraphEval ? JSON.parse(JSON.stringify(state.lastGraphEval)) : null,
     materialsView: state.materialsView ? JSON.parse(JSON.stringify(state.materialsView)) : null,
+    albedoView: state.albedoView ? JSON.parse(JSON.stringify(state.albedoView)) : null,
     lastExportBytes: state.lastExportBytes || 0,
     memory: {
       peakWasmBytes: state.memory.peakWasmBytes || 0,

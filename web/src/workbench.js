@@ -265,6 +265,34 @@ function pane(mode, density) {
       </div>
       <div class="s2-InlineAlert"><strong>Carve report:</strong> River 1: 665 cells carved, max cut 12.400 m, mean cut 3.100 m</div>
     </div>
+    <div class="wb-sec" data-wb-case="colour-stack"><h3 class="wb-sec-title">Colour and textures: albedo layer list (selected, hover, disabled), kind and blend pickers, opacity slider, PNG texture import and mapping, channel selects, preview buttons, digest and memory plan</h3>
+      <div class="wb-grid">
+        <div class="wb-col">
+          <div class="wb-scroll s2-scroll"><ul class="s2-List" aria-label="Albedo layers">
+            <li class="s2-ListItem" aria-selected="true"><span>base · colour · blend normal</span><span class="s2-Badge s2-Badge--accent">selected</span></li>
+            <li class="s2-ListItem is-hover"><span>slopes · slope 20..55° · blend multiply</span><span>opacity 0.80</span></li>
+            <li class="s2-ListItem"><span>grass texture · tiling 3 · rotation 25° · triplanar</span><span>off</span></li>
+          </ul></div>
+          <div class="s2-Field"><label class="s2-Field-label" for="cs-op-${id}">Opacity</label><div class="s2-Field-controls"><input class="s2-Slider" id="cs-op-${id}" type="range" min="0" max="100" value="75" style="--s2-slider-fill: 75%" aria-label="Layer opacity"><input class="s2-NumberField" type="number" min="0" max="1" step="0.05" value="0.75" aria-label="Layer opacity value"></div></div>
+          <div class="s2-InlineAlert">Digest 7f0e1a2b3c4d5e6f · 6 layers · 3 textures · 12,288 bytes of texture pixels · bake 1,048,576 bytes · plan 224.0 / 1024 MiB</div>
+        </div>
+        <div class="wb-col">
+          <div class="wb-field"><label class="s2-Field-label" for="cs-kind-${id}">Albedo layer kind</label><div class="s2-Picker"><select class="s2-Picker-input" id="cs-kind-${id}" aria-label="Albedo layer kind"><option>Colour</option><option>Slope</option><option>Height</option><option>Noise</option><option>Splat mask</option><option selected>PNG texture</option></select></div></div>
+          <div class="wb-field"><label class="s2-Field-label" for="cs-blend-${id}">Blend mode</label><div class="s2-Picker"><select class="s2-Picker-input" id="cs-blend-${id}" aria-label="Albedo blend mode"><option>normal</option><option>multiply</option><option>add</option><option>screen</option><option>overlay</option></select></div></div>
+          <div class="wb-field"><label class="s2-Field-label" for="cs-tex-kind-${id}">Texture kind</label><div class="s2-Picker"><select class="s2-Picker-input" id="cs-tex-kind-${id}" aria-label="Texture kind"><option>albedo</option><option>roughness</option><option>normal</option></select></div></div>
+          <div class="wb-field"><label class="s2-Field-label" for="cs-file-${id}">PNG file</label><input class="s2-TextField" id="cs-file-${id}" type="file" accept="image/png,.png" aria-label="PNG texture file"></div>
+          <div class="s2-Field"><label class="s2-Field-label" for="cs-tiling-${id}">Tiling</label><div class="s2-Field-controls"><input class="s2-Slider" id="cs-tiling-${id}" type="range" min="0" max="100" value="30" style="--s2-slider-fill: 30%" aria-label="Texture tiling"><input class="s2-NumberField" type="number" min="0.01" max="64" step="0.25" value="3" aria-label="Texture tiling value"></div></div>
+          <div class="s2-Field"><label class="s2-Field-label" for="cs-rot-${id}">Rotation degrees</label><div class="s2-Field-controls"><input class="s2-Slider" id="cs-rot-${id}" type="range" min="-180" max="180" value="25" style="--s2-slider-fill: 57%" aria-label="Texture rotation"><input class="s2-NumberField" type="number" min="-360" max="360" step="5" value="25" aria-label="Texture rotation value"></div></div>
+          <div class="wb-row"><label class="s2-SwitchField"><input class="s2-Switch" type="checkbox" checked aria-label="Triplanar projection"><span>Triplanar projection</span></label></div>
+          <div class="wb-row">
+            <button class="s2-Button s2-Button--primary s2-Button--S" type="button">${icon("play", 16)}Add albedo layer</button>
+            <button class="s2-Button s2-Button--secondary s2-Button--S" type="button">${icon("download", 16)}Import PNG</button>
+            <button class="s2-Button s2-Button--secondary s2-Button--S" type="button">${icon("image", 16)}Preview albedo</button>
+            <button class="s2-Button s2-Button--secondary s2-Button--S" type="button" disabled>Remove layer</button>
+          </div>
+        </div>
+      </div>
+    </div>
     <div class="wb-sec" data-wb-case="brush-erode"><h3 class="wb-sec-title">Erosion brush: Erode (simulation) selected in the Brush panel, radius and strength fields, Undo/Redo, last-dab report with the map layers</h3>
       <div class="wb-grid">
         <div class="wb-col">
