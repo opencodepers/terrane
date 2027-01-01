@@ -14,8 +14,10 @@ use terrane_core::carve::{
     carve_rivers, carve_roads, validate_rivers, validate_roads, RiverSpec, RoadSpec,
 };
 use terrane_core::csg::{csg_mesh_objects, csg_terrain_heightfield, CsgOp};
+use terrane_core::erosion::{ErosionParams, ThermalParams};
+use terrane_core::erosion_extra::{FluvialParams, ProcessParams};
 use terrane_core::format::encode_project;
-use terrane_core::generator::{FbmParams, Generator, Pipeline};
+use terrane_core::generator::{FbmParams, Generator, Op, Operand, Pipeline};
 use terrane_core::heightfield::{Heightfield, Meta};
 use terrane_core::objects::{validate_objects, MeshObject, MeshObjectKind};
 use terrane_core::protect::{flatten_pads, validate_pads, PadSpec};
@@ -4374,26 +4376,86 @@ fn graph_action(state: &mut State, input: &Value) -> Result<Value, String> {
                 .and_then(Value::as_str)
                 .unwrap_or("generator");
             let seed = state.height().meta.seed;
+            let next_seed = |pred: &dyn Fn(&NodeKind) -> bool| {
+                seed.wrapping_add(g0.nodes.iter().filter(|n| pred(&n.kind)).count() as u64 + 1)
+            };
+            let fbm = |seed: u64| {
+                Generator::Fbm(FbmParams {
+                    seed,
+                    frequency: 3.0,
+                    octaves: 7,
+                    lacunarity: 2.0,
+                    gain: 0.5,
+                    offset: 0.0,
+                })
+            };
             let (count, node_kind) = match kind {
                 "generator" => (
                     "gen",
                     NodeKind::Generator {
-                        generator: Generator::Fbm(FbmParams {
-                            seed: seed.wrapping_add(
-                                g0.nodes
-                                    .iter()
-                                    .filter(|n| matches!(n.kind, NodeKind::Generator { .. }))
-                                    .count() as u64
-                                    + 1,
-                            ),
-                            frequency: 3.0,
-                            octaves: 7,
-                            lacunarity: 2.0,
-                            gain: 0.5,
-                            offset: 0.0,
+                        generator: fbm(next_seed(&|k| matches!(k, NodeKind::Generator { .. }))),
+                    },
+                ),
+                "tile" => (
+                    "tile",
+                    NodeKind::Tile {
+                        generator: fbm(next_seed(&|k| matches!(k, NodeKind::Tile { .. }))),
+                        cols: 2,
+                        rows: 2,
+                    },
+                ),
+                "operation" => (
+                    "op",
+                    NodeKind::Operation {
+                        op: Op::Blend {
+                            layer: Operand::Constant { value: 0.5 },
+                            amount: 0.5,
+                        },
+                    },
+                ),
+                "erosion" => (
+                    "ero",
+                    NodeKind::Erosion {
+                        params: ErosionParams {
+                            droplets: 400,
+                            max_steps: 32,
+                            seed: next_seed(&|k| matches!(k, NodeKind::Erosion { .. })),
+                            ..ErosionParams::default()
+                        },
+                    },
+                ),
+                "thermal" => (
+                    "thm",
+                    NodeKind::Thermal {
+                        params: ThermalParams::default(),
+                        strata: None,
+                    },
+                ),
+                "process" => (
+                    "pro",
+                    NodeKind::Process {
+                        params: ProcessParams::Fluvial(FluvialParams {
+                            seed: next_seed(&|k| matches!(k, NodeKind::Process { .. })),
+                            ..FluvialParams::default()
                         }),
                     },
                 ),
+                "mask-generator" => (
+                    "mgen",
+                    NodeKind::MaskGenerator {
+                        generator: MaskGenerator::Noise {
+                            seed: next_seed(&|k| matches!(k, NodeKind::MaskGenerator { .. })),
+                            frequency: 4.0,
+                            octaves: 4,
+                            lacunarity: 2.0,
+                            gain: 0.5,
+                            offset: 0.0,
+                        },
+                    },
+                ),
+                "mask-operation" => ("mop", NodeKind::MaskOperation { op: MaskOp::Invert }),
+                "mask" => ("msk", NodeKind::Mask { value: 0.5 }),
+                "scalar" => ("scl", NodeKind::Scalar { value: 1.0 }),
                 "output" => {
                     if g0.nodes.iter().any(|n| matches!(n.kind, NodeKind::Output)) {
                         return Err(
@@ -4403,9 +4465,15 @@ fn graph_action(state: &mut State, input: &Value) -> Result<Value, String> {
                     }
                     ("out", NodeKind::Output)
                 }
+                "plugin" => {
+                    return Err(
+                        "graph: plugin nodes need a .wasm or .wat file on disk and cannot run in the browser"
+                            .to_string(),
+                    )
+                }
                 other => {
                     return Err(format!(
-                        "graph: browser can add generator or output nodes; got '{other}'"
+                        "graph: unknown node kind '{other}' (browser supports generator, tile, operation, erosion, thermal, process, mask-generator, mask-operation, mask, scalar and output; plugin is refused)"
                     ))
                 }
             };
@@ -7439,9 +7507,30 @@ mod tests {
         assert_eq!(added["graphView"]["valid"], true);
         assert_eq!(added["graphView"]["nodes"].as_array().unwrap().len(), 3);
         // Unsupported node kinds are refused with a clear message.
-        send_json(json!({"action": "add", "kind": "erosion"}));
+        send_json(json!({"action": "add", "kind": "plugin"}));
         assert_eq!(tw_graph(), 1);
-        assert!(message().contains("generator or output"), "{}", message());
+        assert!(message().contains("plugin nodes"), "{}", message());
+        for (kind, prefix) in [
+            ("operation", "op"),
+            ("erosion", "ero"),
+            ("thermal", "thm"),
+            ("process", "pro"),
+            ("mask-generator", "mgen"),
+            ("mask-operation", "mop"),
+            ("mask", "msk"),
+            ("scalar", "scl"),
+            ("tile", "tile"),
+        ] {
+            send_json(json!({"action": "add", "kind": kind}));
+            assert_eq!(tw_graph(), 0, "{kind}: {}", message());
+            let added_kind = out();
+            assert!(
+                added_kind["added"].as_str().unwrap().starts_with(prefix),
+                "{kind}: {}",
+                added_kind["added"]
+            );
+            assert_eq!(added_kind["graphView"]["valid"], true, "{kind}");
+        }
         // Connected output: a second wire into out1.height is refused.
         send_json(
             json!({"action": "connect", "from": {"node": new_id, "port": "height"}, "to": {"node": "out1", "port": "height"}}),
@@ -7504,7 +7593,8 @@ mod tests {
             (sum1 - sum0).abs() > 1.0,
             "evaluation should change heights: {sum0} -> {sum1}"
         );
-        assert_eq!(with_state(|s| Ok(s.undo.len())).unwrap(), 4);
+        // At 64² the undo stack holds 8 snapshots; earlier edits filled it.
+        assert_eq!(with_state(|s| Ok(s.undo.len())).unwrap(), 8);
 
         let encoded =
             with_state(|s| encode_project(&s.project).map_err(|e| e.to_string())).unwrap();
