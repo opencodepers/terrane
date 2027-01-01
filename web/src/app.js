@@ -3557,6 +3557,7 @@ function renderPanel() {
         <div class="tw-btn-row">
           <button class="s2-Button s2-Button--primary s2-Button--S" id="btn-export-png" type="button"><span data-icon="download"></span> Download PNG map</button>
           <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-export-view" type="button"><span data-icon="image"></span> Download PNG view</button>
+          <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-export-raw32-map" type="button"><span data-icon="download"></span> Download RAW32 map</button>
         </div>
       </div>
       <div class="tw-section">
@@ -3608,9 +3609,11 @@ function renderPanel() {
       </div>
       <div class="tw-section">
         <div class="s2-Section-header"><span data-icon="upload"></span> Import mesh (OBJ, STL, glTF and GLB)</div>
-        <p class="s2-Section-note">Loads a Wavefront OBJ, binary or ASCII STL, a self-contained glTF 2.0 (<code>.gltf</code> with embedded data-URI buffers) or binary glTF (<code>.glb</code>) through the shared <code>terrane-core</code> parsers (<code>parse_obj</code>, <code>parse_stl</code>, <code>parse_gltf</code>, <code>parse_glb</code>), validates it with <code>validate_objects</code> (limits: 64 MiB file, 200,000 vertices, 400,000 triangles) and stores it as a placed mesh object at the tile centre in <code>project.objects</code>. One undo step. Empty files, malformed meshes, too-large meshes, external <code>.bin</code> glTF buffers and unsupported formats are refused with a clear message and the scene stays as it is. Imported objects appear in the Objects and CSG panel.</p>
+        <p class="s2-Section-note">Loads a Wavefront OBJ, binary or ASCII STL, glTF 2.0 (self-contained or multi-file with external buffers and images) or binary glTF (<code>.glb</code>) through the shared <code>terrane-core</code> parsers (<code>parse_obj</code>, <code>parse_stl</code>, <code>parse_gltf_with_loader</code>, <code>parse_glb_with_loader</code>), validates it with <code>validate_objects</code> (limits: 64 MiB total, 200,000 vertices, 400,000 triangles) and stores it as a placed mesh object at the tile centre in <code>project.objects</code>. One undo step. For a multi-file glTF pick the <code>.gltf</code> file plus its folder, or pick a ZIP that holds the <code>.gltf</code>, its buffers and images. Empty files, malformed meshes, missing external files, path traversal, encrypted or unsupported-compression ZIP entries, oversized folders and unsupported formats are refused with a clear message and the scene stays as it is. Imported images are validated, materials stay ignored.</p>
         <div class="tw-btn-row">
-          <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-import-mesh" type="button"><span data-icon="upload"></span> Import OBJ or STL</button>
+          <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-import-mesh" type="button"><span data-icon="upload"></span> Import mesh file</button>
+          <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-import-mesh-folder" type="button"><span data-icon="upload"></span> Import glTF folder</button>
+          <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-import-mesh-zip" type="button"><span data-icon="upload"></span> Import glTF ZIP</button>
         </div>
         <div class="s2-InlineAlert tw-info-box" id="mesh-import-info" hidden></div>
       </div>
@@ -3661,6 +3664,7 @@ function renderPanel() {
     $("export-mesh-max").addEventListener("change", (ev) => { state.meshMax = Number(ev.target.value); });
     $("btn-export-set").addEventListener("click", () => exportTextureSet());
     $("btn-export-png").addEventListener("click", () => exportPngMap(state.exportMapKind));
+    $("btn-export-raw32-map").addEventListener("click", () => exportRasterMap("raw32", state.exportMapKind));
     $("btn-export-view").addEventListener("click", () => exportPngView());
     $("export-bake-layers").addEventListener("change", (ev) => { state.exportBakeLayers = ev.target.checked; });
     $("btn-export-height-png16").addEventListener("click", () => exportRasterMap("png16", "height"));
@@ -3671,6 +3675,8 @@ function renderPanel() {
     $("btn-export-height-geotiff32").addEventListener("click", () => exportRasterMap("geotiff32", "height"));
     $("btn-export-height-raw32").addEventListener("click", () => exportRasterMap("raw32", "height"));
     $("btn-import-mesh").addEventListener("click", () => $("file-mesh").click());
+    $("btn-import-mesh-folder").addEventListener("click", () => $("file-mesh-folder").click());
+    $("btn-import-mesh-zip").addEventListener("click", () => $("file-mesh-zip").click());
     $("btn-export-erosion-png16").addEventListener("click", () => exportRasterMap("png16", "erosion"));
     $("btn-export-erosion-exr").addEventListener("click", () => exportRasterMap("exr16", "erosion"));
     $("btn-export-obj").addEventListener("click", () => exportMesh("obj"));
@@ -4037,7 +4043,7 @@ async function exportRasterMap(format, kind) {
     tiff32: { label: "TIFF32", busy: "32-bit TIFF", name: `terrane-${kind}-32bit.tiff`, mime: "image/tiff" },
     geotiff16: { label: "GEOTIFF16", busy: "16-bit GeoTIFF", name: `terrane-${kind}-geotiff16.tif`, mime: "image/tiff" },
     geotiff32: { label: "GEOTIFF32", busy: "32-bit GeoTIFF", name: `terrane-${kind}-geotiff32.tif`, mime: "image/tiff" },
-    raw32: { label: "RAW32", busy: "RAW32 height", name: `terrane-${kind}-raw32.raw`, mime: "application/octet-stream" },
+    raw32: { label: "RAW32", busy: `RAW32 ${kind}`, name: `terrane-${kind}-raw32.raw`, mime: "application/octet-stream" },
   };
   const info = formats[format] || { label: format.toUpperCase(), busy: format.toUpperCase(), name: `terrane-${kind}.${format}`, mime: "application/octet-stream" };
   try {
@@ -4057,6 +4063,9 @@ async function exportRasterMap(format, kind) {
       } else if (layerNames.length) {
         note = `; ${info.label} drops ${layerNames.length} mask/splat layer(s): ${layerNames.join(", ")} (use Height EXR to bake them)`;
       }
+    } else if (format === "raw32") {
+      const ch = ["normal", "shaded", "colour"].includes(kind) ? 3 : 1;
+      note = ` (${ch} interleaved float32 channel${ch > 1 ? "s" : ""})`;
     }
     setMessage(`${info.label} ${kind} exported${note}: ${bytes.length.toLocaleString("en-US")} bytes in ${ms.toFixed(0)} ms`);
   } catch (err) {
@@ -4200,12 +4209,10 @@ $("file-heightmap").addEventListener("change", async (ev) => {
   }
 });
 
-// Import an OBJ or STL mesh as a placed object through the worker.
-$("file-mesh").addEventListener("change", async (ev) => {
-  const file = ev.target.files && ev.target.files[0];
-  ev.target.value = "";
-  if (!file) return;
-  const ext = (file.name.toLowerCase().split(".").pop() || "");
+// Import mesh bytes as a placed object through the worker. `extra` holds
+// picked-folder or ZIP files as [{ name, bytes }] relative to the main file.
+async function runMeshImport(fileName, buf, extra) {
+  const ext = (fileName.toLowerCase().split(".").pop() || "");
   if (ext !== "obj" && ext !== "stl" && ext !== "gltf" && ext !== "glb") {
     setMessage(`Mesh import failed: unsupported file type '.${ext || "?"}' (supported: .obj, .stl, .gltf and .glb)`, true);
     return;
@@ -4213,9 +4220,10 @@ $("file-mesh").addEventListener("change", async (ev) => {
   setBusy("Importing mesh…");
   await new Promise((r) => setTimeout(r, 20));
   try {
-    const buf = new Uint8Array(await file.arrayBuffer());
-    const stem = file.name.replace(/\.[^.]+$/, "");
-    const res = await state.engine.importMesh(buf, { format: ext, name: stem });
+    const stem = fileName.replace(/\.[^.]+$/, "");
+    const spec = { format: ext, name: stem };
+    if (extra && extra.length) spec.extra = extra;
+    const res = await state.engine.importMesh(buf, spec);
     setMessage(res.message || "Mesh imported");
     const info = $("mesh-import-info");
     if (info) { info.hidden = false; info.textContent = res.message || ""; }
@@ -4224,6 +4232,174 @@ $("file-mesh").addEventListener("change", async (ev) => {
     setMessage(String((err && err.message) || err), true);
   } finally {
     setBusy(null);
+  }
+}
+
+function safePickedPath(name) {
+  if (!name || name.includes("\\") || name.startsWith("/") || name.includes(":")) return null;
+  const parts = [];
+  for (const part of name.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") return null;
+    parts.push(part);
+  }
+  return parts.length ? parts.join("/") : null;
+}
+
+function splitMainGltf(paths) {
+  const gltfs = paths.filter((p) => /\.gltf$/i.test(p) && safePickedPath(p));
+  if (!gltfs.length) throw new Error("no .gltf file was found in the picked folder or ZIP");
+  gltfs.sort((a, b) => a.split("/").length - b.split("/").length || a.localeCompare(b));
+  const main = gltfs[0];
+  const dir = main.includes("/") ? main.slice(0, main.lastIndexOf("/") + 1) : "";
+  return { main, dir };
+}
+
+// Import an OBJ, STL or glTF mesh as a placed object through the worker.
+$("file-mesh").addEventListener("change", async (ev) => {
+  const file = ev.target.files && ev.target.files[0];
+  ev.target.value = "";
+  if (!file) return;
+  const buf = new Uint8Array(await file.arrayBuffer());
+  await runMeshImport(file.name, buf, []);
+});
+
+// Picked-folder multi-file glTF: the main .gltf plus buffers/images under
+// the same folder travel together; names are relative to that folder.
+$("file-mesh-folder").addEventListener("change", async (ev) => {
+  const files = Array.from(ev.target.files || []);
+  ev.target.value = "";
+  if (!files.length) return;
+  try {
+    const paths = files.map((f) => ({ file: f, path: safePickedPath(f.webkitRelativePath || f.name) }));
+    const { main, dir } = splitMainGltf(paths.map((p) => p.path).filter(Boolean));
+    let total = 0;
+    const extra = [];
+    let mainBytes = null;
+    for (const { file, path } of paths) {
+      if (!path) throw new Error(`picked file '${file.name}' has an unsafe path`);
+      if (path === main) {
+        mainBytes = new Uint8Array(await file.arrayBuffer());
+        total += mainBytes.length;
+      } else if (path.startsWith(dir)) {
+        const rel = path.slice(dir.length);
+        if (!safePickedPath(rel)) throw new Error(`picked file '${rel}' has an unsafe path`);
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        total += bytes.length;
+        if (total > 64 * 1024 * 1024) throw new Error("picked folder is too large (maximum 64 MiB total)");
+        extra.push({ name: rel, bytes });
+      }
+    }
+    if (total > 64 * 1024 * 1024) throw new Error("picked folder is too large (maximum 64 MiB total)");
+    if (!mainBytes) throw new Error("the main .gltf file could not be read from the picked folder");
+    await runMeshImport(main.split("/").pop(), mainBytes, extra);
+  } catch (err) {
+    setMessage(`Mesh import failed: ${String((err && err.message) || err)}`, true);
+  }
+});
+
+function zipCrc32(u8) {
+  let crc = 0xFFFFFFFF;
+  for (let i = 0; i < u8.length; i++) {
+    crc ^= u8[i];
+    for (let k = 0; k < 8; k++) crc = (crc >>> 1) ^ (0xEDB88320 & -(crc & 1));
+  }
+  return (crc ^ 0xFFFFFFFF) >>> 0;
+}
+
+async function readZipEntries(buf) {
+  const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  const min = Math.max(0, buf.length - 65557);
+  let eocd = -1;
+  for (let i = buf.length - 22; i >= min; i--) {
+    if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error("ZIP is truncated or has no end-of-central-directory record");
+  const count = dv.getUint16(eocd + 10, true);
+  const cdSize = dv.getUint32(eocd + 12, true);
+  const cdOff = dv.getUint32(eocd + 16, true);
+  if (count === 0xffff || cdOff === 0xffffffff || cdSize === 0xffffffff) {
+    throw new Error("ZIP64 archives are not supported; use a standard ZIP under 64 MiB");
+  }
+  if (cdOff + cdSize > buf.length) throw new Error("ZIP central directory is truncated");
+  const dec = new TextDecoder("utf-8");
+  const entries = [];
+  let pos = cdOff;
+  let declaredTotal = 0;
+  for (let i = 0; i < count; i++) {
+    if (pos + 46 > buf.length || dv.getUint32(pos, true) !== 0x02014b50) throw new Error("ZIP central directory is damaged");
+    const flags = dv.getUint16(pos + 8, true);
+    const method = dv.getUint16(pos + 10, true);
+    const crc = dv.getUint32(pos + 16, true);
+    const comp = dv.getUint32(pos + 20, true);
+    const uncomp = dv.getUint32(pos + 24, true);
+    const nlen = dv.getUint16(pos + 28, true);
+    const elen = dv.getUint16(pos + 30, true);
+    const clen = dv.getUint16(pos + 32, true);
+    const local = dv.getUint32(pos + 42, true);
+    if (pos + 46 + nlen > buf.length) throw new Error("ZIP entry name is truncated");
+    const rawName = dec.decode(buf.subarray(pos + 46, pos + 46 + nlen));
+    const name = safePickedPath(rawName);
+    if (!name) throw new Error(`ZIP entry '${rawName}' has an unsafe path and is refused`);
+    if (flags & 1) throw new Error(`ZIP entry '${name}' is encrypted and cannot be read`);
+    if (comp === 0xffffffff || uncomp === 0xffffffff || local === 0xffffffff) throw new Error("ZIP64 entries are not supported");
+    if (method !== 0 && method !== 8) throw new Error(`ZIP entry '${name}' uses unsupported compression method ${method} (only stored and deflate are supported)`);
+    if (uncomp > 64 * 1024 * 1024) throw new Error(`ZIP entry '${name}' is too large (maximum 64 MiB)`);
+    declaredTotal += uncomp;
+    if (declaredTotal > 64 * 1024 * 1024) throw new Error("ZIP expands to more than 64 MiB and is refused");
+    if (local + 30 > buf.length || dv.getUint32(local, true) !== 0x04034b50) throw new Error(`ZIP local header for '${name}' is damaged`);
+    const lnlen = dv.getUint16(local + 26, true);
+    const lelen = dv.getUint16(local + 28, true);
+    const start = local + 30 + lnlen + lelen;
+    if (start + comp > buf.length) throw new Error(`ZIP entry '${name}' is truncated`);
+    entries.push({ name, method, crc, comp, uncomp, data: buf.subarray(start, start + comp) });
+    pos += 46 + nlen + elen + clen;
+  }
+  return entries;
+}
+
+async function extractZipEntry(entry) {
+  let out;
+  if (entry.method === 0) {
+    out = entry.data.slice();
+  } else {
+    if (typeof DecompressionStream === "undefined") {
+      throw new Error(`ZIP entry '${entry.name}' is deflate-compressed and this browser has no DecompressionStream; use a stored ZIP`);
+    }
+    const stream = new Blob([entry.data]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+    out = new Uint8Array(await new Response(stream).arrayBuffer());
+  }
+  if (out.length !== entry.uncomp) throw new Error(`ZIP entry '${entry.name}' has an inconsistent size`);
+  if (zipCrc32(out) !== entry.crc) throw new Error(`ZIP entry '${entry.name}' failed its CRC32 check`);
+  return out;
+}
+
+// Picked ZIP multi-file glTF: stored and deflate entries are read in the
+// browser; encrypted, ZIP64, unsupported-compression, traversal and oversized
+// archives are refused with a clear message.
+$("file-mesh-zip").addEventListener("change", async (ev) => {
+  const file = ev.target.files && ev.target.files[0];
+  ev.target.value = "";
+  if (!file) return;
+  try {
+    const raw = new Uint8Array(await file.arrayBuffer());
+    if (raw.length > 64 * 1024 * 1024) throw new Error("ZIP is too large (maximum 64 MiB)");
+    const entries = await readZipEntries(raw);
+    const { main, dir } = splitMainGltf(entries.map((e) => e.name));
+    let mainBytes = null;
+    const extra = [];
+    for (const entry of entries) {
+      if (entry.name === main) {
+        mainBytes = await extractZipEntry(entry);
+      } else if (entry.name.startsWith(dir)) {
+        const rel = entry.name.slice(dir.length);
+        extra.push({ name: rel, bytes: await extractZipEntry(entry) });
+      }
+    }
+    if (!mainBytes) throw new Error("the main .gltf file is missing from the ZIP");
+    await runMeshImport(main.split("/").pop(), mainBytes, extra);
+  } catch (err) {
+    setMessage(`Mesh import failed: ${String((err && err.message) || err)}`, true);
   }
 });
 

@@ -168,11 +168,26 @@ export async function loadEngine(url) {
     // parsers. Layout matches importHeightmapEx: 4-byte LE JSON header length,
     // JSON spec { format: "obj" | "stl" | "auto", name }, file bytes.
     importMesh(bytes, spec) {
-      const header = encoder.encode(JSON.stringify(spec || {}));
-      const packed = new Uint8Array(4 + header.length + bytes.length);
+      // Optional picked-folder/ZIP files travel after the main file; the
+      // header lists each extra name and byte length in order.
+      const extra = (spec && Array.isArray(spec.extra)) ? spec.extra : [];
+      const headerSpec = Object.assign({}, spec || {});
+      delete headerSpec.extra;
+      if (extra.length) {
+        headerSpec.files = extra.map((f) => ({ name: f.name, bytes: f.bytes.length }));
+      }
+      const header = encoder.encode(JSON.stringify(headerSpec));
+      let total = 4 + header.length + bytes.length;
+      for (const f of extra) total += f.bytes.length;
+      const packed = new Uint8Array(total);
       new DataView(packed.buffer).setUint32(0, header.length, true);
       packed.set(header, 4);
       packed.set(bytes, 4 + header.length);
+      let pos = 4 + header.length + bytes.length;
+      for (const f of extra) {
+        packed.set(f.bytes, pos);
+        pos += f.bytes.length;
+      }
       return jsonCall(ex.tw_import_mesh, packed);
     },
     sessionSave() {

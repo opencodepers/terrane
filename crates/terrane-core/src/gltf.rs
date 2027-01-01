@@ -131,8 +131,27 @@ pub fn load_gltf_file(path: &Path) -> Result<MeshObjectKind> {
     }
 }
 
-/// Parse a binary GLB container.
+/// Parse a binary GLB container, reading any external buffers and images
+/// through `loader`.
+pub fn parse_glb_with_loader<F>(bytes: &[u8], loader: F) -> Result<MeshObjectKind>
+where
+    F: FnMut(&str) -> Result<Vec<u8>>,
+{
+    let (text, bin) = glb_parts(bytes)?;
+    parse_gltf_with_loader(&text, bin, loader)
+}
+
+/// Parse a binary GLB container relative to `base_dir` on disk.
 pub fn parse_glb(bytes: &[u8], base_dir: &Path) -> Result<MeshObjectKind> {
+    let base = base_dir.to_path_buf();
+    parse_glb_with_loader(bytes, |uri| {
+        let path = base.join(uri);
+        std::fs::read(&path)
+            .map_err(|e| TerraneError::Invalid(format!("cannot read '{}': {e}", path.display())))
+    })
+}
+
+fn glb_parts(bytes: &[u8]) -> Result<(String, Option<&[u8]>)> {
     if bytes.len() < 20 || &bytes[..4] != b"glTF" {
         return Err(TerraneError::Invalid(
             "not a GLB file (bad magic; expected glTF)".to_string(),
@@ -178,7 +197,7 @@ pub fn parse_glb(bytes: &[u8], base_dir: &Path) -> Result<MeshObjectKind> {
     }
     let text =
         json_text.ok_or_else(|| TerraneError::Invalid("GLB file has no JSON chunk".to_string()))?;
-    parse_gltf(&text, base_dir, bin)
+    Ok((text, bin))
 }
 
 fn gltf_number(v: &Value, key: &str, what: &str) -> Result<usize> {
@@ -297,9 +316,89 @@ fn node_matrix(node: &Map<String, Value>) -> Result<[f32; 16]> {
     Ok(mul4(&trans, &mul4(&rot, &scale)))
 }
 
-/// Parse glTF 2.0 JSON text. `glb_bin` is the GLB binary chunk when the JSON
-/// came from a `.glb` file.
-pub fn parse_gltf(text: &str, base_dir: &Path, glb_bin: Option<&[u8]>) -> Result<MeshObjectKind> {
+/// Validate a relative URI inside a glTF file. Absolute paths, backslashes
+/// and `..` traversal are refused; the URI is always resolved inside the
+/// picked folder, ZIP or the desktop file's directory.
+pub fn safe_gltf_uri(uri: &str) -> Result<String> {
+    if uri.is_empty() {
+        return Err(TerraneError::Invalid(
+            "glTF external URI is empty".to_string(),
+        ));
+    }
+    if uri.contains('\\') || uri.starts_with('/') || uri.contains(':') {
+        return Err(TerraneError::Invalid(format!(
+            "glTF external URI '{uri}' must be a relative path without a drive or scheme"
+        )));
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    for part in uri.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                return Err(TerraneError::Invalid(format!(
+                    "glTF external URI '{uri}' contains path traversal ('..') and is refused"
+                )))
+            }
+            other => parts.push(other),
+        }
+    }
+    if parts.is_empty() {
+        return Err(TerraneError::Invalid(format!(
+            "glTF external URI '{uri}' does not name a file"
+        )));
+    }
+    Ok(parts.join("/"))
+}
+
+fn decode_data_uri(uri: &str, what: &str) -> Result<Vec<u8>> {
+    let comma = uri
+        .find(',')
+        .ok_or_else(|| TerraneError::Invalid(format!("{what} has a malformed data URI")))?;
+    let meta = &uri[..comma];
+    let payload = &uri[comma + 1..];
+    if meta.contains(";base64") {
+        base64_decode(payload)
+    } else {
+        Ok(payload.replace("%20", " ").into_bytes())
+    }
+}
+
+fn validate_image_bytes(i: usize, uri: &str, data: &[u8], mime: Option<&str>) -> Result<()> {
+    let is_png = data.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+    let is_jpeg = data.starts_with(&[0xFF, 0xD8, 0xFF]);
+    let is_webp = data.len() >= 12 && &data[..4] == b"RIFF" && &data[8..12] == b"WEBP";
+    if !(is_png || is_jpeg || is_webp) {
+        return Err(TerraneError::Invalid(format!(
+            "glTF image {i} '{uri}' is not a PNG, JPEG or WebP image"
+        )));
+    }
+    if let Some(mime) = mime {
+        let ok = match mime {
+            "image/png" => is_png,
+            "image/jpeg" => is_jpeg,
+            "image/webp" => is_webp,
+            _ => true,
+        };
+        if !ok {
+            return Err(TerraneError::Invalid(format!(
+                "glTF image {i} '{uri}' does not match its mimeType '{mime}'"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Parse glTF 2.0 JSON text, reading external buffers and images through
+/// `loader`. The loader receives the validated relative URI and must return
+/// the file bytes (or a clear error when the file is missing).
+pub fn parse_gltf_with_loader<F>(
+    text: &str,
+    glb_bin: Option<&[u8]>,
+    mut loader: F,
+) -> Result<MeshObjectKind>
+where
+    F: FnMut(&str) -> Result<Vec<u8>>,
+{
     let root: Value = serde_json::from_str(text)
         .map_err(|e| TerraneError::Invalid(format!("invalid glTF JSON: {e}")))?;
     let asset_version = root
@@ -313,6 +412,49 @@ pub fn parse_gltf(text: &str, base_dir: &Path, glb_bin: Option<&[u8]>) -> Result
         )));
     }
     let empty = Vec::new();
+    // Validate and read every external or embedded image referenced by the
+    // scene. Imported materials stay ignored, but external images must exist
+    // and be real image files so a broken multi-file scene is refused clearly.
+    if let Some(images) = root.get("images").and_then(|v| v.as_array()) {
+        for (i, image) in images.iter().enumerate() {
+            let mime = image.get("mimeType").and_then(|v| v.as_str());
+            match image.get("uri").and_then(|v| v.as_str()) {
+                Some(uri) if uri.starts_with("data:") => {
+                    let data = decode_data_uri(uri, &format!("glTF image {i}"))?;
+                    validate_image_bytes(i, "data URI", &data, mime)?;
+                }
+                Some(uri) => {
+                    let rel = safe_gltf_uri(uri)?;
+                    let data = loader(&rel).map_err(|e| {
+                        TerraneError::Invalid(format!("cannot read glTF image {i} '{uri}': {e}"))
+                    })?;
+                    if data.len() > 64 << 20 {
+                        return Err(TerraneError::Invalid(format!(
+                            "glTF image {i} '{uri}' is too large ({} bytes; maximum 64 MiB)",
+                            data.len()
+                        )));
+                    }
+                    validate_image_bytes(i, uri, &data, mime)?;
+                }
+                None => {
+                    let view = gltf_number(image, "bufferView", &format!("glTF image {i}"))?;
+                    let views = root
+                        .get("bufferViews")
+                        .and_then(|v| v.as_array())
+                        .ok_or_else(|| {
+                            TerraneError::Invalid(format!(
+                                "glTF image {i} references bufferView {view} but the file has no bufferViews"
+                            ))
+                        })?;
+                    if view >= views.len() {
+                        return Err(TerraneError::Invalid(format!(
+                            "glTF image {i} references missing bufferView {view}"
+                        )));
+                    }
+                }
+            }
+        }
+    }
     let buffers_json = root
         .get("buffers")
         .and_then(|v| v.as_array())
@@ -323,23 +465,12 @@ pub fn parse_gltf(text: &str, base_dir: &Path, glb_bin: Option<&[u8]>) -> Result
         let byte_len = gltf_number(b, "byteLength", &format!("glTF buffer {i}"))?;
         let data = match uri {
             Some(uri) if uri.starts_with("data:") => {
-                let comma = uri.find(',').ok_or_else(|| {
-                    TerraneError::Invalid(format!("glTF buffer {i} has a malformed data URI"))
-                })?;
-                let payload = &uri[comma + 1..];
-                if uri[..comma].contains(";base64") {
-                    base64_decode(payload)?
-                } else {
-                    payload.as_bytes().to_vec()
-                }
+                decode_data_uri(uri, &format!("glTF buffer {i}"))?
             }
             Some(uri) if !uri.is_empty() => {
-                let path = base_dir.join(uri);
-                std::fs::read(&path).map_err(|e| {
-                    TerraneError::Invalid(format!(
-                        "cannot read glTF buffer {i} '{}': {e}",
-                        path.display()
-                    ))
+                let rel = safe_gltf_uri(uri)?;
+                loader(&rel).map_err(|e| {
+                    TerraneError::Invalid(format!("cannot read glTF buffer {i} '{uri}': {e}"))
                 })?
             }
             _ => {
@@ -356,6 +487,12 @@ pub fn parse_gltf(text: &str, base_dir: &Path, glb_bin: Option<&[u8]>) -> Result
                 }
             }
         };
+        if data.len() > 256 << 20 {
+            return Err(TerraneError::Invalid(format!(
+                "glTF buffer {i} is too large ({} bytes; maximum 256 MiB)",
+                data.len()
+            )));
+        }
         if data.len() < byte_len {
             return Err(TerraneError::Invalid(format!(
                 "glTF buffer {i} is truncated: {} bytes, expected {byte_len}",
@@ -364,6 +501,23 @@ pub fn parse_gltf(text: &str, base_dir: &Path, glb_bin: Option<&[u8]>) -> Result
         }
         buffers.push(data);
     }
+    parse_gltf_body(&root, buffers)
+}
+
+/// Parse glTF 2.0 JSON text. `glb_bin` is the GLB binary chunk when the JSON
+/// came from a `.glb` file. External buffers and images are read relative to
+/// `base_dir` on disk.
+pub fn parse_gltf(text: &str, base_dir: &Path, glb_bin: Option<&[u8]>) -> Result<MeshObjectKind> {
+    let base = base_dir.to_path_buf();
+    parse_gltf_with_loader(text, glb_bin, |uri| {
+        let path = base.join(uri);
+        std::fs::read(&path)
+            .map_err(|e| TerraneError::Invalid(format!("cannot read '{}': {e}", path.display())))
+    })
+}
+
+fn parse_gltf_body(root: &Value, buffers: Vec<Vec<u8>>) -> Result<MeshObjectKind> {
+    let empty: Vec<Value> = Vec::new();
     let views_json = root
         .get("bufferViews")
         .and_then(|v| v.as_array())
