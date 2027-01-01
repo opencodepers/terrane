@@ -1,0 +1,29 @@
+{
+  "name": "MaterialFixture",
+  "size": 64,
+  "seed": 7,
+  "worldSizeM": 1024,
+  "heightScaleM": 300,
+  "seaLevelM": 10,
+  "generator": {
+    "kind": "fbm",
+    "frequency": 2.6,
+    "octaves": 6,
+    "lacunarity": 2.0,
+    "gain": 0.5,
+    "offset": 0.0
+  },
+  "layers": [
+    "grass",
+    "rock",
+    "sand",
+    "snow"
+  ],
+  "expectDigest": "d312454dfbd6c791",
+  "expectMeans": [
+    0.5746284279098739,
+    0.25297606392283845,
+    0.0,
+    0.17239550789335434
+  ]
+}
