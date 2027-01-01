@@ -418,13 +418,16 @@ fn blur3_into(src: &[f32], dst: &mut [f32], w: usize, h: usize) {
 }
 
 fn percentile_high(values: &[f32], pct: f32) -> f32 {
-    let mut sorted: Vec<f32> = values.to_vec();
-    if sorted.is_empty() {
+    if values.is_empty() {
         return 0.0;
     }
-    sorted.sort_unstable_by(f32::total_cmp);
-    let t = ((pct / 100.0).clamp(0.0, 1.0) * (sorted.len() - 1) as f32).round() as usize;
-    sorted[t]
+    let t = ((pct / 100.0).clamp(0.0, 1.0) * (values.len() - 1) as f32).round() as usize;
+    // Select the k-th value in linear time instead of sorting the whole
+    // map. The returned value is the same one a full sort would put at t.
+    let mut scratch: Vec<f32> = values.to_vec();
+    let t = t.min(scratch.len() - 1);
+    let (_, picked, _) = scratch.select_nth_unstable_by(t, f32::total_cmp);
+    *picked
 }
 
 /// Run hydraulic erosion on `hf` in place.
