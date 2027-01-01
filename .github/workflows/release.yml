@@ -160,6 +160,13 @@ jobs:
             flag && seen && (/^## \[/ || /^\[/) { exit }
             flag { print; if (index($0, "## " ver) == 1) seen = 1 }
           ' docs/CHANGELOG.md > release-notes.md
+          if [ ! -s release-notes.md ]; then
+            # No "## [VERSION]" heading yet: use the Unreleased section instead of failing.
+            awk '
+              /^## \[/ { if (seen) exit; seen = 1 }
+              seen { print }
+            ' docs/CHANGELOG.md > release-notes.md
+          fi
           test -s release-notes.md
           echo "--- release notes ---"
           cat release-notes.md
