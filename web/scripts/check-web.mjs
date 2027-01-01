@@ -2186,7 +2186,7 @@ try {
     await waitColour();
     const cText = await cp.locator("#panel-body").innerText();
     ok("colour panel exists with layer kinds, PNG texture import, mapping fields and channel controls",
-      /Colour and texture stack/i.test(cText) && /Albedo layer kind/i.test(cText) && /PNG textures/i.test(cText)
+      /Colour and texture stack/i.test(cText) && /Add an albedo layer/i.test(cText) && /PNG textures/i.test(cText)
         && /Triplanar projection/i.test(cText) && (await cp.locator("#btn-albedo-preview").count()) === 1
         && (await cp.locator("#btn-albedo-add").count()) === 1 && (await cp.locator("#albedo-texture-file").count()) === 1,
       `heading ${/Colour and texture stack/i.test(cText)}, add ${await cp.locator("#btn-albedo-add").count()}, import ${await cp.locator("#albedo-texture-file").count()}`);
