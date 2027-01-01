@@ -2,6 +2,39 @@
 
 ## [Unreleased]
 
+### Added (2027-01-01, v1.7.2 round 3)
+
+- **Item 1 triage:** 0 open issues, 0 open PRs at round start; bot review
+  comments on round-3 PRs answered; the existing 2048² section of
+  `check-web.mjs` flaked on the 2-vCPU local VM only and passed in CI with
+  thresholds unchanged (`docs/measurements/v1.7.2-item1.md`).
+- **Item 2 desktop design debt (already shipped):** S2 panels and non-ASCII
+  atlas shipped in v1.4.0, PR #5; evidence is in `docs/DESIGN_AUDIT.md`,
+  `assets/panel-*.png` and `crates/terrane-app/src/font.rs`
+  (`docs/measurements/v1.7.2-item2.md`).
+- **Item 3 browser node graph:** `tw_graph` wraps the shared core `NodeGraph`
+  with status/list/add/remove/connect/disconnect/evaluate/reset, validation
+  refusals, undo per edit, `.terrane`/`.tses` persistence and evaluation
+  through `NodeGraph::run_with_context` with project masks, rivers and roads.
+  Editable left Node graph panel and right-column SVG drawn from the real
+  graph (`docs/measurements/v1.7.2-item3.md`).
+- **Item 4 material layers:** `tw_materials` wraps core `MaterialLayer` and
+  `auto_weights` (status/auto/add/remove/move/mute/update/preview), one undo
+  step per edit, project/session round trip, Material layers panel and map
+  preview; committed `material-fixture.json` read by both the Rust test and
+  check-web with digest `d312454dfbd6c791`; measured 512² auto weights 92.5 ms,
+  18 animation frames, 43.7 ms longest gap (`docs/measurements/v1.7.2-item4.md`).
+- **Item 5 interchange part two:** RAW32 height export, 32-bit TIFF and
+  GeoTIFF export buttons, single-file glTF/GLB import through core
+  `parse_gltf`/`parse_glb`, committed `triangle.gltf`, `triangle.glb`,
+  `external-buffer.gltf` and `bad.gltf` fixtures with clear refusals; OBJ and
+  STL unchanged; CI fixture checks pass (`docs/measurements/v1.7.2-item5.md`).
+- **Item 6 native desktop dialogs (already shipped):** `rfd` OS dialog path in
+  `crates/terrane-app/src/dialog.rs`, browser file inputs unchanged; recorded
+  what could and could not be driven (`docs/measurements/v1.7.2-item6.md`).
+- **Item 7 docs batch:** README, `web/README.md`, DESIGN_AUDIT, ROADMAP,
+  CHANGELOG and `docs/measurements/v1.7.2-item{1..6}.md`.
+
 ### Added (2026-12-31, v1.7.1 round)
 
 - **Item 1 triage:** 0 open issues and 0 open PRs at round start; v1.7.0 PR
