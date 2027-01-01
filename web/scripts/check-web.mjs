@@ -2232,6 +2232,41 @@ try {
       rawDl.name === "terrane-height-raw32.raw" && rawDl.buf.length === z0.gridW * z0.gridH * 4
         && /^RAW32 height exported/.test(rawMsg),
       `${rawDl.name}, ${rawDl.buf.length.toLocaleString("en-US")} bytes for ${z0.gridW}×${z0.gridH}, message "${rawMsg.slice(0, 56)}"`);
+    // One-action texture set ZIP with manifest.json (height, normal, AO, splat).
+    await zp.click('.tw-rail-btn[data-panel="masks"]');
+    await zp.waitForFunction(() => !!document.getElementById("btn-splat-init"), null, { timeout: 15000 });
+    await zp.click("#btn-splat-init");
+    await zp.waitForFunction(() => { const st = window.__terrane.status(); return !st.busy && st.aux.splat && st.aux.splat.materials.includes("grass"); }, null, { timeout: 60000 });
+    await zp.click('.tw-rail-btn[data-panel="export"]');
+    await zp.waitForFunction(() => !!document.getElementById("btn-export-set"), null, { timeout: 15000 });
+    const setDl = await grabDownload(zp, () => zp.click("#btn-export-set"), 180000);
+    const zb = setDl.buf;
+    const zEntries = {};
+    let zPos = 0;
+    while (zPos + 30 <= zb.length && zb.readUInt32LE(zPos) === 0x04034b50) {
+      const zSize = zb.readUInt32LE(zPos + 18);
+      const zNlen = zb.readUInt16LE(zPos + 26);
+      const zElen = zb.readUInt16LE(zPos + 28);
+      const zName = zb.subarray(zPos + 30, zPos + 30 + zNlen).toString("utf8");
+      const zStart = zPos + 30 + zNlen + zElen;
+      zEntries[zName] = zb.subarray(zStart, zStart + zSize);
+      zPos = zStart + zSize;
+    }
+    const zManifest = zEntries["manifest.json"] ? JSON.parse(zEntries["manifest.json"].toString("utf8")) : null;
+    const zSetFiles = zManifest ? zManifest.files : [];
+    const zSetOk = Boolean(zManifest) && zManifest.format === "terrane-texture-set"
+      && zSetFiles.length === 4
+      && ["height.png", "normal.png", "ao.png", "splat.png"].every((n) => zEntries[n] && zEntries[n].subarray(0, 4).toString("latin1") === "\x89PNG")
+      && zSetFiles.every((f) => zEntries[f.name] && zEntries[f.name].length === f.bytes && typeof f.units === "string" && f.units.length > 8)
+      && zManifest.grid[0] === z0.gridW && zManifest.grid[1] === z0.gridH;
+    ok("one-action texture set exports a ZIP with height, normal, AO, splat and a manifest naming sizes and units",
+      zSetOk && setDl.name === `terrane-texture-set-${z0.gridW}x${z0.gridH}.zip` && /^Texture set exported/.test((await zStatus()).message),
+      `${setDl.name}, ${zb.length.toLocaleString("en-US")} bytes, files ${zSetFiles.map((f) => `${f.name}:${f.bytes}`).join(", ")}`);
+    numbers.exportSet = {
+      name: setDl.name,
+      bytes: zb.length,
+      files: Object.fromEntries(zSetFiles.map((f) => [f.name, { bytes: f.bytes, units: f.units }])),
+    };
     // Read RAW32 and TIFF32 back through the Generate panel importer.
     await zp.click('.tw-rail-btn[data-panel="generate"]');
     await zp.waitForTimeout(200);
