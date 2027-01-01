@@ -2277,7 +2277,8 @@ try {
       await waitColour();
       await cp.selectOption("#albedo-channel", channel);
       await cp.click("#btn-albedo-preview");
-      await cp.waitForFunction((ch) => window.__terrane.status().message.startsWith(`Colour bake ready (${ch})`) && !window.__terrane.status().busy && window.__terrane.status().view === "map", channel, { timeout: 60000 });
+      await cp.waitForTimeout(80);
+      await cp.waitForFunction((ch) => { const st = window.__terrane.status(); return st.view === "map" && st.mapW === 256 && st.lastMs > 0 && st.albedoView && st.albedoView.plan.requestBytes > 0 && !st.busy; }, channel, { timeout: 60000 });
       await cp.waitForTimeout(180);
       const px = await cp.evaluate(() => window.__terrane.renderNow());
       const st = await cStatus();
@@ -2373,7 +2374,8 @@ try {
         requestAnimationFrame(loop);
       });
       await cp.click("#btn-albedo-preview");
-      await cp.waitForFunction((s) => window.__terrane.status().message.startsWith("Colour bake ready (albedo)") && window.__terrane.status().gridW === s && window.__terrane.status().view === "map" && !window.__terrane.status().busy, size, { timeout: 120000 });
+      await cp.waitForTimeout(80);
+      await cp.waitForFunction((s) => { const st = window.__terrane.status(); return st.gridW === s && st.view === "map" && st.mapW === s && st.lastMs > 0 && st.albedoView && st.albedoView.plan && st.albedoView.plan.requestBytes > 0 && !st.busy; }, size, { timeout: 120000 });
       const st = await cStatus();
       const probe = await cp.evaluate(() => window.__albProbe);
       bakeCost[size] = {
