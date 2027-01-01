@@ -142,6 +142,10 @@ struct State {
     erosion_thermal: Option<erosion::ThermalParams>,
     /// Combined mask (mask layer * (1 - protect)) for the active erosion run.
     erosion_mask: Option<Vec<f32>>,
+    /// Strata hardness map (core `strata_hardness`) for the active thermal run.
+    erosion_hardness: Option<Vec<f32>>,
+    /// `(layers, seed)` used for `erosion_hardness`, for the report.
+    erosion_strata: Option<(u32, u64)>,
     erosion_reports: serde_json::Map<String, Value>,
     stage: Option<SessionStage>,
     stage_target: Option<(String, usize)>,
@@ -170,6 +174,8 @@ impl State {
             erosion_run: None,
             erosion_thermal: None,
             erosion_mask: None,
+            erosion_hardness: None,
+            erosion_strata: None,
             erosion_reports: serde_json::Map::new(),
             stage: None,
             stage_target: None,
@@ -607,6 +613,43 @@ fn begin_erode(state: &mut State, input: &Value) -> Result<Value, String> {
         )?;
     }
     let (mask, mask_layer, protect_used) = build_erosion_mask(state, input)?;
+    // Optional stratification hardness for thermal erosion: the same core
+    // `strata_hardness` map the desktop node graph uses, passed to
+    // `erode_thermal_masked` as the per-cell hardness argument.
+    let mut hardness: Option<Vec<f32>> = None;
+    let mut strata_info: Option<(u32, u64)> = None;
+    if let Some(sv) = input.get("strata").filter(|v| !v.is_null()) {
+        if !sv.is_object() {
+            return Err(
+                "strata hardness must be an object like {\"layers\":8,\"seed\":1}".to_string(),
+            );
+        }
+        if thermal.is_none() {
+            return Err(
+                "strata hardness applies to thermal erosion: enable thermal settings or omit strata"
+                    .to_string(),
+            );
+        }
+        let layers = u32_of(sv, "layers", 8);
+        let seed = u64_of(sv, "seed", 1);
+        let cells = state.height().cells();
+        let peak = resident_peak_for_grid(cells, state.last_export_bytes) + cells * 4;
+        if peak > GRID_BUDGET_BYTES {
+            return Err(format!(
+                "strata hardness refused: about {} MiB resident ({} MiB terrain + undo at {cells} cells, {} MiB session copy, {} MiB last export buffer, {} MiB hardness map), above the {} MiB browser budget. The current terrain is unchanged.",
+                peak >> 20,
+                (cells * 24 * (1 + undo_limit_for_cells(cells))) >> 20,
+                SESSION_COPY_BYTES >> 20,
+                state.last_export_bytes >> 20,
+                (cells * 4) >> 20,
+                GRID_BUDGET_BYTES >> 20
+            ));
+        }
+        let h = erosion::strata_hardness(state.height(), layers, seed)
+            .map_err(|e| format!("strata hardness failed: {e}"))?;
+        hardness = Some(h);
+        strata_info = Some((layers, seed));
+    }
     let run = match &hydraulic {
         Some(params) => Some(
             erosion::HydraulicErosion::new(&state.project.heightfield, params, mask.as_deref())
@@ -618,6 +661,8 @@ fn begin_erode(state: &mut State, input: &Value) -> Result<Value, String> {
     state.erosion_run = run;
     state.erosion_thermal = thermal;
     state.erosion_mask = mask;
+    state.erosion_hardness = hardness;
+    state.erosion_strata = strata_info;
     state.erosion_reports = serde_json::Map::new();
     state.erosion_reports.insert(
         "maskLayer".to_string(),
@@ -629,6 +674,16 @@ fn begin_erode(state: &mut State, input: &Value) -> Result<Value, String> {
     state
         .erosion_reports
         .insert("protect".to_string(), Value::Bool(protect_used));
+    state.erosion_reports.insert(
+        "usedHardness".to_string(),
+        Value::Bool(state.erosion_hardness.is_some()),
+    );
+    if let Some((layers, seed)) = strata_info {
+        state.erosion_reports.insert(
+            "strata".to_string(),
+            json!({"enabled": true, "layers": layers, "seed": seed}),
+        );
+    }
     Ok(erosion_progress(state))
 }
 
@@ -653,6 +708,8 @@ fn finish_erode(state: &mut State) -> Result<Value, String> {
     let run = state.erosion_run.take();
     let thermal = state.erosion_thermal.take();
     let mask = state.erosion_mask.take();
+    let hardness = state.erosion_hardness.take();
+    state.erosion_strata = None;
     if run.is_none() && thermal.is_none() {
         return Err("no erosion run is active; call erode begin first".to_string());
     }
@@ -676,7 +733,7 @@ fn finish_erode(state: &mut State) -> Result<Value, String> {
         let report = erosion::erode_thermal_masked(
             &mut state.project.heightfield,
             params,
-            None,
+            hardness.as_deref(),
             mask.as_deref(),
         )
         .map_err(|e| format!("thermal erosion failed: {e}"))?;
@@ -810,9 +867,12 @@ fn export_png(state: &mut State, kind_name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Export a 16-bit PNG or 16-bit half-float OpenEXR of one scalar map (height,
-/// shaded, flow, erosion, deposition, wetness or sediment). Input JSON:
-/// `{"format":"png16"|"exr16","map":"<name>"}`. Bytes go to `output`.
+/// Export a 16-bit PNG, EXR or TIFF/GeoTIFF of one map (height, shaded, flow,
+/// erosion, deposition, wetness, sediment; colour and normal maps also work in
+/// TIFF/GeoTIFF). Input JSON:
+/// `{"format":"png16"|"exr16"|"exr32"|"tiff16"|"tiff32"|"geotiff16"|"geotiff32","map":"<name>"}`
+/// with optional `originX`/`originY` in metres for GeoTIFF (default 0,0).
+/// Bytes go to `output`.
 fn export_raster(state: &mut State, input: &Value) -> Result<(), String> {
     if !state.ready {
         return Err("no terrain yet: generate one first".to_string());
@@ -825,7 +885,11 @@ fn export_raster(state: &mut State, input: &Value) -> Result<(), String> {
     let map_name = input.get("map").and_then(Value::as_str).unwrap_or("height");
     let kind = maps::MapKind::parse(map_name).map_err(|e| format!("map error: {e}"))?;
     let bake = input.get("bake").and_then(Value::as_bool).unwrap_or(false);
-    if matches!(kind, maps::MapKind::Colour | maps::MapKind::Normal) {
+    let is_tiff = matches!(
+        format.as_str(),
+        "tiff16" | "tiff32" | "geotiff16" | "geotiff32"
+    );
+    if !is_tiff && matches!(kind, maps::MapKind::Colour | maps::MapKind::Normal) {
         return Err(format!(
             "map '{}' has no 16-bit grayscale form (choose height, shaded, flow, erosion, deposition, wetness or sediment)",
             kind.name()
@@ -921,9 +985,27 @@ fn export_raster(state: &mut State, input: &Value) -> Result<(), String> {
             terrane_core::interchange::raster_bytes(hf, rf, kind)
                 .map_err(|e| format!("EXR error: {e}"))?
         }
+        "tiff16" | "tiff32" | "geotiff16" | "geotiff32" => {
+            let rf = terrane_core::interchange::RasterFormat::parse(&format)
+                .map_err(|e| format!("TIFF error: {e}"))?;
+            let georef = if rf.is_georeferenced() {
+                let ox = input.get("originX").and_then(Value::as_f64).unwrap_or(0.0);
+                let oy = input.get("originY").and_then(Value::as_f64).unwrap_or(0.0);
+                Some(
+                    terrane_core::interchange::GeoRef::from_heightfield(hf, ox, oy, None)
+                        .map_err(|e| format!("TIFF error: {e}"))?,
+                )
+            } else {
+                None
+            };
+            let needed = cells.saturating_mul(16).saturating_add(1 << 20);
+            guard_aux_bytes(state, needed, "TIFF export")?;
+            terrane_core::interchange::raster_bytes_with_georef(hf, rf, kind, georef)
+                .map_err(|e| format!("TIFF error: {e}"))?
+        }
         other => {
             return Err(format!(
-                "unknown raster format '{other}' (choose png16, exr16 or exr32)"
+                "unknown raster format '{other}' (choose png16, exr16, exr32, tiff16, tiff32, geotiff16 or geotiff32)"
             ))
         }
     };
@@ -2374,6 +2456,122 @@ fn import_heightmap_ex(state: &mut State) -> Result<Value, String> {
     }
 }
 
+/// Import an OBJ or STL mesh as a placed mesh object in the project through
+/// the shared core parsers (`parse_obj`, `parse_stl`), validate it with
+/// `validate_objects` and store it as one undo step. Input is packed like
+/// `tw_import_heightmap_ex`: 4-byte LE JSON header length, JSON spec
+/// (`{"format":"obj"|"stl"|"auto","name":"<stem>"}`), file bytes.
+fn import_mesh(state: &mut State) -> Result<Value, String> {
+    if !state.ready {
+        return Err("no terrain yet: generate one first".to_string());
+    }
+    let input = state.input.clone();
+    let (spec, bytes) =
+        parse_packed_input(&input).map_err(|e| format!("mesh import failed: {e}"))?;
+    if bytes.is_empty() {
+        return Err("mesh import failed: file is empty".to_string());
+    }
+    if bytes.len() > (64 << 20) {
+        return Err(format!(
+            "mesh import failed: file is too large ({} bytes; maximum 64 MiB)",
+            bytes.len()
+        ));
+    }
+    let requested = spec
+        .get("format")
+        .and_then(Value::as_str)
+        .unwrap_or("auto")
+        .to_ascii_lowercase();
+    let format = match requested.as_str() {
+        "obj" | "wavefront" => "obj",
+        "stl" => "stl",
+        "auto" => {
+            let head = String::from_utf8_lossy(&bytes[..bytes.len().min(512)]).to_ascii_lowercase();
+            if head.contains("solid") && head.contains("facet") {
+                "stl"
+            } else {
+                "obj"
+            }
+        }
+        other => {
+            return Err(format!(
+                "mesh import failed: unsupported mesh format '{other}' (supported: OBJ and STL)"
+            ))
+        }
+    };
+    let kind = match format {
+        "obj" => {
+            let text = std::str::from_utf8(&bytes)
+                .map_err(|_| "mesh import failed: OBJ file is not valid UTF-8 text".to_string())?;
+            terrane_core::objects::parse_obj(text)
+                .map_err(|e| format!("mesh import failed: {e}"))?
+        }
+        _ => terrane_core::objects::parse_stl(&bytes)
+            .map_err(|e| format!("mesh import failed: {e}"))?,
+    };
+    let (vertices, triangles) = match &kind {
+        MeshObjectKind::Obj {
+            vertices,
+            triangles,
+        }
+        | MeshObjectKind::Stl {
+            vertices,
+            triangles,
+        } => (vertices.len(), triangles.len()),
+        _ => (0, 0),
+    };
+    let stem: String = spec
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or(format)
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect();
+    let base = if stem.is_empty() {
+        format.to_string()
+    } else {
+        stem
+    };
+    let mut name = base.clone();
+    let mut i = 1usize;
+    while state.project.objects.iter().any(|o| o.name == name) {
+        i += 1;
+        name = format!("{base}{i}");
+    }
+    let obj = MeshObject::new(name.clone(), kind, [0.5, 0.5]);
+    obj.validate()
+        .map_err(|e| format!("mesh import failed: {e}"))?;
+    let mut next = state.project.objects.clone();
+    next.push(obj);
+    validate_objects(&next).map_err(|e| format!("mesh import failed: {e}"))?;
+    state.snapshot();
+    let count = next.len();
+    state.project.objects = next;
+    state.message = format!(
+        "Imported {} mesh '{name}': {triangles} triangles, {vertices} vertices ({count} object(s))",
+        format.to_ascii_uppercase()
+    );
+    let mut out = state.stats();
+    if let Some(o) = out.as_object_mut() {
+        o.insert("ok".to_string(), Value::Bool(true));
+        o.insert(
+            "objects".to_string(),
+            serde_json::to_value(&state.project.objects).unwrap_or(Value::Null),
+        );
+        o.insert("importName".to_string(), Value::String(name));
+        o.insert("format".to_string(), Value::String(format.to_string()));
+        o.insert("vertices".to_string(), json!(vertices));
+        o.insert("triangles".to_string(), json!(triangles));
+    }
+    Ok(out)
+}
+
+#[no_mangle]
+pub extern "C" fn tw_import_mesh() -> u32 {
+    let r = with_state(import_mesh);
+    finish_json(r)
+}
+
 #[no_mangle]
 pub extern "C" fn tw_import_heightmap_ex() -> u32 {
     let r = with_state(import_heightmap_ex);
@@ -3299,6 +3497,8 @@ pub extern "C" fn tw_session_commit() -> u32 {
         s.erosion_run = None;
         s.erosion_thermal = None;
         s.erosion_mask = None;
+        s.erosion_hardness = None;
+        s.erosion_strata = None;
         s.erosion_reports = serde_json::Map::new();
         s.ready = true;
         s.message = format!(
@@ -3388,6 +3588,8 @@ pub extern "C" fn tw_session_load() -> u32 {
         s.erosion_run = None;
         s.erosion_thermal = None;
         s.erosion_mask = None;
+        s.erosion_hardness = None;
+        s.erosion_strata = None;
         s.erosion_reports = serde_json::Map::new();
         s.ready = true;
         s.message = format!(
@@ -4704,7 +4906,12 @@ mod tests {
         // Colour has no 16-bit grayscale form; unknown formats are refused.
         send(r#"{"format":"png16","map":"colour"}"#);
         assert_eq!(tw_export_raster(), 1);
+        // 32-bit float TIFF is supported since the v1.7.1 interchange item.
         send(r#"{"format":"tiff32","map":"height"}"#);
+        assert_eq!(tw_export_raster(), 0, "{}", message());
+        let tiff32 = with_state(|s| Ok(s.output.clone())).unwrap();
+        assert!(tiff32.starts_with(b"II*\0") || tiff32.starts_with(b"MM\0*"));
+        send(r#"{"format":"png8","map":"height"}"#);
         assert_eq!(tw_export_raster(), 1);
     }
 
@@ -5825,6 +6032,276 @@ mod tests {
         assert!(msg.contains("baked height export refused"), "{msg}");
         assert!(msg.contains("Nothing was allocated"), "{msg}");
         assert_eq!(with_state(|s| Ok(s.output.clone())).unwrap(), previous);
+    }
+
+    fn packed_input(spec: &Value, bytes: &[u8]) -> Vec<u8> {
+        let header = spec.to_string().into_bytes();
+        let mut out = Vec::with_capacity(4 + header.len() + bytes.len());
+        out.extend_from_slice(&(header.len() as u32).to_le_bytes());
+        out.extend_from_slice(&header);
+        out.extend_from_slice(bytes);
+        out
+    }
+
+    #[test]
+    fn mesh_fixtures_import_and_tiff_geotiff_export_works() {
+        let _guard = lock_tests();
+        send(r#"{"preset":"alpine","size":128,"seed":13,"name":"Interchange"}"#);
+        assert_eq!(tw_new(), 0);
+
+        // Committed real OBJ fixture: cube.obj (8 vertices, 6 quads -> 12 triangles).
+        let cube = include_bytes!("../../../web/checks/fixtures/cube.obj");
+        let blob = packed_input(&json!({"format": "obj", "name": "cube"}), cube);
+        with_state(|s| {
+            s.input = blob;
+            Ok(())
+        });
+        assert_eq!(tw_import_mesh(), 0, "{}", message());
+        let st = out();
+        assert_eq!(st["objectCount"], 1);
+        assert_eq!(st["objectNames"][0], "cube");
+        assert_eq!(st["triangles"], 12);
+        assert_eq!(st["vertices"], 8);
+        assert!(
+            message().contains("Imported OBJ mesh 'cube': 12 triangles"),
+            "{}",
+            message()
+        );
+
+        // Importing the same stem again gets a unique name.
+        let blob = packed_input(&json!({"format": "obj", "name": "cube"}), cube);
+        with_state(|s| {
+            s.input = blob;
+            Ok(())
+        });
+        assert_eq!(tw_import_mesh(), 0, "{}", message());
+        assert_eq!(out()["objectNames"][1], "cube2");
+
+        // Committed binary STL fixture: tetra.stl (4 triangles).
+        let tetra = include_bytes!("../../../web/checks/fixtures/tetra.stl");
+        let blob = packed_input(&json!({"format": "stl", "name": "tetra"}), tetra);
+        with_state(|s| {
+            s.input = blob;
+            Ok(())
+        });
+        assert_eq!(tw_import_mesh(), 0, "{}", message());
+        let st = out();
+        assert_eq!(st["format"], "stl");
+        assert_eq!(st["triangles"], 4);
+        assert_eq!(st["objectCount"], 3);
+
+        // Committed ASCII STL fixture: pyramid-ascii.stl (6 triangles) with auto detection.
+        let pyramid = include_bytes!("../../../web/checks/fixtures/pyramid-ascii.stl");
+        let blob = packed_input(&json!({"format": "auto", "name": "pyramid"}), pyramid);
+        with_state(|s| {
+            s.input = blob;
+            Ok(())
+        });
+        assert_eq!(tw_import_mesh(), 0, "{}", message());
+        let st = out();
+        assert_eq!(st["format"], "stl");
+        assert_eq!(st["triangles"], 6);
+        assert_eq!(st["objectCount"], 4);
+
+        // Clear refusals: empty, garbage STL, unsupported format.
+        let blob = packed_input(&json!({"format": "obj"}), b"");
+        with_state(|s| {
+            s.input = blob;
+            Ok(())
+        });
+        assert_eq!(tw_import_mesh(), 1);
+        assert!(
+            message().contains("mesh import failed: file is empty"),
+            "{}",
+            message()
+        );
+        let blob = packed_input(&json!({"format": "stl"}), b"this is not an STL mesh at all");
+        with_state(|s| {
+            s.input = blob;
+            Ok(())
+        });
+        assert_eq!(tw_import_mesh(), 1);
+        assert!(
+            message().starts_with("mesh import failed:"),
+            "{}",
+            message()
+        );
+        let blob = packed_input(&json!({"format": "glb"}), b"glTF");
+        with_state(|s| {
+            s.input = blob;
+            Ok(())
+        });
+        assert_eq!(tw_import_mesh(), 1);
+        assert!(
+            message().contains("unsupported mesh format 'glb'"),
+            "{}",
+            message()
+        );
+        let blob = packed_input(&json!({"format": "obj"}), b"v 0 0 0\nv 1 0 0\nv 0 1 0\n");
+        with_state(|s| {
+            s.input = blob;
+            Ok(())
+        });
+        assert_eq!(tw_import_mesh(), 1);
+        assert!(
+            message().contains("OBJ file has no faces to import"),
+            "{}",
+            message()
+        );
+        send("{}");
+        assert_eq!(tw_stats(), 0);
+        assert_eq!(out()["objectCount"], 4, "refusals keep the objects");
+
+        // Undo removes the last imported object.
+        assert_eq!(tw_undo(), 0);
+        send("{}");
+        assert_eq!(tw_stats(), 0);
+        assert_eq!(out()["objectCount"], 3);
+        assert_eq!(tw_redo(), 0);
+        send("{}");
+        assert_eq!(tw_stats(), 0);
+        assert_eq!(out()["objectCount"], 4);
+
+        // 16-bit TIFF export through core raster_bytes_with_georef.
+        send(r#"{"format":"tiff16","map":"height"}"#);
+        assert_eq!(tw_export_raster(), 0, "{}", message());
+        let tiff = with_state(|s| Ok(s.output.clone())).unwrap();
+        assert_eq!(&tiff[..4], b"II*\0", "classic TIFF header");
+        assert!(
+            message().contains("TIFF16 height exported"),
+            "{}",
+            message()
+        );
+        let (hf_t, geotiff_t) = terrane_core::interchange::import_tiff_heightfield(&tiff).unwrap();
+        assert_eq!((hf_t.width, hf_t.height), (128, 128));
+        assert!(!geotiff_t, "plain TIFF has no GeoKeys");
+
+        // 16-bit GeoTIFF export writes GeoKeys and reads back as GeoTIFF with the same heights.
+        send(r#"{"format":"geotiff16","map":"height","originX":100.0,"originY":200.0}"#);
+        assert_eq!(tw_export_raster(), 0, "{}", message());
+        let geo = with_state(|s| Ok(s.output.clone())).unwrap();
+        assert_eq!(&geo[..4], b"II*\0");
+        assert!(
+            message().contains("GEOTIFF16 height exported"),
+            "{}",
+            message()
+        );
+        let has_geokey = geo.windows(2).any(|w| w == [0xAF, 0x87]);
+        assert!(has_geokey, "GeoKeyDirectoryTag (34735) present");
+        let (hf_g, geotiff_g) = terrane_core::interchange::import_tiff_heightfield(&geo).unwrap();
+        assert!(geotiff_g, "GeoKeys detected");
+        assert_eq!(
+            hf_g.data, hf_t.data,
+            "GeoTIFF heights equal plain TIFF heights"
+        );
+
+        // Refusal: 16-bit TIFF cannot hold flow map (needs 32-bit), current output stays.
+        let prev = with_state(|s| Ok(s.output.clone())).unwrap();
+        send(r#"{"format":"tiff16","map":"flow"}"#);
+        assert_eq!(tw_export_raster(), 1);
+        let msg = with_state(|s| Ok(s.message.clone())).unwrap();
+        assert!(
+            msg.contains("16-bit TIFF supports height, shaded, colour and normal maps"),
+            "{msg}"
+        );
+        assert_eq!(with_state(|s| Ok(s.output.clone())).unwrap(), prev);
+
+        // GeoTIFF32 also works in memory.
+        send(r#"{"format":"geotiff32","map":"height"}"#);
+        assert_eq!(tw_export_raster(), 0, "{}", message());
+        let geo32 = with_state(|s| Ok(s.output.clone())).unwrap();
+        let (hf_g32, geotiff_g32) =
+            terrane_core::interchange::import_tiff_heightfield(&geo32).unwrap();
+        assert!(geotiff_g32);
+        assert_eq!((hf_g32.width, hf_g32.height), (128, 128));
+    }
+
+    #[test]
+    fn strata_hardness_changes_thermal_erosion_respects_mask_and_refuses_bad_input() {
+        let _guard = lock_tests();
+        let thermal = r#"{"talusAngleDeg":36,"iterations":10,"rate":0.35}"#;
+        send(r#"{"preset":"alpine","size":128,"seed":21,"name":"Strata"}"#);
+        assert_eq!(tw_new(), 0);
+        let base = with_state(|s| Ok(s.height().data.clone())).unwrap();
+
+        send(&format!("{{\"thermal\":{thermal}}}"));
+        assert_eq!(tw_erode(), 0, "{}", message());
+        let no_strata = with_state(|s| Ok(s.height().data.clone())).unwrap();
+        let st = out();
+        assert_eq!(st["erosion"]["usedHardness"], false);
+        assert!(st["erosion"].get("strata").is_none());
+        assert_ne!(no_strata, base, "thermal erosion changes the terrain");
+
+        send(r#"{"preset":"alpine","size":128,"seed":21,"name":"Strata"}"#);
+        assert_eq!(tw_new(), 0);
+        send(&format!(
+            "{{\"thermal\":{thermal},\"strata\":{{\"layers\":8,\"seed\":3}}}}"
+        ));
+        assert_eq!(tw_erode(), 0, "{}", message());
+        let with_strata = with_state(|s| Ok(s.height().data.clone())).unwrap();
+        let st = out();
+        assert_eq!(st["erosion"]["usedHardness"], true);
+        assert_eq!(st["erosion"]["strata"]["layers"], 8);
+        assert_eq!(st["erosion"]["strata"]["seed"], 3);
+        assert_eq!(st["erosion"]["thermal"]["iterations"], 10);
+        assert_ne!(
+            with_strata, no_strata,
+            "hardness changes the thermal result"
+        );
+        let diff = with_strata
+            .iter()
+            .zip(no_strata.iter())
+            .filter(|(a, b)| (*a - *b).abs() > 1e-6)
+            .count();
+        assert!(diff > 0, "cells differ");
+
+        assert_eq!(tw_undo(), 0);
+        assert_eq!(with_state(|s| Ok(s.height().data.clone())).unwrap(), base);
+
+        send(r#"{"action":"create","name":"zero","value":0.0}"#);
+        assert_eq!(tw_mask(), 0, "{}", message());
+        send(&format!(
+            "{{\"thermal\":{thermal},\"mask\":\"zero\",\"strata\":{{\"layers\":4,\"seed\":9}}}}"
+        ));
+        assert_eq!(tw_erode(), 0, "{}", message());
+        let frozen = with_state(|s| Ok(s.height().data.clone())).unwrap();
+        let st = out();
+        assert_eq!(st["erosion"]["usedHardness"], true);
+        assert_eq!(st["erosion"]["maskLayer"], "zero");
+        assert_eq!(frozen, base, "zero mask freezes cells even with hardness");
+        assert_eq!(tw_undo(), 0);
+
+        send(&format!(
+            "{{\"thermal\":{thermal},\"strata\":{{\"layers\":0,\"seed\":1}}}}"
+        ));
+        assert_eq!(tw_erode(), 1);
+        assert!(
+            message().contains("strata layers must be between 1 and 512"),
+            "{}",
+            message()
+        );
+        send(r#"{"hydraulic":{"droplets":100,"seed":1},"strata":{"layers":4,"seed":1}}"#);
+        assert_eq!(tw_erode(), 1);
+        assert!(
+            message().contains("strata hardness applies to thermal erosion"),
+            "{}",
+            message()
+        );
+        assert_eq!(
+            with_state(|s| Ok(s.height().data.clone())).unwrap(),
+            base,
+            "refusals leave terrain intact"
+        );
+
+        send(&format!(
+            "{{\"thermal\":{thermal},\"strata\":{{\"layers\":6,\"seed\":2}}}}"
+        ));
+        assert_eq!(tw_erode_begin(), 0, "{}", message());
+        assert_eq!(tw_erode_finish(), 0, "{}", message());
+        let st = out();
+        assert_eq!(st["erosion"]["usedHardness"], true);
+        assert_eq!(st["erosion"]["strata"]["layers"], 6);
+        assert_eq!(st["erosion"]["strata"]["seed"], 2);
     }
 
     #[test]

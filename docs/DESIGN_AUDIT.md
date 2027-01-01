@@ -48,7 +48,10 @@ fixed in v1.4.0 (PR #5): the desktop materials, objects, maps, export dialog
 and mask panels draw through `primitives::*` (`main.rs`), and the desktop text
 atlas has a non-ASCII glyph set (`font.rs` `EXTRA_CHARS`, hollow-box
 placeholder and `every_ui_string_literal_has_a_glyph`), with before/after
-captures `panel-before-*.png` / `panel-*.png` below.
+captures `panel-before-*.png` / `panel-*.png` below and in `assets/`
+(`panel-before-{materials,objects,map}-dark.png`, `panel-{materials,objects,map}-dark.png`,
+`panel-map-compact.png`, `panel-objects-min-960x640.png`,
+`panel-export-dialog-dark.png`).
 
 - Old desktop panels in `main.rs` / `editor.rs`: **shipped in v1.4.0 (PR #5)**,
   see "Interface and export turn, v1.4.0" below.

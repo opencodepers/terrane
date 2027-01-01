@@ -1552,6 +1552,121 @@ try {
     await cappedBrowser.close();
   }
 
+  // ------------------------------- Stratification hardness
+  section("Stratification hardness: core strata_hardness in thermal erosion, report, mask, undo");
+  {
+    const shErrors = [];
+    const { context: shCtx, page: sh } = await boot(browser, base, { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 }, shErrors);
+    const shStatus = () => sh.evaluate(() => window.__terrane.status());
+    const shWait = (re, timeout = 30000) => sh.waitForFunction((src) => { const s = window.__terrane.status(); return new RegExp(src).test(s.message) && !s.busy; }, re.source, { timeout });
+    const shSet = (id, v) => sh.evaluate(({ id, v }) => { const n = document.getElementById(id + "-n"); n.value = String(v); n.dispatchEvent(new Event("change", { bubbles: true })); }, { id, v });
+    const shSamples = () => sh.evaluate(() => {
+      const a = [];
+      for (let j = 0; j < 8; j++) for (let i = 0; i < 8; i++) a.push(window.__terrane.heightSample((i + 0.5) / 8, (j + 0.5) / 8));
+      return a;
+    });
+    await sh.click('.tw-rail-btn[data-panel="erosion"]');
+    const shPanelText = await sh.evaluate(() => document.querySelector("#panel-body")?.innerText || document.body.innerText);
+    const shControls = await sh.evaluate(() => ({
+      toggle: !!document.querySelector("#ero-strata"),
+      layers: !!document.querySelector("#ero-strata-layers"),
+      seed: !!document.querySelector("#ero-strata-seed"),
+      desktopOnlyStrata: /Desktop only: stratification hardness/.test(document.body.innerText),
+    }));
+    ok("erosion panel has strata hardness controls and no longer lists it as desktop only",
+      shControls.toggle && shControls.layers && shControls.seed && !shControls.desktopOnlyStrata && /GPU erosion is desktop only/.test(shPanelText),
+      `controls ${JSON.stringify(shControls)}, panel mentions Strata hardness: ${/Strata hardness/.test(shPanelText)}`);
+    await shSet("ero-droplets", 2000);
+    await shSet("ero-titer", 6);
+    await shSet("ero-seed", 3);
+    await sh.uncheck("#ero-strata");
+    const shBefore = await shSamples();
+    const shSqBefore = await sh.evaluate(() => window.__terrane.heightSqSum());
+    await sh.click("#btn-erode");
+    await shWait(/^Erosion done/);
+    const shOff = await shStatus();
+    const shOffSamples = await shSamples();
+    const shSqOff = await sh.evaluate(() => window.__terrane.heightSqSum());
+    const shOffText = await sh.locator("#erosion-report").innerText();
+    ok("thermal erosion without strata reports usedHardness false and changes heights",
+      shOff.lastErosion && shOff.lastErosion.usedHardness === false && !shOff.lastErosion.strata
+        && !/strata hardness/.test(shOffText) && Math.abs(shSqOff - shSqBefore) > 1e-6,
+      `usedHardness ${shOff.lastErosion && shOff.lastErosion.usedHardness}, heightSqSum ${shSqBefore.toFixed(4)} → ${shSqOff.toFixed(4)}, message "${shOff.message.slice(0, 110)}"`);
+    // Undo restores the exact starting terrain before the strata run.
+    await sh.click("#btn-undo");
+    await sh.waitForFunction(() => { const s = window.__terrane.status(); return !s.busy && s.stats && !/^Erosion done/.test(s.message); }, null, { timeout: 30000 });
+    const shUndo = await shSamples();
+    const shUndoMax = Math.max(...shUndo.map((v, i) => Math.abs(v - shBefore[i])));
+    ok("undo after erosion restores the terrain before the strata comparison", shUndoMax < 1e-4,
+      `max sample delta ${shUndoMax.toExponential(2)} over 64 samples`);
+    await sh.click('.tw-rail-btn[data-panel="erosion"]');
+    // Strata without thermal is refused before any height change.
+    await sh.uncheck("#ero-thermal");
+    await sh.check("#ero-strata");
+    const shPreRefusalSamples = await shSamples();
+    await sh.click("#btn-erode");
+    await shWait(/Strata hardness needs thermal erosion/);
+    const shRefusal = await shStatus();
+    const shPostRefusalSamples = await shSamples();
+    const shRefusalMax = Math.max(...shPostRefusalSamples.map((v, i) => Math.abs(v - shPreRefusalSamples[i])));
+    ok("strata without thermal is refused in the page and changes nothing", shRefusal.lastError && /Strata hardness needs thermal erosion/.test(shRefusal.lastError || shRefusal.message) && shRefusalMax === 0,
+      `message "${shRefusal.message.slice(0, 90)}", height delta ${shRefusalMax}`);
+    // Now run the same erosion with thermal and strata on.
+    await sh.check("#ero-thermal");
+    await shSet("ero-strata-layers", 6);
+    await shSet("ero-strata-seed", 5);
+    const shT0 = Date.now();
+    await sh.click("#btn-erode");
+    await shWait(/^Erosion done/);
+    const shOnMs = Date.now() - shT0;
+    const shOn = await shStatus();
+    const shOnSamples = await shSamples();
+    const shOnText = await sh.locator("#erosion-report").innerText();
+    const shDiff = Math.max(...shOnSamples.map((v, i) => Math.abs(v - shOffSamples[i])));
+    const shMaxErosionDelta = Math.abs(Number(shOn.stats.maxErosion) - Number(shOff.stats.maxErosion));
+    ok("strata hardness changes thermal erosion, reports usedHardness, layers and seed, and appears in the panel report",
+      shOn.lastErosion && shOn.lastErosion.usedHardness === true && shOn.lastErosion.strata && shOn.lastErosion.strata.layers === 6 && shOn.lastErosion.strata.seed === 5
+        && /strata hardness 6 layers \(seed 5\)/.test(shOn.message) && /strata hardness: used, 6 layers, seed 5/.test(shOnText)
+        && shDiff > 1e-4,
+      `height sample max delta vs no-strata ${shDiff.toExponential(2)}, max erosion ${Number(shOff.stats.maxErosion).toFixed(4)} → ${Number(shOn.stats.maxErosion).toFixed(4)} (delta ${shMaxErosionDelta.toExponential(2)}), ${shOnMs} ms, message "${shOn.message.slice(0, 130)}"`);
+    // Mask plus hardness through the panel: zero mask freezes cells and reports both.
+    await sh.click('.tw-rail-btn[data-panel="masks"]');
+    await sh.selectOption("#mask-gen", "painted");
+    await sh.fill("#mask-painted-name", "zero");
+    await shSet("mask-create-value", 0);
+    await sh.click("#btn-mask-create");
+    await shWait(/Mask 'zero' created/);
+    await sh.click('.tw-rail-btn[data-panel="erosion"]');
+    await sh.selectOption("#ero-mask", "zero");
+    const shFrozenBefore = await shSamples();
+    await sh.click("#btn-erode");
+    await shWait(/^Erosion done/);
+    const shMask = await shStatus();
+    const shMaskText = await sh.locator("#erosion-report").innerText();
+    ok("mask zero + strata runs both paths: usedHardness true, mask layer reported, zero mask freezes heights",
+      shMask.lastErosion && shMask.lastErosion.usedHardness === true && shMask.lastErosion.strata && shMask.lastErosion.strata.layers === 6 && shMask.lastErosion.maskLayer === "zero"
+        && /applied mask 'zero'/.test(shMask.message) && /strata hardness: used, 6 layers, seed 5/.test(shMaskText),
+      `maskLayer ${shMask.lastErosion && shMask.lastErosion.maskLayer}, message "${shMask.message.slice(0, 150)}"`);
+    const shFrozenAfter = await shSamples();
+    const shFrozenDelta = Math.max(...shFrozenAfter.map((v, i) => Math.abs(v - shFrozenBefore[i])));
+    ok("zero mask freezes heights even with strata hardness on", shFrozenDelta === 0,
+      `max sample delta ${shFrozenDelta}`);
+    await sh.click("#btn-undo");
+    await sh.waitForFunction(() => { const s = window.__terrane.status(); return !s.busy && s.stats && s.persist; }, null, { timeout: 30000 });
+    const shMaskAfter = await shSamples();
+    const shMaskDelta = Math.max(...shMaskAfter.map((v, i) => Math.abs(v - shFrozenBefore[i])));
+    ok("undo after masked strata erosion restores heights", shMaskDelta === 0,
+      `zero-mask run left heights unchanged; undo keeps them unchanged (max sample delta ${shMaskDelta.toExponential(2)})`);
+    numbers.strataHardness = {
+      grid: "256×256", droplets: 2000, thermalIterations: 6, seed: 3, layers: 6, strataSeed: 5,
+      heightSampleMaxDelta: Number(shDiff.toExponential(3)), maxErosionNoStrata: Number(shOff.stats.maxErosion), maxErosionStrata: Number(shOn.stats.maxErosion),
+      msWithStrata: shOnMs, usedHardnessNoStrata: shOff.lastErosion && shOff.lastErosion.usedHardness, usedHardnessStrata: shOn.lastErosion && shOn.lastErosion.usedHardness,
+      maskZeroLayer: shMask.lastErosion && shMask.lastErosion.maskLayer,
+    };
+    ok("strata hardness flow has no console errors", shErrors.length === 0, shErrors.join(" | ").slice(0, 300));
+    await shCtx.close();
+  }
+
   // ------------------------------- Erosion mask layers and protect masks
   section("Erosion mask layers and protect masks: same core evaluation, painted protect, zero mask");
   {
@@ -1772,6 +1887,149 @@ try {
       glbBytes: b.length,
     };
     await iCtx.close();
+  }
+
+  // ---------------------------------------------- TIFF/GeoTIFF + OBJ/STL import
+  section("Raster and mesh interchange: 16-bit TIFF/GeoTIFF export and committed OBJ/STL fixtures through core");
+  {
+    const xErrors = [];
+    const { context: xCtx, page: xp } = await boot(browser, base, { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 }, xErrors);
+    const xStatus = () => xp.evaluate(() => window.__terrane.status());
+    const fx = (name) => path.join(CHECKS, "fixtures", name);
+    const tiffTags = (buf) => {
+      if (buf.length < 8 || buf.subarray(0, 4).toString("latin1") !== "II*\0") return null;
+      const off = buf.readUInt32LE(4);
+      const n = buf.readUInt16LE(off);
+      const tags = {};
+      for (let i = 0; i < n; i++) {
+        const e = off + 2 + i * 12;
+        const tag = buf.readUInt16LE(e);
+        const type = buf.readUInt16LE(e + 2);
+        const count = buf.readUInt32LE(e + 4);
+        let val;
+        if (type === 3) val = count === 1 ? buf.readUInt16LE(e + 8) : [buf.readUInt16LE(e + 8), buf.readUInt16LE(e + 10)];
+        else val = buf.readUInt32LE(e + 8);
+        tags[tag] = { type, count, val };
+      }
+      return tags;
+    };
+    const xSum0 = await xp.evaluate(() => window.__terrane.heightSum());
+    const x0 = await xStatus();
+    await xp.click('.tw-rail-btn[data-panel="export"]');
+    await xp.waitForTimeout(200);
+    const exportText = await xp.locator("#panel-body").innerText();
+    const xTiffCount = await xp.locator("#btn-export-height-tiff16").count();
+    const xGeoCount = await xp.locator("#btn-export-height-geotiff16").count();
+    const xMeshCount = await xp.locator("#btn-import-mesh").count();
+    ok("export panel has 16-bit TIFF, 16-bit GeoTIFF and mesh import controls",
+      /TIFF16/i.test(exportText) && /GeoTIFF16/i.test(exportText) && /Import mesh \(OBJ and STL\)/i.test(exportText)
+      && xTiffCount === 1 && xGeoCount === 1 && xMeshCount === 1,
+      `TIFF16 ${/TIFF16/i.test(exportText)} (${xTiffCount}), GeoTIFF16 ${/GeoTIFF16/i.test(exportText)} (${xGeoCount}), import mesh ${/Import mesh \(OBJ and STL\)/i.test(exportText)} (${xMeshCount})`);
+    const tiffDl = await grabDownload(xp, () => xp.click("#btn-export-height-tiff16"), 120000);
+    const tTags = tiffTags(tiffDl.buf);
+    const tMsg = (await xStatus()).message;
+    ok("16-bit TIFF height export downloads a classic TIFF with uint16 samples",
+      tiffDl.name === "terrane-height-16bit.tiff" && tTags && tTags[258] && tTags[258].val === 16 && tTags[259] && tTags[259].val === 1
+        && tTags[256].val === x0.gridW && tTags[257].val === x0.gridH && tiffDl.buf.length >= x0.gridW * x0.gridH * 2
+        && /^TIFF16 height exported/.test(tMsg),
+      `${tiffDl.name}, ${tiffDl.buf.length.toLocaleString("en-US")} bytes, ${tTags ? tTags[256].val + "×" + tTags[257].val : "?"}, bits ${tTags && tTags[258] ? tTags[258].val : "?"}, compression ${tTags && tTags[259] ? tTags[259].val : "?"}, message "${tMsg.slice(0, 52)}"`);
+    const geoDl = await grabDownload(xp, () => xp.click("#btn-export-height-geotiff16"), 120000);
+    const gTags = tiffTags(geoDl.buf);
+    const gMsg = (await xStatus()).message;
+    const geoKey = gTags && gTags[34735];
+    ok("16-bit GeoTIFF height export writes uint16 samples and GeoKeys (GeoKeyDirectoryTag 34735)",
+      geoDl.name === "terrane-height-geotiff16.tif" && gTags && gTags[258].val === 16 && geoKey && geoKey.count >= 4 && geoDl.buf.length > tiffDl.buf.length
+        && /^GEOTIFF16 height exported/.test(gMsg),
+      `${geoDl.name}, ${geoDl.buf.length.toLocaleString("en-US")} bytes, GeoKeyDirectory count ${geoKey ? geoKey.count : "?"}, message "${gMsg.slice(0, 56)}"`);
+    ok("GeoTIFF export is larger than plain TIFF and both start with the little-endian TIFF magic",
+      geoDl.buf.length > tiffDl.buf.length && tiffDl.buf.subarray(0, 4).equals(geoDl.buf.subarray(0, 4)),
+      `TIFF ${tiffDl.buf.length} bytes, GeoTIFF ${geoDl.buf.length} bytes`);
+
+    // Read the exported GeoTIFF back through the Generate panel heightfield import.
+    await xp.click('.tw-rail-btn[data-panel="generate"]');
+    await xp.waitForTimeout(200);
+    await xp.setInputFiles("#file-heightmap", geoDl.path);
+    await xp.waitForFunction(() => /^Heightfield imported from .*geotiff16/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 60000 });
+    await xp.waitForTimeout(250);
+    const xBack = await xStatus();
+    const xSumBack = await xp.evaluate(() => window.__terrane.heightSum());
+    ok("the exported GeoTIFF imports back through the core TIFF reader at the same grid and heights",
+      xBack.gridW === x0.gridW && xBack.gridH === x0.gridH && Math.abs(xSumBack - xSum0) < 0.5,
+      `grid ${xBack.gridW}×${xBack.gridH}, height sum ${xSumBack.toFixed(3)} vs ${xSum0.toFixed(3)}`);
+
+    // Import committed real mesh fixtures through the Export panel.
+    await xp.click('.tw-rail-btn[data-panel="export"]');
+    await xp.waitForTimeout(200);
+    const meshImport = async (fixture) => {
+      await xp.setInputFiles("#file-mesh", fx(fixture));
+      await xp.waitForFunction(() => /^(Imported |Mesh import failed)/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 30000 });
+      await xp.waitForTimeout(150);
+      return xStatus();
+    };
+    let xs = await meshImport("cube.obj");
+    ok("committed cube.obj imports as a placed object through parse_obj and validate_objects",
+      /^Imported OBJ mesh 'cube': 12 triangles, 8 vertices/.test(xs.message) && xs.stats.objectCount === 1 && xs.stats.objectNames[0] === "cube" && xs.stats.undo >= 1,
+      `message "${xs.message}", objects ${xs.stats.objectNames.join(", ")}`);
+    const infoText = await xp.locator("#mesh-import-info").innerText();
+    ok("mesh import info line shows the imported object message", /cube/.test(infoText) && /12 triangles/.test(infoText), infoText.slice(0, 80));
+    xs = await meshImport("tetra.stl");
+    ok("committed binary tetra.stl imports as a 4-triangle STL object",
+      /^Imported STL mesh 'tetra': 4 triangles/.test(xs.message) && xs.stats.objectCount === 2 && xs.stats.objectNames.includes("tetra"),
+      `message "${xs.message}", objects ${xs.stats.objectNames.join(", ")}`);
+    xs = await meshImport("pyramid-ascii.stl");
+    ok("committed ASCII pyramid-ascii.stl imports as a 6-triangle STL object",
+      /^Imported STL mesh 'pyramid-ascii': 6 triangles/.test(xs.message) && xs.stats.objectCount === 3 && xs.stats.objectNames.includes("pyramid-ascii"),
+      `message "${xs.message}", objects ${xs.stats.objectNames.join(", ")}`);
+
+    // Refusals: malformed STL, empty OBJ, unsupported type. Objects and terrain stay.
+    const badStl = path.join(TMP, "bad-mesh.stl");
+    fs.writeFileSync(badStl, "this is not an STL mesh at all");
+    await xp.setInputFiles("#file-mesh", badStl);
+    await xp.waitForFunction(() => /mesh import failed:/i.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 30000 });
+    let r1 = await xStatus();
+    ok("malformed STL is refused with a clear message and the object list stays",
+      /mesh import failed:/i.test(r1.message) && r1.stats.objectCount === 3,
+      `message "${r1.message.slice(0, 110)}", objects ${r1.stats.objectCount}`);
+    const emptyObj = path.join(TMP, "empty.obj");
+    fs.writeFileSync(emptyObj, "");
+    await xp.setInputFiles("#file-mesh", emptyObj);
+    await xp.waitForFunction(() => /mesh import failed: file is empty/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 30000 });
+    const r2 = await xStatus();
+    ok("empty OBJ is refused with a clear message and the object list stays",
+      /mesh import failed: file is empty/.test(r2.message) && r2.stats.objectCount === 3,
+      `message "${r2.message.slice(0, 90)}"`);
+    const badGlb = path.join(TMP, "mesh.glb");
+    fs.writeFileSync(badGlb, "glTF-not-supported");
+    await xp.setInputFiles("#file-mesh", badGlb);
+    await xp.waitForFunction(() => /unsupported file type '\.glb'/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 30000 });
+    const r3 = await xStatus();
+    ok("unsupported mesh extension .glb is refused with a clear message",
+      /unsupported file type '\.glb' \(supported: \.obj and \.stl\)/.test(r3.message) && r3.stats.objectCount === 3,
+      `message "${r3.message}"`);
+    // Undo removes the last imported object; redo restores it.
+    await xp.click("#btn-undo");
+    await xp.waitForFunction(() => !window.__terrane.status().busy && window.__terrane.status().stats.objectCount === 2, null, { timeout: 30000 });
+    const rUndo = await xStatus();
+    await xp.click("#btn-redo");
+    await xp.waitForFunction(() => !window.__terrane.status().busy && window.__terrane.status().stats.objectCount === 3, null, { timeout: 30000 });
+    const rRedo = await xStatus();
+    ok("mesh import is one undo step and redo restores the imported object",
+      rUndo.stats.objectCount === 2 && rRedo.stats.objectCount === 3,
+      `objects ${rUndo.stats.objectCount} -> ${rRedo.stats.objectCount}`);
+    await xp.screenshot({ path: path.join(CHECKS, "desktop-interchange-v171-1440.png") });
+    ok("interchange v1.7.1 page has no console errors", xErrors.length === 0, xErrors.join(" | ").slice(0, 220));
+    numbers.interchangeV171 = {
+      tiff16: { name: tiffDl.name, bytes: tiffDl.buf.length, width: tTags[256].val, height: tTags[257].val, bits: tTags[258].val },
+      geotiff16: { name: geoDl.name, bytes: geoDl.buf.length, bits: gTags[258].val, geokeyCount: geoKey ? geoKey.count : 0 },
+      fixtures: {
+        cubeObj: { bytes: fs.statSync(fx("cube.obj")).size, triangles: 12, vertices: 8 },
+        tetraStl: { bytes: fs.statSync(fx("tetra.stl")).size, triangles: 4 },
+        pyramidAsciiStl: { bytes: fs.statSync(fx("pyramid-ascii.stl")).size, triangles: 6 },
+      },
+      refusals: { badStl: r1.message.slice(0, 120), emptyObj: r2.message.slice(0, 80), unsupportedExt: r3.message },
+      geotiffImportBackDelta: Number(Math.abs(xSumBack - xSum0).toFixed(4)),
+    };
+    await xCtx.close();
   }
 
   // ------------------------------------------------------------------ phone

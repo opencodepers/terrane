@@ -1,0 +1,44 @@
+solid pyramid
+  facet normal 0.000000e+00 -3.162278e-01 9.486833e-01
+    outer loop
+      vertex -5.000000e+00 0.000000e+00 -5.000000e+00
+      vertex 5.000000e+00 0.000000e+00 -5.000000e+00
+      vertex 0.000000e+00 1.500000e+01 0.000000e+00
+    endloop
+  endfacet
+  facet normal -9.486833e-01 -3.162278e-01 0.000000e+00
+    outer loop
+      vertex 5.000000e+00 0.000000e+00 -5.000000e+00
+      vertex 5.000000e+00 0.000000e+00 5.000000e+00
+      vertex 0.000000e+00 1.500000e+01 0.000000e+00
+    endloop
+  endfacet
+  facet normal 0.000000e+00 -3.162278e-01 -9.486833e-01
+    outer loop
+      vertex 5.000000e+00 0.000000e+00 5.000000e+00
+      vertex -5.000000e+00 0.000000e+00 5.000000e+00
+      vertex 0.000000e+00 1.500000e+01 0.000000e+00
+    endloop
+  endfacet
+  facet normal 9.486833e-01 -3.162278e-01 0.000000e+00
+    outer loop
+      vertex -5.000000e+00 0.000000e+00 5.000000e+00
+      vertex -5.000000e+00 0.000000e+00 -5.000000e+00
+      vertex 0.000000e+00 1.500000e+01 0.000000e+00
+    endloop
+  endfacet
+  facet normal 0.000000e+00 1.000000e+00 0.000000e+00
+    outer loop
+      vertex -5.000000e+00 0.000000e+00 -5.000000e+00
+      vertex -5.000000e+00 0.000000e+00 5.000000e+00
+      vertex 5.000000e+00 0.000000e+00 5.000000e+00
+    endloop
+  endfacet
+  facet normal 0.000000e+00 1.000000e+00 0.000000e+00
+    outer loop
+      vertex -5.000000e+00 0.000000e+00 -5.000000e+00
+      vertex 5.000000e+00 0.000000e+00 5.000000e+00
+      vertex 5.000000e+00 0.000000e+00 -5.000000e+00
+    endloop
+  endfacet
+endsolid pyramid
