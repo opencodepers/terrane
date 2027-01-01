@@ -18,9 +18,7 @@ WebAssembly and draws with WebGL 2 (WebGL 1 fallback with
 (fluvial, coastal, wind, glacial, snow, debris) with mask layers and protect
 masks, brush edits with undo/redo, rivers and roads, masks and splat, folders
 and tags over named browser-local slots with library metadata in `.tses`, map
-layers, mesh views, PNG/EXR/TIFF/GeoTIFF/RAW import, PNG/EXR/OBJ/STL/glTF/GLB
-export and `.terrane` project save/open. Build steps and the honest missing
-list: [web/README.md](web/README.md).
+layers, mesh views, rivers, roads and pad editing, mesh objects with CSG, stratification hardness, PNG/EXR/TIFF/GeoTIFF/RAW import, OBJ/STL import, PNG/EXR/TIFF/GeoTIFF16/OBJ/STL/glTF/GLB export and `.terrane` project save/open. A separate preview workflow builds a not-stable artifact for dispatches without touching the stable Pages deploy; build steps and the honest missing list: [web/README.md](web/README.md).
 
 ![Terrane Web in the dark theme: the generation panel, the 3D terrain viewport and the status line with solver version, grid, renderer and limits](web/checks/desktop-dark-1440.png)
 
@@ -42,14 +40,17 @@ comfortable and compact) is `web/workbench.html` on web and
 [docs/releases/web-1.3.0-web.1.md](docs/releases/web-1.3.0-web.1.md) for the
 numbers from this machine. The browser build has no feature parity with the
 desktop app: the wgpu renderer, node graph, material layers, colour stacks,
-textures, pad editing, mesh objects and CSG, stratification hardness, GPU
-erosion, raster TIFF/GeoTIFF/RAW export, OBJ/STL/glTF import, native file
-dialogs, CLI and MCP server are missing and listed in the app's Status dialog.
-The browser build has masks and splat maps saved in `.terrane` and local slots,
-rivers and roads with carved masks saved in `.terrane`, mask layers and
-protect masks in erosion, the six extended erosion processes, an erosion brush
-on the Terrain view, baked mask/splat channels in EXR height exports, TIFF,
-GeoTIFF, RAW and EXR heightfield import, glTF/GLB scene export, folders, tags
+textures, GPU erosion, 32-bit TIFF/GeoTIFF and RAW raster export, glTF import,
+native file dialogs, CLI and MCP server are missing and listed in the app's
+Status dialog. The browser build has masks and splat maps saved in `.terrane`
+and local slots, rivers, roads and pads with carved masks and pad flattening
+saved in `.terrane`, mesh objects with terrain and mesh CSG saved in
+`.terrane`/`.tses`, stratification hardness in thermal erosion through core
+`strata_hardness`/`erode_thermal_masked`, mask layers and protect masks in
+erosion, the six extended erosion processes, an erosion brush on the Terrain
+view, baked mask/splat channels in EXR height exports, TIFF16 and GeoTIFF16
+export, TIFF, GeoTIFF, RAW and EXR heightfield import, OBJ/STL mesh import,
+glTF/GLB scene export, folders, tags
 and `.tses` library metadata over its named slots, and separate Firefox and
 Linux WebKit checks in CI; hardware GPU, Safari on macOS, iOS and a physical
 phone are not tested; CI runs a Linux Playwright WebKit check (not Safari)
@@ -918,18 +919,17 @@ Hardware GPU timing (render or editor) has **not** been measured.
   handling, no HTTPS and no cloud call. The editor Prompt panel was verified by
   unit tests, snapshot argument tests, the Xvfb smoke test and the offscreen
   `editor-prompt.png` snapshot, not by hand in a desktop window.
-- **Not built yet.** Constructive solid geometry (union/subtract) for mesh
-  objects and native OS file pickers are not in Terrane 1.1.0 (see
-  `docs/ROADMAP.md`). Normal maps are now generated (OpenGL convention,
-  `MapKind::Normal`) as well as imported or baked; roughness maps are imported
-  PNGs and bakes, and triplanar blending is a weighted blend, not a full
-  tangent-space normal reconstruction.
-  Textures are stored uncompressed in `.terrane` files, and the editor imports
-  textures and OBJ/STL files only by path or through projects prepared with the
-  CLI or MCP (no native file picker). The editor panels are mouse-only for
-  cycling and actions; Open/Save/Render/Export use a path text prompt, not a
-  native file dialog; graph parameter rows have no scrolling, so long lists
-  show the rows that fit above the status line at the 960x640 minimum.
+- **Current limits.** Mesh CSG (union, subtract, intersect) shipped for the
+  desktop and browser through shared core code (v1.7.1 item 3); native OS
+  file dialogs shipped in v1.2.0 (`rfd`; text-path modals remain as fallback
+  with Shift-click or `TERRANE_FILE_DIALOG=text`). Normal maps are generated
+  (OpenGL convention, `MapKind::Normal`) as well as imported or baked;
+  roughness maps are imported PNGs and bakes, and triplanar blending is a
+  weighted blend, not a full tangent-space normal reconstruction.
+  Textures are stored uncompressed in `.terrane` files. The editor panels are
+  mouse-only for cycling and actions; graph parameter rows have no scrolling,
+  so long lists show the rows that fit above the status line at the 960x640
+  minimum.
 - **Editor testing limit.** The windowed editor (`terrane-app`) was built and
   tested on Linux under Xvfb only: the `--smoke` run and offscreen snapshots /
   renders (llvmpipe). The v1.3.0 Material layers panel, Map viewer, Protect tool, flat pads,

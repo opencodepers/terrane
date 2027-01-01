@@ -2,6 +2,76 @@
 
 ## [Unreleased]
 
+### Added (2026-12-31, v1.7.1 round)
+
+- **Item 1 triage:** 0 open issues and 0 open PRs at round start; v1.7.0 PR
+  comments were bot-only with no human question; new PR bot review comments
+  (Codex failed/usage limit, CodeRabbit no automatic review) answered; main CI
+  run 52925839608 failed once at the known 2-vCPU/SwiftShader 512² `waitStats`
+  timeout and passed on rerun without changing thresholds
+  (`docs/measurements/v1.7.1-item1.md`).
+- **Item 2 swapped (already shipped):** desktop design debt shipped in v1.4.0
+  (PR #5), so item 2 was swapped for browser stratification hardness: wasm
+  `begin_erode` accepts `strata {layers, seed}`, builds core `strata_hardness`
+  and passes it to `erode_thermal_masked` with the mask, refuses strata
+  without thermal and bad layer counts, reports `usedHardness` and `strata`;
+  Erosion panel toggle, layers and seed controls; wasm unit test and browser
+  checks (`docs/measurements/v1.7.1-item2.md`).
+- **Item 3 browser mesh objects and CSG:** wasm `tw_objects` wraps core
+  `csg_terrain_heightfield` and `csg_mesh_objects`; Objects and CSG panel for
+  boxes, cylinders and cones, terrain union/subtract/intersect and mesh CSG
+  into embedded objects, one undo step each, `.terrane`/`.tses` persistence,
+  measured at 512² and 1024² off the main thread
+  (`docs/measurements/v1.7.1-item3.md`).
+- **Item 4 browser pad editing:** `tw_paths` `setPads`/`addPad`/`updatePad`/
+  `removePad` using core flatten and `project_protect_mask`; map overlay click
+  add/drag move/panel edit/remove/undo, `.terrane` and `.tses` round trip
+  (`docs/measurements/v1.7.1-item4.md`).
+- **Item 5 raster and mesh interchange:** core
+  `raster_bytes_with_georef`, wasm TIFF16/GeoTIFF16/32-bit export,
+  `tw_import_mesh` through core `parse_obj`/`parse_stl`, committed fixtures
+  `cube.obj`, `tetra.stl`, `pyramid-ascii.stl`, clear refusals
+  (`docs/measurements/v1.7.1-item5.md`).
+- **Item 6 preview deployment channel:** separate `Preview build` workflow,
+  not-stable page with link to the stable app, artifact
+  `terrane-preview-<run_id>`; workflow_dispatch run 53077351380 success on
+  2027-01-01, artifact `terrane-preview-53077351380` (857,064 bytes); live
+  Pages build verified HTTP 200 at commit `2f834ac`, 2,156,999 wasm bytes;
+  `pages.yml` untouched (`docs/measurements/v1.7.1-item6.md`).
+- **Item 7 docs:** README, `web/README.md`, ROADMAP, CHANGELOG,
+  `docs/DESIGN_AUDIT.md` and `docs/measurements/v1.7.1-item{1..6}.md`;
+  before/after desktop panel captures committed under `assets/`.
+- **Desktop design debt closure:** panels and non-ASCII atlas shipped in
+  v1.4.0 (PR #5); this round commits the before/after panel captures under
+  `assets/` and records them in `docs/DESIGN_AUDIT.md` (PR #42).
+
+### Closed (2027-01-01, v1.7.1 round 2)
+
+- Merged green PRs with squash and deleted branches: #37 pads (`2f834ac`),
+  #41 interchange (`f762d70`; replaced closed #40), #42 desktop panel captures
+  under `assets/` (`b9bc4ff`), #38 strata (`b426a74`). #39 docs is this batch.
+- Triage: no open issues, no inline review findings and no human question;
+  bot comments answered. Web check fixes were check-only (zero-mask undo
+  expectation, case-insensitive export heading) with thresholds unchanged.
+- Fresh preview run 53077351380 success, artifact
+  `terrane-preview-53077351380` 857,064 bytes; live
+  <https://opencodepers.github.io/terrane/build.json> verified HTTP 200 at
+  the final main commit `b426a74`, 2,215,580 wasm bytes, sha256
+  `f63c25aa…7d09`, built 2027-01-01T03:03:54.180Z (earlier checks: `f762d70`
+  2,206,755 bytes; `2f834ac` 2,156,999 bytes).
+- `README.md` and `web/README.md` limits updated: browser pads, mesh
+  objects/CSG, strata hardness and interchange are present; native dialogs and
+  CSG are no longer listed as missing.
+
+### Fixed (2026-12-31, v1.7.1 round)
+
+- `check-web.mjs`: objects and pads checks read rendered section headings
+  case-sensitively while CSS renders them uppercase, and the pads check read
+  the panel before the pads re-render; checks now wait and match
+  case-insensitively. Objects checks split the pre-object add controls from the
+  post-object CSG controls and use the structured `lastReport`/`lastMeshReport`.
+  No product threshold changed.
+
 ### Added (2026-12-31, v1.7.0 round)
 
 - **Item 1 triage:** 0 open issues; 88 comments since 2026-12-21 read (86 bot
