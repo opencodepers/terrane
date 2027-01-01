@@ -34,11 +34,16 @@
   (`docs/measurements/v1.7.1-item5.md`).
 - **Item 6 preview deployment channel:** separate `Preview build` workflow,
   not-stable page with link to the stable app, artifact
-  `terrane-preview-<run_id>`; workflow_dispatch run 52925840151 success,
-  artifact `terrane-preview-52925840151`; `pages.yml` untouched
-  (`docs/measurements/v1.7.1-item6.md`).
+  `terrane-preview-<run_id>`; workflow_dispatch run 53077351380 success on
+  2027-01-01, artifact `terrane-preview-53077351380` (857,064 bytes); live
+  Pages build verified HTTP 200 at commit `2f834ac`, 2,156,999 wasm bytes;
+  `pages.yml` untouched (`docs/measurements/v1.7.1-item6.md`).
 - **Item 7 docs:** README, `web/README.md`, ROADMAP, CHANGELOG,
-  `docs/DESIGN_AUDIT.md` and `docs/measurements/v1.7.1-item{1..6}.md`.
+  `docs/DESIGN_AUDIT.md` and `docs/measurements/v1.7.1-item{1..6}.md`;
+  before/after desktop panel captures committed under `assets/`.
+- **Desktop design debt closure:** panels and non-ASCII atlas shipped in
+  v1.4.0 (PR #5); this round commits the before/after panel captures under
+  `assets/` and records them in `docs/DESIGN_AUDIT.md` (PR #42).
 
 ### Fixed (2026-12-31, v1.7.1 round)
 
