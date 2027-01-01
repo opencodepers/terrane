@@ -1803,10 +1803,13 @@ try {
     await xp.click('.tw-rail-btn[data-panel="export"]');
     await xp.waitForTimeout(200);
     const exportText = await xp.locator("#panel-body").innerText();
+    const xTiffCount = await xp.locator("#btn-export-height-tiff16").count();
+    const xGeoCount = await xp.locator("#btn-export-height-geotiff16").count();
+    const xMeshCount = await xp.locator("#btn-import-mesh").count();
     ok("export panel has 16-bit TIFF, 16-bit GeoTIFF and mesh import controls",
-      /TIFF16/.test(exportText) && /GeoTIFF16/.test(exportText) && /Import mesh \(OBJ and STL\)/.test(exportText)
-      && await xp.locator("#btn-export-height-tiff16").count() === 1 && await xp.locator("#btn-export-height-geotiff16").count() === 1 && await xp.locator("#btn-import-mesh").count() === 1,
-      "buttons present");
+      /TIFF16/i.test(exportText) && /GeoTIFF16/i.test(exportText) && /Import mesh \(OBJ and STL\)/i.test(exportText)
+      && xTiffCount === 1 && xGeoCount === 1 && xMeshCount === 1,
+      `TIFF16 ${/TIFF16/i.test(exportText)} (${xTiffCount}), GeoTIFF16 ${/GeoTIFF16/i.test(exportText)} (${xGeoCount}), import mesh ${/Import mesh \(OBJ and STL\)/i.test(exportText)} (${xMeshCount})`);
     const tiffDl = await grabDownload(xp, () => xp.click("#btn-export-height-tiff16"), 120000);
     const tTags = tiffTags(tiffDl.buf);
     const tMsg = (await xStatus()).message;
