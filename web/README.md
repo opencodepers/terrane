@@ -918,3 +918,31 @@ terrain drawn at 1440×900).
   The Chromium check adds a 1000→1440 resize at 1x and 2x DPR that asserts the
   buffer size, a draw-counter increment and a non-blank no-draw readback; see
   "Viewport resize and redraw" above.
+
+
+## v1.7.2 round 3 web notes
+
+- **Material layers:** Material layers panel and toolbar entry use
+  `tw_materials` over the shared core `MaterialLayer`/`auto_weights`; stack
+  edits (auto, add, remove, move, mute, preview) are one undo step and save in
+  `.terrane`/`.tses`. Committed fixture `web/checks/fixtures/material-fixture.json`
+  reads digest `d312454dfbd6c791` and means 0.5746/0.2530/0/0.1724 in both the
+  Rust test and the browser; 512² auto weights measured 92.5 ms in the worker
+  with 18 animation frames and a 43.7 ms longest main-thread gap
+  (`docs/measurements/v1.7.2-item4.md`).
+- **Node graph:** the Node graph panel (gear button in the right column) edits
+  the shared core `NodeGraph`: add generator/erosion/thermal/output nodes,
+  remove nodes, connect and disconnect ports with `NodeGraph::validate`
+  refusals, evaluate with `NodeGraph::run_with_context` using project masks,
+  rivers and roads (one undo step), reset the default chain, and round-trip
+  through `.terrane` and `.tses`. The right-column SVG draws the real nodes and
+  links. Measured 1024² evaluate cost is in
+  `docs/measurements/v1.7.2-item3.md`.
+- **Interchange part two:** height RAW32, float32 TIFF and float32 GeoTIFF
+  export, and single-file glTF/GLB mesh import with committed
+  `triangle.gltf`/`triangle.glb` fixtures; external `.bin` buffers and
+  malformed glTF are refused with a clear message and leave objects unchanged.
+  OBJ and STL are unchanged (`docs/measurements/v1.7.2-item5.md`).
+- **Still missing:** colour/albedo stacks, textures, GPU erosion, multi-file
+  glTF with external buffers, normal/aux RAW32 export. The browser path keeps
+  file inputs (native OS dialogs are desktop-only).

@@ -11,6 +11,16 @@
 
 ## Try it in your browser
 
+**Round 3 (v1.7.2) browser additions:** material layers with the shared core
+`auto_weights` rules and a committed cross-surface fixture
+(`docs/measurements/v1.7.2-item4.md`); an editable shared-core node graph
+(add, remove, connect, evaluate, saved in `.terrane`/`.tses`;
+`docs/measurements/v1.7.2-item3.md`); 32-bit TIFF/GeoTIFF and RAW32 height
+export plus single-file glTF/GLB import with committed fixtures and clear
+refusals (`docs/measurements/v1.7.2-item5.md`). Native desktop OS dialogs and
+the desktop S2 panels/non-ASCII atlas were already shipped
+(`docs/measurements/v1.7.2-item{2,6}.md`).
+
 **Live web app:** <https://opencodepers.github.io/terrane/> — free, no account,
 no install. It runs this repository's own `terrane-core` 1.6.0 compiled to
 WebAssembly and draws with WebGL 2 (WebGL 1 fallback with

@@ -275,3 +275,19 @@ brush undo check after the new sections; both passed. New panels have no
 dedicated workbench screenshot goldens yet; the owner can check them by eye at
 1440 and 390 px in the preview artifact. No hardware GPU/Mac/Safari/Firefox/
 phone check was done here (software rendering only).
+
+
+## Round 3, v1.7.2 (2027-01-01)
+
+- Desktop design debt (item 2) was already fixed in v1.4.0, PR #5: panels on
+  S2 primitives, non-ASCII atlas, before/after captures in `assets/` and the
+  glyph tests in `font.rs`. No new captures were needed.
+- Browser Material layers panel follows the S2 list/field/button/alert
+  primitives and shows digest, layer rules and weight means; it is covered by
+  `check-web.mjs` and `check-spectrum2.mjs`, with no dedicated workbench
+  golden yet.
+- Browser Node graph panel edits the shared core graph; the right-column SVG
+  now draws the real core nodes and links, and keeps the desktop card geometry
+  and density-aware text fit. Workbench singleton goldens still cover the
+  right-column graph cards.
+- See `docs/measurements/v1.7.2-item{1..6}.md`.
