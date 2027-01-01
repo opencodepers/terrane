@@ -17,6 +17,7 @@ use terrane_core::format::encode_project;
 use terrane_core::generator::{FbmParams, Generator, Pipeline};
 use terrane_core::heightfield::{Heightfield, Meta};
 use terrane_core::objects::{validate_objects, MeshObject, MeshObjectKind};
+use terrane_core::protect::{flatten_pads, validate_pads, PadSpec};
 use terrane_core::{
     apply_mask_op_sized, erosion, maps, paint_mask, presets, MaskGenerator, MaskLayer, MaskOp,
     Project, SplatMap,
@@ -980,6 +981,10 @@ fn paths_state(state: &State) -> Value {
             serde_json::to_value(&state.project.roads).unwrap_or(Value::Null),
         );
         obj.insert(
+            "pads".to_string(),
+            serde_json::to_value(&state.project.pads).unwrap_or(Value::Null),
+        );
+        obj.insert(
             "masks".to_string(),
             Value::Array(
                 state
@@ -992,6 +997,69 @@ fn paths_state(state: &State) -> Value {
         );
     }
     out
+}
+
+fn parse_pads_value(v: &Value) -> Result<Vec<PadSpec>, String> {
+    serde_json::from_value::<Vec<PadSpec>>(v.clone()).map_err(|e| format!("pad input error: {e}"))
+}
+
+fn unique_pad_name(pads: &[PadSpec], base: &str) -> String {
+    if !pads.iter().any(|p| p.name == base) {
+        return base.to_string();
+    }
+    let mut n = 2usize;
+    loop {
+        let name = format!("{base}_{n}");
+        if !pads.iter().any(|p| p.name == name) {
+            return name;
+        }
+        n += 1;
+    }
+}
+
+fn pad_from_input(input: &Value, existing: Option<&PadSpec>) -> Result<PadSpec, String> {
+    let center = match input.get("center").and_then(Value::as_array) {
+        Some(a) if a.len() == 2 => [
+            a[0].as_f64().unwrap_or(0.5) as f32,
+            a[1].as_f64().unwrap_or(0.5) as f32,
+        ],
+        _ => existing.map(|p| p.center).unwrap_or([0.5, 0.5]),
+    };
+    let radius_m = if input.get("radius_m").is_some() {
+        f32_of(input, "radius_m", 120.0)
+    } else {
+        existing.map(|p| p.radius_m).unwrap_or(120.0)
+    };
+    let falloff_m = if input.get("falloff_m").is_some() {
+        f32_of(input, "falloff_m", 40.0)
+    } else {
+        existing.map(|p| p.falloff_m).unwrap_or(40.0)
+    };
+    let height_m = if let Some(v) = input.get("height_m") {
+        if v.is_null() {
+            None
+        } else {
+            v.as_f64().map(|h| h as f32)
+        }
+    } else {
+        existing.and_then(|p| p.height_m)
+    };
+    let name = match input.get("name").and_then(Value::as_str) {
+        Some(n) if !n.trim().is_empty() => n.trim().to_string(),
+        _ => match existing {
+            Some(p) => p.name.clone(),
+            None => "pad".to_string(),
+        },
+    };
+    let pad = PadSpec {
+        name,
+        center,
+        radius_m,
+        falloff_m,
+        height_m,
+    };
+    pad.validate().map_err(|e| format!("pad error: {e}"))?;
+    Ok(pad)
 }
 
 fn paths_action(state: &mut State, input: &Value) -> Result<Value, String> {
@@ -1020,6 +1088,128 @@ fn paths_action(state: &mut State, input: &Value) -> Result<Value, String> {
             state.project.rivers = rivers;
             state.project.roads = roads;
             state.message = format!("Paths saved: {nr} river(s), {nd} road(s)");
+        }
+        "setPads" => {
+            let pads = match input.get("pads") {
+                Some(v) => parse_pads_value(v)?,
+                None => state.project.pads.clone(),
+            };
+            validate_pads(&pads).map_err(|e| format!("pad error: {e}"))?;
+            let changed = pads != state.project.pads;
+            if changed {
+                state.snapshot();
+            }
+            let n = pads.len();
+            state.project.pads = pads;
+            state.message = format!("Pads saved: {n} pad(s)");
+        }
+        "addPad" => {
+            if let Some(h) = input.get("height_m").filter(|v| !v.is_null()) {
+                if !h.is_f64() && !h.is_i64() {
+                    return Err("pad height_m must be a number or null".to_string());
+                }
+            }
+            let base = format!("pad{}", state.project.pads.len() + 1);
+            let auto = unique_pad_name(&state.project.pads, &base);
+            let mut pad = pad_from_input(input, None)?;
+            if input.get("name").and_then(Value::as_str).map(|n| n.trim().is_empty()).unwrap_or(true) {
+                pad.name = auto;
+            }
+            let mut next = state.project.pads.clone();
+            next.push(pad.clone());
+            validate_pads(&next).map_err(|e| format!("pad error: {e}"))?;
+            state.snapshot();
+            let changed = match flatten_pads(&mut state.project.heightfield, std::slice::from_ref(&pad)) {
+                Ok(n) => n,
+                Err(e) => {
+                    state.undo.pop();
+                    return Err(format!("pad flatten failed: {e}"));
+                }
+            };
+            state.project.pads = next;
+            state.message = format!(
+                "Pad {}: {} cells flattened ({} m radius, {} m falloff), protected from erosion and carving",
+                pad.name, changed, pad.radius_m, pad.falloff_m
+            );
+            let mut out = paths_state(state);
+            if let Some(obj) = out.as_object_mut() {
+                obj.insert("report".to_string(), json!({
+                    "name": pad.name, "changedCells": changed,
+                    "radiusM": pad.radius_m, "falloffM": pad.falloff_m
+                }));
+            }
+            return Ok(out);
+        }
+        "updatePad" => {
+            let name = input
+                .get("name")
+                .or_else(|| input.get("pad"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| "pad update needs a name".to_string())?
+                .to_string();
+            let existing = state
+                .project
+                .pads
+                .iter()
+                .find(|p| p.name == name)
+                .cloned()
+                .ok_or_else(|| format!("no pad '{name}'"))?;
+            let updated = pad_from_input(input, Some(&existing))?;
+            if updated == existing {
+                state.message = format!("Pad '{name}' unchanged");
+                return Ok(paths_state(state));
+            }
+            let mut next = state.project.pads.clone();
+            let idx = next.iter().position(|p| p.name == name).unwrap();
+            next[idx] = updated.clone();
+            validate_pads(&next).map_err(|e| format!("pad error: {e}"))?;
+            let flatten = input
+                .get("flatten")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            state.snapshot();
+            let changed = if flatten {
+                match flatten_pads(&mut state.project.heightfield, std::slice::from_ref(&updated)) {
+                    Ok(n) => n,
+                    Err(e) => {
+                        state.undo.pop();
+                        return Err(format!("pad flatten failed: {e}"));
+                    }
+                }
+            } else {
+                0
+            };
+            state.project.pads = next;
+            state.message = if flatten {
+                format!(
+                    "Pad {} updated: {} cells flattened ({} m radius, {} m falloff)",
+                    updated.name, changed, updated.radius_m, updated.falloff_m
+                )
+            } else {
+                format!("Pad {} updated", updated.name)
+            };
+            let mut out = paths_state(state);
+            if let Some(obj) = out.as_object_mut() {
+                obj.insert("report".to_string(), json!({
+                    "name": updated.name, "changedCells": changed,
+                    "radiusM": updated.radius_m, "falloffM": updated.falloff_m
+                }));
+            }
+            return Ok(out);
+        }
+        "removePad" => {
+            let name = input
+                .get("name")
+                .or_else(|| input.get("pad"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| "pad remove needs a name".to_string())?
+                .to_string();
+            if !state.project.pads.iter().any(|p| p.name == name) {
+                return Err(format!("no pad '{name}'"));
+            }
+            state.snapshot();
+            state.project.pads.retain(|p| p.name != name);
+            state.message = format!("Pad '{name}' removed; terrain left as it is and pad no longer protected");
         }
         "carveRivers" => {
             let rivers = state.project.rivers.clone();
@@ -1150,7 +1340,7 @@ fn paths_action(state: &mut State, input: &Value) -> Result<Value, String> {
         }
         other => {
             return Err(format!(
-                "unknown paths action '{other}' (use get, set, carveRivers, carveRoads, mask or clearMasks)"
+                "unknown paths action '{other}' (use get, set, setPads, addPad, updatePad, removePad, carveRivers, carveRoads, mask or clearMasks)"
             ))
         }
     }
@@ -5635,6 +5825,125 @@ mod tests {
         assert!(msg.contains("baked height export refused"), "{msg}");
         assert!(msg.contains("Nothing was allocated"), "{msg}");
         assert_eq!(with_state(|s| Ok(s.output.clone())).unwrap(), previous);
+    }
+
+    #[test]
+    fn pads_flatten_protect_undo_and_survive_project_roundtrip() {
+        let _guard = lock_tests();
+        send(r#"{"preset":"alpine","size":128,"seed":9,"name":"Pads"}"#);
+        assert_eq!(tw_new(), 0);
+        let base = with_state(|s| Ok(s.height().data.clone())).unwrap();
+        let base_undo = out()["undo"].as_u64().unwrap();
+
+        // Add a pad: flatten_pads changes the heightfield and stores the pad.
+        send_json(json!({
+            "action": "addPad", "center": [0.5, 0.5],
+            "radius_m": 200.0, "falloff_m": 60.0
+        }));
+        assert_eq!(tw_paths(), 0, "{}", message());
+        let st = out();
+        assert_eq!(st["padCount"], 1);
+        assert_eq!(st["padNames"][0], "pad1");
+        assert_eq!(st["pads"][0]["radius_m"], 200.0);
+        assert!(
+            st["report"]["changedCells"].as_u64().unwrap() > 0,
+            "cells flattened"
+        );
+        assert_eq!(st["undo"].as_u64().unwrap(), base_undo + 1);
+        let after_pad = with_state(|s| Ok(s.height().data.clone())).unwrap();
+        assert_ne!(after_pad, base, "pad changed the terrain");
+        assert!(
+            message().contains("protected from erosion and carving"),
+            "{}",
+            message()
+        );
+
+        // Protect path: thermal erosion with project protect uses the pad.
+        send(
+            r#"{"thermal":{"talusAngleDeg":36,"iterations":4,"rate":0.35},"protect":{"rivers":true,"roads":true,"marginM":0,"featherM":12}}"#,
+        );
+        assert_eq!(tw_erode(), 0, "{}", message());
+        let eroded = out();
+        assert_eq!(eroded["erosion"]["protect"], true);
+
+        // Add a second pad with an absolute height.
+        send_json(json!({
+            "action": "addPad", "center": [0.2, 0.25],
+            "radius_m": 120.0, "falloff_m": 30.0, "height_m": 50.0
+        }));
+        assert_eq!(tw_paths(), 0, "{}", message());
+        let st = out();
+        assert_eq!(st["padCount"], 2);
+        assert_eq!(st["pads"][1]["height_m"], 50.0);
+        assert!(st["pads"][1]["name"].as_str().unwrap().starts_with("pad"));
+
+        // Update the second pad: move it, widen the radius and clear height_m.
+        send_json(json!({
+            "action": "updatePad", "name": "pad2",
+            "center": [0.3, 0.35], "radius_m": 180.0, "falloff_m": 40.0, "height_m": null
+        }));
+        assert_eq!(tw_paths(), 0, "{}", message());
+        let st = out();
+        let pad2 = &st["pads"][1];
+        assert!((pad2["center"][0].as_f64().unwrap() - 0.3).abs() < 1e-5);
+        assert_eq!(pad2["radius_m"], 180.0);
+        assert!(pad2["height_m"].is_null(), "height cleared");
+        assert!(st["report"]["changedCells"].as_u64().unwrap() > 0);
+
+        // Refusals: duplicate names and bad radius.
+        send_json(json!({"action": "setPads", "pads": [
+            {"name": "p", "center": [0.5, 0.5], "radius_m": 100.0},
+            {"name": "p", "center": [0.4, 0.4], "radius_m": 100.0}
+        ]}));
+        assert_eq!(tw_paths(), 1);
+        assert!(
+            message().to_lowercase().contains("duplicate"),
+            "{}",
+            message()
+        );
+        send_json(json!({"action": "addPad", "center": [0.5, 0.5], "radius_m": -5.0}));
+        assert_eq!(tw_paths(), 1);
+        assert_eq!(out()["padCount"], 2);
+
+        // Remove pad2: terrain stays as it is; undo brings the pad back.
+        let before_remove = with_state(|s| Ok(s.height().data.clone())).unwrap();
+        let undo_before = with_state(|s| Ok(s.undo.len())).unwrap();
+        send_json(json!({"action": "removePad", "name": "pad2"}));
+        assert_eq!(tw_paths(), 0, "{}", message());
+        let st = out();
+        assert_eq!(st["padCount"], 1);
+        assert_eq!(st["padNames"][0], "pad1");
+        assert_eq!(
+            with_state(|s| Ok(s.height().data.clone())).unwrap(),
+            before_remove
+        );
+        send_json(json!({"action": "get"}));
+        assert_eq!(tw_paths(), 0);
+        assert_eq!(tw_undo(), 0);
+        let after_undo = out();
+        assert_eq!(with_state(|s| Ok(s.undo.len())).unwrap(), undo_before);
+        send_json(json!({"action": "get"}));
+        assert_eq!(tw_paths(), 0);
+        assert_eq!(out()["padCount"], 2, "undo restores pad2");
+        let _ = after_undo;
+
+        // .terrane save -> load keeps pads and their parameters.
+        assert_eq!(tw_save_project(), 0, "{}", message());
+        let project_bytes = with_state(|s| Ok(s.output.clone())).unwrap();
+        send(r#"{"preset":"island","size":64,"seed":2,"name":"Other"}"#);
+        assert_eq!(tw_new(), 0);
+        with_state(|s| {
+            s.input = project_bytes;
+            Ok(())
+        });
+        assert_eq!(tw_load_project(), 0, "{}", message());
+        send(r#"{"action":"get"}"#);
+        assert_eq!(tw_paths(), 0);
+        let got = out();
+        assert_eq!(got["padCount"], 2);
+        assert_eq!(got["pads"][0]["name"], "pad1");
+        assert!((got["pads"][1]["center"][1].as_f64().unwrap() - 0.35).abs() < 1e-5);
+        assert_eq!(got["pads"][1]["radius_m"], 180.0);
     }
 
     #[test]

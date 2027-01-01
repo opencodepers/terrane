@@ -12,6 +12,12 @@ const paths = {
   kind: "river", // "river" | "road"
   rivers: [],
   roads: [],
+  pads: [],
+  activePad: -1,
+  pendingPad: "",
+  padCfg: { radius: 120, falloff: 40, height: 0, autoHeight: true },
+  padReport: "",
+  padOverlayPads: null,
   masks: [],
   activeRiver: 0,
   activeRoad: 0,
@@ -135,9 +141,16 @@ export async function pathsAfterStats(ctx) {
     const res = await c.state.engine.paths({ action: "get" });
     paths.rivers = res.rivers || [];
     paths.roads = res.roads || [];
+    paths.pads = res.pads || [];
     paths.masks = res.masks || [];
     if (paths.activeRiver >= paths.rivers.length) paths.activeRiver = Math.max(0, paths.rivers.length - 1);
     if (paths.activeRoad >= paths.roads.length) paths.activeRoad = Math.max(0, paths.roads.length - 1);
+    if (paths.pendingPad) {
+      const found = paths.pads.findIndex((x) => x.name === paths.pendingPad);
+      if (found >= 0) paths.activePad = found;
+      paths.pendingPad = "";
+    }
+    if (paths.activePad >= paths.pads.length) paths.activePad = paths.pads.length - 1;
     paths.selectedPoint = -1;
     pathsScheduleOverlay();
     if (c.state.panel === "paths") renderPathsPanelInto(c);
@@ -154,6 +167,9 @@ export function pathsStatus() {
     selectedPoint: paths.selectedPoint,
     rivers: paths.rivers.map((r) => ({ ...r, points: r.points.map((p) => [...p]) })),
     roads: paths.roads.map((r) => ({ ...r, points: r.points.map((p) => [...p]) })),
+    pads: paths.pads.map((r) => ({ ...r, center: [...r.center] })),
+    activePad: paths.activePad,
+    padReport: paths.padReport,
     masks: paths.masks.slice(),
     reports: paths.reports,
     snap: paths.snap,
@@ -266,6 +282,49 @@ export function pathsDrawOverlay() {
       });
     });
   };
+  if (paths.kind === "pads") {
+    const list = paths.padOverlayPads || paths.pads;
+    const world = Math.max(1, Number(ctx.state.stats && ctx.state.stats.worldSizeM) || 1024);
+    const radiusPx = (center, radiusM) => {
+      const a = screenOf(ctx, center[0], center[1]);
+      const du = Math.min(1, center[0] + radiusM / world) - center[0];
+      const dv = Math.min(1, center[1] + radiusM / world) - center[1];
+      const b = screenOf(ctx, center[0] + (du || radiusM / world), center[1] + (dv || 0));
+      return Math.hypot(b.x - a.x, b.y - a.y);
+    };
+    list.forEach((p, idx) => {
+      const isActive = idx === paths.activePad;
+      const c = screenOf(ctx, p.center[0], p.center[1]);
+      const rPx = radiusPx(p.center, p.radius_m);
+      const fPx = radiusPx(p.center, p.radius_m + (p.falloff_m || 0));
+      g.save();
+      g.lineCap = "butt";
+      g.globalAlpha = isActive ? 0.85 : 0.5;
+      g.strokeStyle = neutral;
+      g.lineWidth = 1.5;
+      g.setLineDash([5, 4]);
+      g.beginPath();
+      g.arc(c.x, c.y, Math.max(2, fPx), 0, Math.PI * 2);
+      g.stroke();
+      g.setLineDash([]);
+      g.strokeStyle = isActive ? accent : notice;
+      g.lineWidth = isActive ? 3 : 2;
+      g.beginPath();
+      g.arc(c.x, c.y, Math.max(2, rPx), 0, Math.PI * 2);
+      g.stroke();
+      g.globalAlpha = 1;
+      g.beginPath();
+      g.arc(c.x, c.y, isActive ? 7 : 5, 0, Math.PI * 2);
+      g.fillStyle = isActive ? base : accent;
+      g.fill();
+      g.lineWidth = 2;
+      g.strokeStyle = accent;
+      g.stroke();
+      g.restore();
+    });
+    g.globalAlpha = 1;
+    return;
+  }
   drawKind(paths.rivers, "river", accent);
   drawKind(paths.roads, "road", notice);
   g.globalAlpha = 1;
@@ -312,11 +371,106 @@ function pointFromEvent(ctx, ev) {
   return snapPoint(p.x, p.y);
 }
 
+function nearestPad(ctx, clientX, clientY, radius = 14) {
+  const rect = ctx.canvas.getBoundingClientRect();
+  const x = clientX - rect.left;
+  const y = clientY - rect.top;
+  let best = -1;
+  let bestD = radius * radius;
+  paths.pads.forEach((p, i) => {
+    const s = screenOf(ctx, p.center[0], p.center[1]);
+    const dx = s.x - x;
+    const dy = s.y - y;
+    const d = dx * dx + dy * dy;
+    if (d <= bestD) { bestD = d; best = i; }
+  });
+  return best;
+}
+
+function padAtPoint(ctx, u, v) {
+  const world = Math.max(1, Number(ctx.state.stats && ctx.state.stats.worldSizeM) || 1024);
+  for (let i = paths.pads.length - 1; i >= 0; i--) {
+    const p = paths.pads[i];
+    const dx = (u - p.center[0]) * world;
+    const dy = (v - p.center[1]) * world;
+    if (Math.hypot(dx, dy) <= p.radius_m) return i;
+  }
+  return -1;
+}
+
+function fillPadCfg(pad) {
+  if (!pad) return;
+  paths.padCfg.radius = pad.radius_m;
+  paths.padCfg.falloff = pad.falloff_m;
+  paths.padCfg.autoHeight = pad.height_m == null;
+  paths.padCfg.height = pad.height_m == null ? 0 : pad.height_m;
+}
+
+function padPayload() {
+  const c = paths.padCfg;
+  const out = { radius_m: Number(c.radius), falloff_m: Number(c.falloff) };
+  out.height_m = c.autoHeight ? null : Number(c.height);
+  return out;
+}
+
+async function padAction(ctx, payload, label, selectName) {
+  const engine = engineOf(ctx);
+  if (!engine || !ctx.state.ready) return null;
+  ctx.setBusy(label);
+  await new Promise((r) => setTimeout(r, 20));
+  try {
+    const res = await engine.paths(payload);
+    paths.pads = res.pads || paths.pads;
+    if (res.report) {
+      paths.padReport = `${res.report.name}: ${res.report.changedCells} cells flattened (${res.report.radiusM} m radius, ${res.report.falloffM} m falloff)`;
+    }
+    paths.pendingPad = selectName || (res.report && res.report.name) || "";
+    ctx.setMessage(res.message || "Pads updated");
+    await ctx.applyStats(res);
+    return res;
+  } catch (err) {
+    ctx.setMessage(String((err && err.message) || err), true);
+    return null;
+  } finally {
+    ctx.setBusy(null);
+    pathsScheduleOverlay();
+    renderPathsPanelInto(ctx);
+  }
+}
+
 function onPointerDown(ev) {
   const ctx = paths.ctx;
   if (!ctx || ctx.state.panel !== "paths" || !ctx.state.ready) return;
   if (ev.button !== 0 || ev.shiftKey || ev.ctrlKey || ev.metaKey || ev.altKey) return;
   if (ctx.state.busy) return;
+  if (paths.kind === "pads") {
+    const nearPad = nearestPad(ctx, ev.clientX, ev.clientY);
+    ev.stopImmediatePropagation();
+    ev.preventDefault();
+    if (nearPad >= 0) {
+      paths.activePad = nearPad;
+      fillPadCfg(paths.pads[nearPad]);
+      ctx.canvas.setPointerCapture(ev.pointerId);
+      paths.drag = { kind: "pad", index: nearPad, moved: false, startX: ev.clientX, startY: ev.clientY };
+      pathsScheduleOverlay();
+      renderPathsPanelInto(ctx);
+      return;
+    }
+    const ptPad = pointFromEvent(ctx, ev);
+    if (!ptPad) return;
+    const inside = padAtPoint(ctx, ptPad[0], ptPad[1]);
+    if (inside >= 0) {
+      paths.activePad = inside;
+      fillPadCfg(paths.pads[inside]);
+      pathsScheduleOverlay();
+      renderPathsPanelInto(ctx);
+      return;
+    }
+    const cfgNow = { ...paths.padCfg };
+    padAction(ctx, { action: "addPad", center: ptPad, ...padPayload() }, "Adding pad…");
+    paths.padCfg = cfgNow;
+    return;
+  }
   const near = nearestPoint(ctx, ev.clientX, ev.clientY);
   ev.stopImmediatePropagation();
   ev.preventDefault();
@@ -357,6 +511,17 @@ function onPointerMove(ev) {
   paths.drag.moved = true;
   ev.stopImmediatePropagation();
   ev.preventDefault();
+  if (paths.drag.kind === "pad") {
+    const pad = paths.pads[paths.drag.index];
+    if (!pad) return;
+    const pt = pointFromEvent(ctx, ev);
+    if (!pt) return;
+    pad.center = pt;
+    paths.activePad = paths.drag.index;
+    paths.padOverlayPads = paths.pads;
+    pathsScheduleOverlay();
+    return;
+  }
   const p = activePath();
   if (!p) return;
   const pt = pointFromEvent(ctx, ev);
@@ -370,8 +535,23 @@ function onPointerUp(ev) {
   const ctx = paths.ctx;
   if (!ctx || !paths.drag) return;
   const moved = paths.drag.moved;
+  const dragKind = paths.drag.kind;
+  const dragIndex = paths.drag.index;
   paths.drag = null;
   try { ctx.canvas.releasePointerCapture(ev.pointerId); } catch (e) {}
+  if (dragKind === "pad") {
+    paths.padOverlayPads = null;
+    if (moved) {
+      const pad = paths.pads[dragIndex];
+      if (pad) {
+        const snapPad = { ...pad, center: [...pad.center] };
+        padAction(ctx, { action: "updatePad", name: pad.name, center: snapPad.center, flatten: true }, "Updating pad…", pad.name);
+      }
+    }
+    pathsScheduleOverlay();
+    renderPathsPanelInto(ctx);
+    return;
+  }
   if (moved) {
     syncPaths(ctx).then(() => {
       pathsScheduleOverlay();
@@ -460,6 +640,10 @@ export function renderPathsPanel(body, ctx) {
   const reports = paths.reports[paths.kind];
   const maskName = isRiver ? "river-carved" : "road-carved";
   const hasMask = paths.masks.includes(maskName);
+  if (paths.kind === "pads") {
+    renderPadsPanelInto(body, ctx);
+    return;
+  }
   let params = "";
   if (p && isRiver) {
     params = `
@@ -482,7 +666,7 @@ export function renderPathsPanel(body, ctx) {
     <div class="tw-section">
       <div class="s2-Section-header">${icon("code", 16)} Rivers and roads</div>
       <p class="s2-Section-note">Click the Terrain or Map view to add a point to the active path. Drag a point to move it. Click a point, then <strong>Delete point</strong>, to remove it. Right-drag orbits the Terrain view. Point edits and carving are undoable. A path with fewer than 2 points stays a draft in this session and is not written to <code>.terrane</code> until it has 2 points. Complete paths and parameters are saved in the <code>.terrane</code> project.</p>
-      ${rowSelect("path-kind", "Edit paths", paths.kind, [["river", "Rivers"], ["road", "Roads"]], "click to add · drag to move")}
+      ${rowSelect("path-kind", "Edit paths", paths.kind, [["river", "Rivers"], ["road", "Roads"], ["pads", "Pads"]], "click to add · drag to move")}
       <div class="s2-Field-row tw-row-toggle"><label for="path-snap">Snap points to the 1/${paths.snapDiv} grid</label><input class="s2-Switch" type="checkbox" id="path-snap"${paths.snap ? " checked" : ""}></div>
       <p class="s2-Section-note tw-path-points" id="path-points">${p ? `${esc(p.name)}: ${p.points.length} point${p.points.length === 1 ? "" : "s"}${p.points.length < 2 ? " · draft (needs 2 points to carve)" : ""}${paths.selectedPoint >= 0 ? ` · point ${paths.selectedPoint + 1} selected` : ""}${paths.snap ? ` · snap 1/${paths.snapDiv}` : ""}` : "No active path: click the viewport to start one."}</p>
       <div class="tw-btn-row">
@@ -508,8 +692,9 @@ export function renderPathsPanel(body, ctx) {
 
   const $ = (id) => document.getElementById(id);
   $("path-kind").addEventListener("change", (ev) => {
-    paths.kind = ev.target.value === "road" ? "road" : "river";
+    paths.kind = ev.target.value === "road" ? "road" : ev.target.value === "pads" ? "pads" : "river";
     paths.selectedPoint = -1;
+    if (paths.kind === "pads" && paths.activePad >= 0 && paths.pads[paths.activePad]) fillPadCfg(paths.pads[paths.activePad]);
     pathsScheduleOverlay();
     renderPathsPanelInto(ctx);
   });
@@ -590,6 +775,103 @@ export function renderPathsPanelInto(ctx) {
   const body = document.getElementById("panel-body");
   if (!body) return;
   renderPathsPanel(body, ctx);
+}
+
+function bindPadRange(id, key) {
+  const range = document.getElementById(id);
+  const num = document.getElementById(id + "-n");
+  if (!range || !num) return;
+  const setFill = () => {
+    const min = Number(range.min || 0);
+    const max = Number(range.max || 100);
+    const v = Number(range.value);
+    const pct = max > min ? Math.min(100, Math.max(0, ((v - min) / (max - min)) * 100)) : 0;
+    range.style.setProperty("--s2-slider-fill", pct.toFixed(2) + "%");
+  };
+  const set = (v) => {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return;
+    paths.padCfg[key] = n;
+    range.value = String(n);
+    num.value = String(n);
+    setFill();
+  };
+  setFill();
+  range.addEventListener("input", () => set(range.value));
+  num.addEventListener("change", () => set(num.value));
+}
+
+function renderPadsPanelInto(body, ctx) {
+  const pads = paths.pads;
+  const active = paths.activePad >= 0 && paths.activePad < pads.length ? paths.activePad : -1;
+  const sel = active >= 0 ? pads[active] : null;
+  const c = paths.padCfg;
+  body.innerHTML = `
+    <div class="tw-section">
+      <div class="s2-Section-header">${icon("code", 16)} Rivers, roads and pads</div>
+      <p class="s2-Section-note">Pads use the shared core (<code>PadSpec</code>, <code>validate_pads</code>, <code>flatten_pads</code>) and are stored in <code>project.pads</code>, so they are saved in <code>.terrane</code> and <code>.tses</code>. Click an empty place on the Terrain or Map view to add a pad there; it is flattened into the terrain at once. Drag a pad centre to move it (it is flattened again at the new place). Click a pad ring or its list button to edit radius, falloff and target height. Each add, move, edit or remove is one undo step. Pads join the project protect mask used by erosion Protect, together with rivers, roads and the painted <code>protect</code> layer.</p>
+      ${rowSelect("path-kind", "Edit paths", "pads", [["river", "Rivers"], ["road", "Roads"], ["pads", "Pads"]], "click to add · drag to move")}
+      <div class="s2-Field-row tw-row-toggle"><label for="path-snap">Snap points to the 1/${paths.snapDiv} grid</label><input class="s2-Switch" type="checkbox" id="path-snap"${paths.snap ? " checked" : ""}></div>
+      <p class="s2-Section-note tw-path-points" id="path-points">${sel ? `${esc(sel.name)}: radius ${sel.radius_m} m · falloff ${sel.falloff_m} m · ${sel.height_m == null ? "centre height" : Number(sel.height_m).toFixed(1) + " m target"}` : "No pad selected: click the viewport to add one."}</p>
+      <div class="tw-btn-row">
+        <button class="s2-Button s2-Button--primary s2-Button--S" id="btn-pad-add" type="button">${icon("plus", 16)} Add pad</button>
+        <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-pad-update" type="button"${sel ? "" : " disabled"}>${icon("check", 16)} Update pad</button>
+        <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-pad-remove" type="button"${sel ? "" : " disabled"}>${icon("trash", 16)} Remove pad</button>
+      </div>
+    </div>
+    <div class="tw-section">
+      <div class="s2-Section-header">${icon("graph", 16)} Pads (${pads.length})</div>
+      ${pads.length
+        ? `<div class="tw-btn-row" role="group" aria-label="Pads">${pads.map((p, i) => `<button class="s2-Button s2-Button--${i === active ? "primary" : "secondary"} s2-Button--S tw-pad-item" type="button" data-pad-index="${i}">${esc(p.name)} · ${p.radius_m} m</button>`).join("")}</div>`
+        : `<p class="s2-Section-note">No pads yet. Click the viewport or Add pad to place one.</p>`}
+    </div>
+    <div class="tw-section">
+      <div class="s2-Section-header">${icon("gear", 16)} Pad shape</div>
+      ${rowRange("pad-radius", "Radius (m)", c.radius, 10, 1000, 5, "flat area radius", 0)}
+      ${rowRange("pad-falloff", "Falloff (m)", c.falloff, 0, 500, 5, "blend outside the flat", 0)}
+      <div class="s2-Field-row tw-row-toggle"><label for="pad-auto-height">Flatten to the centre height</label><input class="s2-Switch" type="checkbox" id="pad-auto-height"${c.autoHeight ? " checked" : ""}></div>
+      ${c.autoHeight ? "" : rowRange("pad-height", "Target height (m)", c.height, -500, 2000, 1, "absolute target", 1)}
+      <div class="s2-InlineAlert tw-info-box" id="path-report"${paths.padReport ? "" : " hidden"}>${esc(paths.padReport)}</div>
+    </div>`;
+
+  const $ = (id) => document.getElementById(id);
+  $("path-kind").addEventListener("change", (ev) => {
+    paths.kind = ev.target.value === "pads" ? "pads" : ev.target.value === "road" ? "road" : "river";
+    paths.selectedPoint = -1;
+    pathsScheduleOverlay();
+    renderPathsPanelInto(ctx);
+  });
+  $("path-snap").addEventListener("change", (ev) => {
+    paths.snap = Boolean(ev.target.checked);
+    pathsScheduleOverlay();
+    renderPathsPanelInto(ctx);
+  });
+  bindPadRange("pad-radius", "radius");
+  bindPadRange("pad-falloff", "falloff");
+  bindPadRange("pad-height", "height");
+  $("pad-auto-height").addEventListener("change", (ev) => {
+    paths.padCfg.autoHeight = Boolean(ev.target.checked);
+    renderPathsPanelInto(ctx);
+  });
+  $("btn-pad-add").addEventListener("click", () => {
+    padAction(ctx, { action: "addPad", center: [0.5, 0.5], ...padPayload() }, "Adding pad…");
+  });
+  $("btn-pad-update").addEventListener("click", () => {
+    if (!sel) return;
+    padAction(ctx, { action: "updatePad", name: sel.name, center: sel.center, ...padPayload(), flatten: true }, "Updating pad…", sel.name);
+  });
+  $("btn-pad-remove").addEventListener("click", () => {
+    if (!sel) return;
+    padAction(ctx, { action: "removePad", name: sel.name }, "Removing pad…");
+  });
+  for (const b of body.querySelectorAll(".tw-pad-item")) {
+    b.addEventListener("click", () => {
+      paths.activePad = Number(b.dataset.padIndex) || 0;
+      fillPadCfg(paths.pads[paths.activePad]);
+      pathsScheduleOverlay();
+      renderPathsPanelInto(ctx);
+    });
+  }
 }
 
 async function carvePath(ctx, kind) {
