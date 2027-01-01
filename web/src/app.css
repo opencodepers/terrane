@@ -400,3 +400,8 @@ button, input, select, textarea { font-family: inherit; }
 .tw-lib-slot-layers { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0; }
 .tw-lib-no-layers { color: var(--s2-neutral-subdued-content-color-default, #6f6f6f); font-size: 12px; }
 .tw-refusal { border-color: var(--s2-negative-visual-color, #d7373f); }
+
+/* Material layers panel rows: layer info above its action buttons. */
+.tw-mat-row { display: flex; flex-direction: column; align-items: stretch; gap: var(--s2-spacing-100); }
+.tw-mat-info { font-size: var(--s2-body-size-s); }
+.tw-mat-detail { color: var(--s2-neutral-subdued-content-color-default); font-size: var(--s2-detail-size-s); }

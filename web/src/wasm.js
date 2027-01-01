@@ -236,6 +236,18 @@ export async function loadEngine(url) {
       }
       return meta;
     },
+    // Material layers: shared core MaterialLayer stack and auto_weights; a
+    // preview action also fills the raster buffer with a downsampled RGBA map.
+    materials(payload) {
+      writeInput(JSON.stringify(payload));
+      call(ex.tw_materials());
+      const meta = JSON.parse(outputText());
+      if (meta.preview) {
+        const raster = new Uint8Array(memory(), ex.tw_raster_ptr(), ex.tw_raster_len()).slice();
+        return { ...meta, raster };
+      }
+      return meta;
+    },
     splat(payload) {
       writeInput(JSON.stringify(payload));
       call(ex.tw_splat());

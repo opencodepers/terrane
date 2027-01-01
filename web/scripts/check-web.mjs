@@ -2032,6 +2032,148 @@ try {
     await xCtx.close();
   }
 
+  // -------------------------------------------- Material layers (shared core)
+  section("Material layers: shared core MaterialLayer stack, auto weights fixture, preview, .terrane round trip, measured cost");
+  {
+    const mErrors = [];
+    const { context: mCtx, page: mp } = await boot(browser, base, { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 }, mErrors);
+    const mStatus = () => mp.evaluate(() => window.__terrane.status());
+    const fxPath = path.join(CHECKS, "fixtures", "material-fixture.json");
+    const fixture = JSON.parse(fs.readFileSync(fxPath, "utf8"));
+    await mp.click('.tw-rail-btn[data-panel="generate"]');
+    await mp.waitForTimeout(150);
+    await mp.selectOption("#gen-preset", "custom");
+    await mp.waitForTimeout(150);
+    await mp.selectOption("#gen-kind", fixture.generator.kind);
+    await setNumber(mp, "gen-frequency", fixture.generator.frequency);
+    await setNumber(mp, "gen-octaves", fixture.generator.octaves);
+    await setNumber(mp, "gen-lacunarity", fixture.generator.lacunarity);
+    await setNumber(mp, "gen-gain", fixture.generator.gain);
+    await setNumber(mp, "gen-seed", fixture.seed);
+    await mp.selectOption("#gen-size", String(fixture.size));
+    await setNumber(mp, "gen-world", fixture.worldSizeM);
+    await setNumber(mp, "gen-height", fixture.heightScaleM);
+    await setNumber(mp, "gen-sea", fixture.seaLevelM);
+    await mp.fill("#gen-name", fixture.name);
+    await mp.dispatchEvent("#gen-name", "input");
+    await mp.click("#btn-generate");
+    await waitStats(mp, () => /^Generated 64/.test(window.__terrane.status().message) && window.__terrane.status().gridW === 64 && !window.__terrane.status().busy, 60000);
+    await mp.click('.tw-rail-btn[data-panel="materials"]');
+    await mp.waitForFunction(() => !!document.getElementById("btn-mat-auto"), null, { timeout: 15000 });
+    await mp.waitForTimeout(250);
+    const panelText = await mp.locator("#panel-body").innerText();
+    ok("materials panel exists with stack controls and a shared-core note",
+      /Material layer stack/i.test(panelText) && /Compute auto weights/.test(panelText)
+      && (await mp.locator("#btn-mat-auto").count()) === 1 && (await mp.locator("#btn-mat-add").count()) === 1,
+      `panel heading ${/Material layer stack/i.test(panelText)}`);
+    await mp.click("#btn-mat-auto");
+    await mp.waitForFunction(() => /^Material weights computed/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 60000 });
+    await mp.waitForTimeout(200);
+    const mv = (await mStatus()).materialsView;
+    const meansOk = mv && mv.means.length === fixture.expectMeans.length
+      && mv.means.every((v, i) => Math.abs(v - fixture.expectMeans[i]) < 1e-6);
+    ok("browser material fixture digest and per-layer weight means match the core fixture read by the Rust test",
+      Boolean(mv) && mv.names.join(",") === fixture.layers.join(",") && mv.digest === fixture.expectDigest && meansOk && mv.cells === 4096,
+      `layers ${mv ? mv.names.join(",") : "none"}, digest ${mv ? mv.digest : "none"} vs fixture ${fixture.expectDigest}, means [${mv ? mv.means.map((v) => Number(v).toFixed(4)).join(", ") : ""}]`);
+    const meanSum = mv ? mv.means.reduce((a, b) => a + b, 0) : 0;
+    ok("per-layer weight means sum to 1 (normalized weights on every cell)", Math.abs(meanSum - 1) < 1e-4,
+      `sum of means ${meanSum.toFixed(6)}, ${mv ? mv.bytes : 0} bytes of weights`);
+    // Add, move, mute and remove layers through the panel; the stack and digest update.
+    await mp.fill("#mat-new-name", "lava");
+    await mp.dispatchEvent("#mat-new-name", "input");
+    await mp.click("#btn-mat-add");
+    await mp.waitForFunction(() => /^Material layer 'lava' added/.test(window.__terrane.status().message) && !window.__terrane.status().busy && window.__terrane.status().materialsView && window.__terrane.status().materialsView.names.includes("lava"), null, { timeout: 60000 });
+    await mp.waitForTimeout(200);
+    const afterAdd = (await mStatus()).materialsView;
+    ok("adding a layer updates both the material stack and the normalized weight planes",
+      afterAdd.names.length === 5 && afterAdd.means.length === 5 && Math.abs(afterAdd.means.reduce((a, b) => a + b, 0) - 1) < 1e-4 && afterAdd.digest !== mv.digest,
+      `layers ${afterAdd.names.join(",")}, digest ${afterAdd.digest}, means sum ${afterAdd.means.reduce((a, b) => a + b, 0).toFixed(4)}`);
+    await mp.click('[data-mat-action="mute"][data-mat-name="snow"]');
+    await mp.waitForFunction(() => /Material layer 'snow' muted/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 60000 });
+    await mp.waitForTimeout(200);
+    const afterMute = (await mStatus()).materialsView;
+    const snowIdx = afterMute.names.indexOf("snow");
+    ok("muting a layer gives it zero weight and renormalizes the rest",
+      snowIdx >= 0 && afterMute.means[snowIdx] === 0 && Math.abs(afterMute.means.reduce((a, b) => a + b, 0) - 1) < 1e-4,
+      `snow mean ${snowIdx >= 0 ? afterMute.means[snowIdx] : "missing"}, means sum ${afterMute.means.reduce((a, b) => a + b, 0).toFixed(4)}`);
+    await mp.click('[data-mat-action="remove"][data-mat-name="lava"]');
+    await mp.waitForFunction(() => /Material layer 'lava' removed/.test(window.__terrane.status().message) && !window.__terrane.status().busy && window.__terrane.status().materialsView.names.length === 4, null, { timeout: 60000 });
+    await mp.waitForTimeout(200);
+    const afterRemove = (await mStatus()).materialsView;
+    ok("removing a layer drops its stack entry and weight plane",
+      afterRemove.names.length === 4 && !afterRemove.names.includes("lava") && afterRemove.means.length === 4,
+      `layers ${afterRemove.names.join(",")}`);
+    // Preview weights on the map.
+    await mp.click("#btn-mat-preview");
+    await mp.waitForFunction(() => /^Splat preview rendered|Material|Splat/.test(window.__terrane.status().message) && !window.__terrane.status().busy && window.__terrane.status().view === "map", null, { timeout: 30000 });
+    await mp.waitForTimeout(300);
+    const mapSt = await mStatus();
+    const mapPx = await mp.evaluate(() => window.__terrane.renderNow());
+    ok("material weights render in the Map view as a splat preview from the shared core",
+      mapSt.view === "map" && mapPx && mapPx.mean > 0.2 && mapSt.mapBytes > 0,
+      `view ${mapSt.view}, map ${mapSt.mapW}×${mapSt.gridH}, mean ${mapPx ? mapPx.mean.toFixed(2) : "none"}`);
+    // .terrane save + open keeps the stack and digest.
+    await mp.click('.tw-rail-btn[data-panel="export"]');
+    await mp.waitForTimeout(200);
+    const matProjDl = await grabDownload(mp, () => mp.click("#btn-save-project"), 120000);
+    await mp.click('.tw-rail-btn[data-panel="generate"]');
+    await mp.waitForTimeout(150);
+    await mp.selectOption("#gen-preset", "alpine");
+    await mp.click("#btn-generate");
+    await waitStats(mp, () => /^Generated 64/.test(window.__terrane.status().message) && !window.__terrane.status().busy, 60000);
+    await mp.click('.tw-rail-btn[data-panel="materials"]');
+    await mp.waitForFunction(() => !!document.getElementById("btn-mat-auto"), null, { timeout: 15000 });
+    await mp.waitForTimeout(150);
+    const fresh = (await mStatus()).materialsView;
+    await mp.setInputFiles("#file-open", matProjDl.path);
+    await mp.waitForFunction(() => /^Opened /.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 60000 });
+    await mp.waitForTimeout(200);
+    await mp.click('.tw-rail-btn[data-panel="materials"]');
+    await mp.waitForFunction((d) => window.__terrane.status().materialsView && window.__terrane.status().materialsView.digest === d, afterRemove.digest, { timeout: 30000 });
+    const reopened = (await mStatus()).materialsView;
+    ok(".terrane project save and open keeps the material layers, weights and digest",
+      reopened.digest === afterRemove.digest && reopened.names.join(",") === afterRemove.names.join(",") && reopened.layers.length === 4,
+      `saved digest ${afterRemove.digest}, reopened ${reopened.digest}, layers ${reopened.names.join(",")}${fresh && fresh.digest === reopened.digest ? " (fresh page state had same digest)" : ""}`);
+    // Measured cost at 512² off the main thread.
+    await mp.click('.tw-rail-btn[data-panel="generate"]');
+    await mp.waitForTimeout(150);
+    await mp.selectOption("#gen-preset", "alpine");
+    await mp.selectOption("#gen-size", "512");
+    await setNumber(mp, "gen-seed", 7);
+    await mp.click("#btn-generate");
+    await waitStats(mp, () => /^Generated 512/.test(window.__terrane.status().message) && window.__terrane.status().gridW === 512 && !window.__terrane.status().busy, 180000);
+    await mp.click('.tw-rail-btn[data-panel="materials"]');
+    await mp.waitForFunction(() => !!document.getElementById("btn-mat-auto"), null, { timeout: 15000 });
+    await mp.waitForTimeout(200);
+    await mp.evaluate(() => {
+      window.__matProbe = { frames: 0, maxGap: 0, last: performance.now() };
+      const loop = () => {
+        const p = window.__matProbe; const now = performance.now();
+        p.frames++; const gap = now - p.last; if (gap > p.maxGap) p.maxGap = gap; p.last = now;
+        requestAnimationFrame(loop);
+      };
+      requestAnimationFrame(loop);
+    });
+    await mp.click("#btn-mat-auto");
+    await mp.waitForFunction(() => /^Material weights computed for 4 layer/.test(window.__terrane.status().message) && window.__terrane.status().gridW === 512 && !window.__terrane.status().busy, null, { timeout: 120000 });
+    await mp.waitForTimeout(120);
+    const matProbe = await mp.evaluate(() => window.__matProbe);
+    const mat512 = await mStatus();
+    const matCost = mat512.lastMs;
+    ok("material auto weights at 512² run in the worker and keep the page responsive",
+      mat512.stats && mat512.materialsView.cells === 512 * 512 && matCost > 0 && matProbe.frames >= 2 && matProbe.maxGap < 500,
+      `${matCost.toFixed(1)} ms wall, ${matProbe.frames} animation frames, longest main-thread gap ${matProbe.maxGap.toFixed(0)} ms, ${mat512.materialsView.bytes.toLocaleString("en-US")} bytes of weights`);
+    ok("materials page has no console errors", mErrors.length === 0, mErrors.join(" | ").slice(0, 220));
+    numbers.materials = {
+      fixture: { name: fixture.name, grid: fixture.size, layers: fixture.layers, digest: fixture.expectDigest, means: fixture.expectMeans },
+      browser: { digest: mv ? mv.digest : null, means: mv ? mv.means : null, cells: mv ? mv.cells : 0, bytes: mv ? mv.bytes : 0 },
+      digestMatch: Boolean(mv) && mv.digest === fixture.expectDigest,
+      cost512: { wallMs: Number(matCost.toFixed(2)), frames: matProbe.frames, maxGapMs: Number(matProbe.maxGap.toFixed(2)), cells: mat512.materialsView.cells, bytes: mat512.materialsView.bytes },
+      projectBytes: matProjDl.buf.length,
+    };
+    await mCtx.close();
+  }
+
   // ---------------------------- interchange part two: 32-bit TIFF/RAW + glTF/GLB import
   section("Interchange part two: 32-bit TIFF/RAW export and committed glTF/GLB fixtures through core");
   {

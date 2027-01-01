@@ -88,6 +88,7 @@ export async function createEngine(workerUrl = new URL("./engine-worker.js", imp
     sessionCommit: () => call("sessionCommit"),
     mask: (payload) => call("mask", payload),
     splat: (payload) => call("splat", payload),
+    materials: (payload) => call("materials", payload),
     exportSplat: (spec) => call("exportSplat", spec),
     terminate: () => worker.terminate(),
   };

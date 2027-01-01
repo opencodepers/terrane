@@ -94,6 +94,8 @@ const state = {
     protectMargin: 0, protectFeather: 12,
   },
   splatCfg: { material: "rock", fromMask: "", weight: 0.7, replace: false, previewPlane: false, newMaterial: "" },
+  materialsCfg: { newName: "" },
+  materialsView: null,
   meshMax: 65536,
   exportMapKind: "shaded",
   importFormat: "auto",
@@ -1890,7 +1892,7 @@ function updateStatus() {
     $("status-grid").innerHTML = `grid <b>${s.width}×${s.height}</b> (${Number(s.cells).toLocaleString("en-US")} cells)`;
     $("status-backend").innerHTML = `renderer <b>${esc(state.backend)}</b>`;
     const res = state.lastExportBytes ? ` · last export buffer ${mibOf(state.lastExportBytes)} resident` : "";
-    $("status-limits").innerHTML = `limits: grid 64–4096 (8192 refused by the 1,024 MiB resident plan; the last export buffer counts toward it${res}) · hydraulic + thermal erosion only (hydraulic waves report real progress) · core calls run in a Web Worker · undo ${s.undoLimit} steps · named local save slots in IndexedDB (512 MiB budget each, separate snapshots) with folders and tags + part-based .tses export/import (v3 header keeps slot name, folder and tags; 512 MiB budget; reads old v1/v2 files) · rivers, roads and pads with carved masks and pad flattening · mesh objects with CSG · masks and splat maps (browser session) · no materials or node graph in the browser`;
+    $("status-limits").innerHTML = `limits: grid 64–4096 (8192 refused by the 1,024 MiB resident plan; the last export buffer counts toward it${res}) · hydraulic + thermal erosion only (hydraulic waves report real progress) · core calls run in a Web Worker · undo ${s.undoLimit} steps · named local save slots in IndexedDB (512 MiB budget each, separate snapshots) with folders and tags + part-based .tses export/import (v3 header keeps slot name, folder and tags; 512 MiB budget; reads old v1/v2 files) · rivers, roads and pads with carved masks and pad flattening · mesh objects with CSG · masks and splat maps · material layers with core weights · no node graph in the browser`;
   } else {
     $("status-grid").textContent = "grid —";
     $("status-backend").innerHTML = `renderer <b>${esc(state.backend)}</b>`;
@@ -2268,6 +2270,7 @@ function applyAuxResult(res) {
   a.splat = res.splat || null;
   a.maskBytes = res.maskBytes || 0;
   a.splatBytes = res.splatBytes || 0;
+  if (res.materialsView) state.materialsView = res.materialsView;
   a.lastMessage = res.message || "";
   a.lastRefused = "";
   if (res.paint) a.lastPaint = res.paint;
@@ -2413,6 +2416,127 @@ async function exportSplat(kind) {
   } finally {
     setBusy(null);
     if (state.panel === "masks") renderMasksPanel();
+  }
+}
+
+function applyMaterialsResult(res) {
+  const a = state.aux;
+  a.masks = res.masks || a.masks;
+  a.active = res.active || a.active;
+  a.splat = res.splat || a.splat;
+  a.maskBytes = res.maskBytes !== undefined ? res.maskBytes : a.maskBytes;
+  a.splatBytes = res.splatBytes !== undefined ? res.splatBytes : a.splatBytes;
+  if (res.materialsView) state.materialsView = res.materialsView;
+  a.lastMessage = res.message || "";
+  a.lastRefused = "";
+  if (res.preview && res.raster) {
+    state.auxPreview = { kind: res.previewKind || "splat", name: res.previewName || "splat", plane: res.previewName === "splat" ? "" : (res.previewName || "") };
+    state.mapData = { width: res.previewWidth, height: res.previewHeight, raster: res.raster };
+    uploadMapTexture();
+    if (state.view !== "map") switchView("map");
+    else { $("canvas-msg").hidden = true; draw(); }
+  }
+  if (res.message) setMessage(res.message);
+  updateLayerCards();
+  if (!state.persist.suppress) schedulePersist();
+}
+
+async function materialsCall(payload, label) {
+  if (!state.ready) { setMessage("Generate terrain first", true); return null; }
+  setBusy(label + "…");
+  await new Promise((r) => setTimeout(r, 20));
+  try {
+    const t0 = performance.now();
+    const res = await state.engine.materials(payload);
+    state.lastMs = performance.now() - t0;
+    applyMaterialsResult(res);
+    return res;
+  } catch (err) {
+    state.aux.lastRefused = String((err && err.message) || err);
+    setMessage(state.aux.lastRefused, true);
+    return null;
+  } finally {
+    setBusy(null);
+    if (state.panel === "materials") renderMaterialsPanel();
+  }
+}
+
+async function refreshMaterials() {
+  if (!state.ready) return;
+  try {
+    const res = await state.engine.materials({ action: "status" });
+    if (res.materialsView) state.materialsView = res.materialsView;
+    if (res.splat !== undefined) state.aux.splat = res.splat;
+    if (res.splatBytes !== undefined) state.aux.splatBytes = res.splatBytes;
+    if (state.panel === "materials") renderMaterialsPanel();
+    updateLayerCards();
+  } catch (err) {
+    setMessage(String((err && err.message) || err), true);
+  }
+}
+
+function renderMaterialsPanel(body = $("panel-body")) {
+  const mv = state.materialsView;
+  const layers = mv ? mv.layers : [];
+  const means = mv ? mv.means : [];
+  const c = state.materialsCfg;
+  const rows = layers.map((l, i) => {
+    const mean = means[i] !== undefined ? Number(means[i]).toFixed(4) : "—";
+    const rule = `slope ${l.slopeMinDeg}..${l.slopeMaxDeg}° · height ${Number(l.heightMin).toFixed(2)}..${Number(l.heightMax).toFixed(2)}`;
+    return `<div class="s2-ListItem tw-mat-row" data-material-row="${esc(l.name)}">
+      <div class="tw-mat-info">
+        <strong>${esc(l.name)}</strong>${l.muted ? " (muted)" : ""} · mean weight ${mean}
+        <div class="tw-mat-detail">colour ${l.colour.join(",")} · roughness ${Number(l.roughness).toFixed(2)} · ${rule}</div>
+      </div>
+      <div class="tw-btn-row">
+        <button class="s2-Button s2-Button--secondary s2-Button--S" type="button" data-mat-action="up" data-mat-name="${esc(l.name)}"${i === 0 ? " disabled" : ""} aria-label="Move ${esc(l.name)} up">Move up</button>
+        <button class="s2-Button s2-Button--secondary s2-Button--S" type="button" data-mat-action="down" data-mat-name="${esc(l.name)}"${i === layers.length - 1 ? " disabled" : ""} aria-label="Move ${esc(l.name)} down">Move down</button>
+        <button class="s2-Button s2-Button--secondary s2-Button--S" type="button" data-mat-action="mute" data-mat-name="${esc(l.name)}">${l.muted ? "Unmute" : "Mute"}</button>
+        <button class="s2-Button s2-Button--negative s2-Button--S" type="button" data-mat-action="remove" data-mat-name="${esc(l.name)}"${layers.length <= 1 ? " disabled" : ""}>Remove</button>
+      </div>
+    </div>`;
+  }).join("");
+  body.innerHTML = `
+    <div class="tw-section">
+      <div class="s2-Section-header"><span data-icon="image"></span> Material layer stack</div>
+      <p class="s2-Section-note">Material layers use the shared <code>terrane-core</code> <code>MaterialLayer</code> definitions and <code>auto_weights</code> slope, height and curvature rules. Each layer owns one weight plane in the project splat map; weights are normalized per cell and saved in the <code>.terrane</code> project and <code>.tses</code> sessions. The desktop Material layers panel uses the same core functions and reads the same weights.</p>
+      ${mv && layers.length ? `<div class="s2-InlineAlert tw-info-box" id="material-digest">Digest ${esc(mv.digest)} · ${layers.length} layers · ${Number(mv.bytes).toLocaleString("en-US")} bytes of weights on ${Number(mv.cells).toLocaleString("en-US")} cells</div>` : `<div class="s2-InlineAlert tw-info-box" id="material-digest">No material layers yet: compute auto weights to create the default grass, rock, sand and snow stack.</div>`}
+      <div class="tw-btn-row">
+        <button class="s2-Button s2-Button--primary s2-Button--S" id="btn-mat-auto" type="button"><span data-icon="play"></span>Compute auto weights</button>
+        <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-mat-preview" type="button"><span data-icon="image"></span>Preview weights on map</button>
+        <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-mat-refresh" type="button"><span data-icon="sync"></span>Refresh</button>
+      </div>
+      ${layers.length ? `<div class="tw-section" id="material-layers">${rows}</div>` : ""}
+    </div>
+    <div class="tw-section">
+      <div class="s2-Section-header"><span data-icon="plus"></span> Add a layer</div>
+      ${rowText("mat-new-name", "Layer name", c.newName, "letters, digits, _ or -", 'maxlength="32" autocomplete="off" spellcheck="false"')}
+      <div class="tw-btn-row">
+        <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-mat-add" type="button"><span data-icon="plus"></span>Add layer</button>
+      </div>
+      <p class="s2-Section-note">Adding, removing, moving or muting a layer recomputes the weights through <code>auto_weights</code>; every change is one undo step and is written to the project file. The last layer cannot be removed.</p>
+    </div>`;
+  const nameInput = $("mat-new-name");
+  if (nameInput) nameInput.addEventListener("input", (ev) => { c.newName = ev.target.value; });
+  $("btn-mat-auto").addEventListener("click", () => materialsCall({ action: "auto", preview: true }, "Computing material weights"));
+  $("btn-mat-preview").addEventListener("click", () => materialsCall({ action: "preview", preview: true }, "Rendering material weights"));
+  $("btn-mat-refresh").addEventListener("click", () => refreshMaterials());
+  $("btn-mat-add").addEventListener("click", () => {
+    const name = (c.newName || "").trim();
+    if (!name) { setMessage("Layer name must not be empty", true); return; }
+    materialsCall({ action: "add", name, preview: true }, "Adding material layer").then(() => { c.newName = ""; if (state.panel === "materials") renderMaterialsPanel(); });
+  });
+  for (const b of body.querySelectorAll("[data-mat-action]")) {
+    b.addEventListener("click", () => {
+      const name = b.dataset.matName;
+      const act = b.dataset.matAction;
+      const idx = layers.findIndex((l) => l.name === name);
+      const layer = layers[idx];
+      if (act === "up") materialsCall({ action: "move", name, to: Math.max(0, idx - 1), preview: true }, "Moving material layer");
+      else if (act === "down") materialsCall({ action: "move", name, to: Math.min(layers.length - 1, idx + 1), preview: true }, "Moving material layer");
+      else if (act === "mute") materialsCall({ action: "mute", name, muted: !(layer && layer.muted), preview: true }, "Updating material layer");
+      else if (act === "remove") materialsCall({ action: "remove", name, preview: true }, "Removing material layer");
+    });
   }
 }
 
@@ -2593,6 +2717,7 @@ const PANEL_META = {
   objects: { title: "Objects and CSG", icon: "file-binary", chip: "core CSG" },
   views: { title: "Views and maps", icon: "table", chip: "WebGL" },
   masks: { title: "Masks and splat", icon: "table", chip: "masks · splat PNG8" },
+  materials: { title: "Material layers", icon: "image", chip: "core weights · shared" },
   export: { title: "Export", icon: "download", chip: "PNG · TIFF · OBJ · project" },
   library: { title: "Project library", icon: "book", chip: "folders · tags · slots" },
 };
@@ -2961,6 +3086,10 @@ function renderPanel() {
     renderObjectsPanel(body, pathsCtx);
     return;
   }
+  if (panel === "materials") {
+    renderMaterialsPanel(body);
+    return;
+  }
 
   if (panel === "generate") {
     const presetOptions = [
@@ -3286,7 +3415,7 @@ function renderPanel() {
       </div>
       <div class="tw-section">
         <div class="s2-Section-header"><span data-icon="file-binary"></span> Project</div>
-        <p class="s2-Section-note">The <code>.terrane</code> file is encoded by the repository's project writer (schema v2, envelope 7) and opens in the desktop app. It holds the heightfield, erosion maps, river and road paths, pads, carved-river and road masks, mesh objects, browser mask layers and splat weights; materials, graph and textures are desktop only.</p>
+        <p class="s2-Section-note">The <code>.terrane</code> file is encoded by the repository's project writer (schema v2, envelope 7) and opens in the desktop app. It holds the heightfield, erosion maps, river and road paths, pads, carved-river and road masks, mesh objects, browser mask layers and splat weights; node graph and textures are desktop only; material layers open here and on the desktop.</p>
         <div class="tw-btn-row">
           <button class="s2-Button s2-Button--primary s2-Button--S" id="btn-save-project" type="button"><span data-icon="download"></span> Save .terrane</button>
           <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-open-project" type="button"><span data-icon="upload"></span> Open .terrane</button>
@@ -3294,7 +3423,7 @@ function renderPanel() {
         <div class="tw-btn-row">
           <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-copy-stats" type="button"><span data-icon="code"></span> Copy status JSON</button>
         </div>
-        <p class="s2-Section-note">Mesh objects and CSG (union, subtract, intersect with the heightfield and between objects) run through the shared core in the Objects and CSG panel. Not in the browser build: still images, general multi-channel EXR (baking masks and splats into Height EXR is supported), WASM plugins, material layers and node graph.</p>
+        <p class="s2-Section-note">Mesh objects and CSG (union, subtract, intersect with the heightfield and between objects) run through the shared core in the Objects and CSG panel. Not in the browser build: still images, general multi-channel EXR (baking masks and splats into Height EXR is supported), WASM plugins and node graph.</p>
       </div>
       <div class="tw-section">
         <div class="s2-Section-header"><span data-icon="file-binary"></span> Local save</div>
@@ -3359,6 +3488,7 @@ function renderPanel() {
 function selectPanel(name) {
   if (!PANEL_META[name]) return;
   state.panel = name;
+  if (name === "materials" && state.ready) refreshMaterials();
   for (const b of document.querySelectorAll(".tw-rail-btn")) {
     const active = b.dataset.panel === name;
     b.classList.toggle("is-active", active);
@@ -3392,6 +3522,7 @@ const LAYER_META = {
   objects: { title: "Objects and CSG", icon: "file-binary", line1: "Box, cylinder, cone objects", line2: "terrain CSG · mesh CSG" },
   views: { title: "Views and maps", icon: "table", line1: "Terrain, Map and Mesh views", line2: "nine map layers · WebGL 2" },
   masks: { title: "Masks and splat", icon: "table", line1: "Mask generators, ops, splat", line2: "8-bit PNG splat export" },
+  materials: { title: "Material layers", icon: "image", line1: "Layer stack with auto weights", line2: "shared core · splat planes" },
   export: { title: "Export", icon: "download", line1: "PNG, OBJ, STL, .terrane", line2: "local save slots and .tses" },
   library: { title: "Project library", icon: "book", line1: "Folders, tags, search", line2: "named local slots" },
 };
@@ -3405,6 +3536,7 @@ function layerDetail(panel) {
   if (panel === "objects") { const p = objectsStatus(); return `${p.count} object(s)${p.report ? " · CSG done" : ""}`; }
   if (panel === "views") return `view: ${state.view}${state.view === "map" ? " · " + state.mapKind : ""}`;
   if (panel === "masks") return state.aux.masks.length ? `${state.aux.masks.length} masks · splat ${state.aux.splat ? state.aux.splat.materials.length + " materials" : "not initialized"}` : LAYER_META.masks.line2;
+  if (panel === "materials") return state.materialsView && state.materialsView.layers.length ? `${state.materialsView.layers.length} layers · ${state.materialsView.digest.slice(0, 8)}` : LAYER_META.materials.line2;
   if (panel === "export") return LAYER_META.export.line2;
   if (panel === "library") {
     const nf = state.library.folders.length;
@@ -3989,6 +4121,7 @@ function wireStaticUi() {
   $("tb-undo").addEventListener("click", () => doUndo());
   $("tb-redo").addEventListener("click", () => doRedo());
   $("tb-map").addEventListener("click", () => { selectPanel("views"); switchView("map"); });
+  $("tb-materials").addEventListener("click", () => selectPanel("materials"));
   $("act-generate").addEventListener("click", () => doGenerate());
   $("act-erode").addEventListener("click", () => { selectPanel("erosion"); doErode(); });
   $("act-undo").addEventListener("click", () => doUndo());
@@ -4133,6 +4266,7 @@ window.__terrane = {
     lastErosion: state.lastErosion || null,
     paths: pathsStatus(),
     objects: objectsStatus(),
+    materialsView: state.materialsView ? JSON.parse(JSON.stringify(state.materialsView)) : null,
     lastExportBytes: state.lastExportBytes || 0,
     memory: {
       peakWasmBytes: state.memory.peakWasmBytes || 0,
