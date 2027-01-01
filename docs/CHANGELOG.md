@@ -45,6 +45,24 @@
   v1.4.0 (PR #5); this round commits the before/after panel captures under
   `assets/` and records them in `docs/DESIGN_AUDIT.md` (PR #42).
 
+### Closed (2027-01-01, v1.7.1 round 2)
+
+- Merged green PRs with squash and deleted branches: #37 pads (`2f834ac`),
+  #41 interchange (`f762d70`; replaced closed #40), #42 desktop panel captures
+  under `assets/` (`b9bc4ff`), #38 strata (`b426a74`). #39 docs is this batch.
+- Triage: no open issues, no inline review findings and no human question;
+  bot comments answered. Web check fixes were check-only (zero-mask undo
+  expectation, case-insensitive export heading) with thresholds unchanged.
+- Fresh preview run 53077351380 success, artifact
+  `terrane-preview-53077351380` 857,064 bytes; live
+  <https://opencodepers.github.io/terrane/build.json> verified HTTP 200 at
+  the final main commit `b426a74`, 2,215,580 wasm bytes, sha256
+  `f63c25aa…7d09`, built 2027-01-01T03:03:54.180Z (earlier checks: `f762d70`
+  2,206,755 bytes; `2f834ac` 2,156,999 bytes).
+- `README.md` and `web/README.md` limits updated: browser pads, mesh
+  objects/CSG, strata hardness and interchange are present; native dialogs and
+  CSG are no longer listed as missing.
+
 ### Fixed (2026-12-31, v1.7.1 round)
 
 - `check-web.mjs`: objects and pads checks read rendered section headings

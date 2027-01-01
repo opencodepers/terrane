@@ -838,21 +838,24 @@ terrain drawn at 1440×900).
   stays responsive. Erosion progress comes from the core (hydraulic droplets
   and waves, then the thermal phase); no wasm threads and no grids above 4096.
 - Hydraulic, thermal and extended erosion processes (fluvial, coastal, wind,
-  glacial, snow, debris) with mask layers and protect masks; no stratification
-  hardness, GPU erosion or plugins.
-- No node graph, material layers, colour stacks, textures, objects or CSG.
-  Masks and splat are saved in `.terrane` (envelope 7), `.tses` (version 3) and
-  local slots; rivers and roads are edited, carved and saved in `.terrane`.
+  glacial, snow, debris) with mask layers, protect masks and stratification
+  hardness for thermal erosion; no GPU erosion or plugins.
+- No node graph, material layers, colour stacks or textures. Masks, splat,
+  mesh objects with CSG, and pads are saved in `.terrane` (envelope 7),
+  `.tses` (version 3) and local slots; rivers, roads and pads are edited,
+  carved and saved in `.terrane`.
 - Named save slots in IndexedDB (slots 1–3 by default plus extra named slots;
   512 MiB budget each, priced before encoding so an over-budget session is
   refused and the last save kept; snapshots stored separately) with folders
   and tags, active slot kept, plus part-based `.tses` session export/import
-  (format version 2, 512 MiB budget; old single-blob version 1 files still
-  import); undo keeps 8 steps at 256×256 and below, 4 up to 2048×2048 and 1
+  (format version 3, 512 MiB budget; old part-based version 2 and single-blob
+  version 1 files still import); undo keeps 8 steps at 256×256 and below, 4
+  up to 2048×2048 and 1
   at 4096×4096. No sync between browsers or devices.
 - Project files hold the heightfield, erosion maps, rivers, roads, carved
-  masks, browser mask layers and splat weights; materials, colour stacks,
-  textures, graph and objects are not saved (they are desktop only).
+  masks, browser mask layers, splat weights, pads and embedded mesh objects;
+  materials, colour stacks, textures and the node graph are not saved (they
+  are desktop only).
 
 ## Files
 

@@ -919,18 +919,17 @@ Hardware GPU timing (render or editor) has **not** been measured.
   handling, no HTTPS and no cloud call. The editor Prompt panel was verified by
   unit tests, snapshot argument tests, the Xvfb smoke test and the offscreen
   `editor-prompt.png` snapshot, not by hand in a desktop window.
-- **Not built yet.** Constructive solid geometry (union/subtract) for mesh
-  objects and native OS file pickers are not in Terrane 1.1.0 (see
-  `docs/ROADMAP.md`). Normal maps are now generated (OpenGL convention,
-  `MapKind::Normal`) as well as imported or baked; roughness maps are imported
-  PNGs and bakes, and triplanar blending is a weighted blend, not a full
-  tangent-space normal reconstruction.
-  Textures are stored uncompressed in `.terrane` files, and the editor imports
-  textures and OBJ/STL files only by path or through projects prepared with the
-  CLI or MCP (no native file picker). The editor panels are mouse-only for
-  cycling and actions; Open/Save/Render/Export use a path text prompt, not a
-  native file dialog; graph parameter rows have no scrolling, so long lists
-  show the rows that fit above the status line at the 960x640 minimum.
+- **Current limits.** Mesh CSG (union, subtract, intersect) shipped for the
+  desktop and browser through shared core code (v1.7.1 item 3); native OS
+  file dialogs shipped in v1.2.0 (`rfd`; text-path modals remain as fallback
+  with Shift-click or `TERRANE_FILE_DIALOG=text`). Normal maps are generated
+  (OpenGL convention, `MapKind::Normal`) as well as imported or baked;
+  roughness maps are imported PNGs and bakes, and triplanar blending is a
+  weighted blend, not a full tangent-space normal reconstruction.
+  Textures are stored uncompressed in `.terrane` files. The editor panels are
+  mouse-only for cycling and actions; graph parameter rows have no scrolling,
+  so long lists show the rows that fit above the status line at the 960x640
+  minimum.
 - **Editor testing limit.** The windowed editor (`terrane-app`) was built and
   tested on Linux under Xvfb only: the `--smoke` run and offscreen snapshots /
   renders (llvmpipe). The v1.3.0 Material layers panel, Map viewer, Protect tool, flat pads,

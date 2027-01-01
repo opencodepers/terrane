@@ -261,8 +261,10 @@ atlas; before/after captures under `assets/`; glyph test failing on the old
 atlas) was already shipped in v1.4.0, PR #5. Its evidence remains the
 `assets/` before/after captures and the `font.rs` glyph test recorded in the
 v1.4.0 design-audit entries above; no desktop UI code changed this round and no
-new desktop captures were taken. Per the round rule, item 2 was swapped for
-browser stratification hardness (`docs/measurements/v1.7.1-item2.md`).
+new desktop captures were taken. In round 2 the v1.4.0 before/after captures
+were copied into `assets/` (PR #42, merged as `b9bc4ff`) so the evidence sits
+beside the other captures. Per the round rule, item 2 was swapped for browser
+stratification hardness (`docs/measurements/v1.7.1-item2.md`).
 
 Browser UI added this round: Objects and CSG panel, pads on the paths panel
 and map overlay, stratum hardness controls in the Erosion panel, TIFF16 and
