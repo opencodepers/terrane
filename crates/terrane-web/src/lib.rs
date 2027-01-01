@@ -13,6 +13,7 @@ use std::sync::Mutex;
 use terrane_core::carve::{
     carve_rivers, carve_roads, validate_rivers, validate_roads, RiverSpec, RoadSpec,
 };
+use terrane_core::color::BlendMode;
 use terrane_core::csg::{csg_mesh_objects, csg_terrain_heightfield, CsgOp};
 use terrane_core::erosion::{ErosionParams, ThermalParams};
 use terrane_core::erosion_extra::{FluvialParams, ProcessParams};
@@ -4892,12 +4893,19 @@ fn export_splat(state: &mut State, input: &Value) -> Result<(), String> {
 
 /// Deterministic FNV-1a digest over every weight sample in layer order, so the
 /// desktop/core test and the browser check can compare the same fixture.
-fn material_digest(splat: &SplatMap) -> String {
+fn material_digest(splat: &SplatMap, layers: &[MaterialLayer]) -> String {
     // Digest weights at 1e-3 resolution so a fixture reads the same across
     // native (x86-64) and wasm32 builds, where f32 rounding can differ in the
-    // last bits without changing any weight by more than 1e-6.
+    // last bits without changing any weight by more than 1e-6. Layer names and
+    // blend modes are part of the digest, so per-layer blending must match too.
     let mut h: u64 = 0xcbf29ce484222325;
-    for plane in &splat.weights {
+    for (i, plane) in splat.weights.iter().enumerate() {
+        if let Some(layer) = layers.get(i) {
+            for b in layer.name.bytes().chain(layer.blend.as_str().bytes()) {
+                h ^= b as u64;
+                h = h.wrapping_mul(0x100000001b3);
+            }
+        }
         for &v in plane {
             let q = (v as f64 * 1_000.0).round() as i64 as u64;
             h ^= q.wrapping_add(0x9e3779b97f4a7c15);
@@ -4929,6 +4937,7 @@ fn materials_reply(state: &State, preview: Option<Value>) -> Value {
                 "curvatureMin": l.curvature_min,
                 "curvatureMax": l.curvature_max,
                 "tiling": l.tiling,
+                "blend": l.blend.as_str(),
             })
         })
         .collect();
@@ -4947,7 +4956,9 @@ fn materials_reply(state: &State, preview: Option<Value>) -> Value {
                 .collect()
         })
         .unwrap_or_default();
-    let digest = splat.map(material_digest).unwrap_or_default();
+    let digest = splat
+        .map(|s| material_digest(s, &state.project.materials))
+        .unwrap_or_default();
     let bytes: usize = splat
         .map(|s| s.weights.iter().map(|p| p.len() * 4).sum())
         .unwrap_or(0);
@@ -5141,6 +5152,64 @@ fn materials_action(state: &mut State, input: &Value) -> Result<Value, String> {
             state.project = next;
             state.message = format!("Material layer '{name}' updated; weights recomputed");
         }
+        "blend" => {
+            let name = input_name(input, "name")
+                .ok_or_else(|| "material layer name must not be empty".to_string())?;
+            let mode = input
+                .get("blend")
+                .and_then(Value::as_str)
+                .unwrap_or("normal")
+                .to_ascii_lowercase();
+            let blend = match mode.as_str() {
+                "normal" => BlendMode::Normal,
+                "multiply" => BlendMode::Multiply,
+                "add" => BlendMode::Add,
+                "screen" => BlendMode::Screen,
+                "overlay" => BlendMode::Overlay,
+                other => {
+                    return Err(format!(
+                        "material blend mode '{other}' is not one of normal, multiply, add, screen, overlay"
+                    ))
+                }
+            };
+            ensure_materials(&mut state.project);
+            let mut next = state.project.clone();
+            {
+                let layer = layer_mut(&mut next.materials, &name)?;
+                layer.blend = blend;
+                layer
+                    .validate(&next.textures)
+                    .map_err(|e| format!("material layer error: {e}"))?;
+            }
+            state.snapshot();
+            state.project = next;
+            state.message = format!("Material layer '{name}' blend mode set to {mode}");
+        }
+        "paint" => {
+            let name = input_name(input, "name")
+                .ok_or_else(|| "material layer name must not be empty".to_string())?;
+            ensure_materials(&mut state.project);
+            if !state.project.materials.iter().any(|l| l.name == name) {
+                return Err(format!("material layer '{name}' does not exist"));
+            }
+            let x = f32_of(input, "x", 0.5);
+            let y = f32_of(input, "y", 0.5);
+            let radius = f32_of(input, "radius", 0.1);
+            let strength = f32_of(input, "strength", 0.5);
+            guard_aux_bytes(state, cells * 8, "material weight paint")?;
+            let report = state
+                .project
+                .splat
+                .as_mut()
+                .ok_or_else(|| "no splat map yet: compute material weights first".to_string())?
+                .paint(&name, w, h, x, y, radius, strength)
+                .map_err(|e| format!("material weight paint failed: {e}"))?;
+            state.snapshot();
+            state.message = format!(
+                "Material layer '{name}' weight painted: {} cells changed",
+                report.changed_cells
+            );
+        }
         "preview" => {
             if state.project.materials.is_empty() {
                 ensure_materials(&mut state.project);
@@ -5148,7 +5217,7 @@ fn materials_action(state: &mut State, input: &Value) -> Result<Value, String> {
         }
         other => {
             return Err(format!(
-                "unknown materials action '{other}' (choose status, auto, add, remove, move, mute, update or preview)"
+                "unknown materials action '{other}' (choose status, auto, add, remove, move, mute, update, blend, paint or preview)"
             ))
         }
     }
@@ -7373,6 +7442,40 @@ mod tests {
         let muted = out();
         assert_eq!(muted["materialsView"]["means"][3].as_f64().unwrap(), 0.0);
         assert_ne!(muted["materialsView"]["digest"], digest);
+        // Per-layer blend mode changes the digest and survives a project round trip.
+        send_json(json!({"action": "blend", "name": "rock", "blend": "multiply"}));
+        assert_eq!(tw_materials(), 0, "{}", message());
+        let blended = out();
+        assert_eq!(blended["materialsView"]["layers"][1]["blend"], "multiply");
+        assert_ne!(
+            blended["materialsView"]["digest"],
+            muted["materialsView"]["digest"]
+        );
+        let blend_digest = blended["materialsView"]["digest"].clone();
+        let encoded_blend =
+            with_state(|s| encode_project(&s.project).map_err(|e| e.to_string())).unwrap();
+        let loaded_blend = terrane_core::format::parse_project(&encoded_blend)
+            .map_err(|e| e.to_string())
+            .unwrap();
+        assert_eq!(loaded_blend.materials[1].blend, BlendMode::Multiply);
+        assert_eq!(
+            material_digest(
+                loaded_blend.splat.as_ref().unwrap(),
+                &loaded_blend.materials
+            ),
+            blend_digest.as_str().unwrap()
+        );
+        // Brush paint changes weights and is one undo step.
+        let undo_before = with_state(|s| Ok(s.undo.len())).unwrap();
+        send_json(
+            json!({"action": "paint", "name": "rock", "x": 0.5, "y": 0.5, "radius": 0.25, "strength": 0.9}),
+        );
+        assert_eq!(tw_materials(), 0, "{}", message());
+        let painted = out();
+        assert!(painted["materialsView"]["digest"] != blend_digest);
+        assert_eq!(with_state(|s| Ok(s.undo.len())).unwrap(), undo_before + 1);
+        // Put the stack back before the existing add/remove assertions.
+        send_json(json!({"action": "blend", "name": "rock", "blend": "normal"}));
         // Adding and removing layers updates both the stack and weight planes.
         send_json(json!({"action": "add", "name": "lava"}));
         assert_eq!(tw_materials(), 0, "{}", message());

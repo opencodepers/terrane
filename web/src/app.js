@@ -96,7 +96,7 @@ const state = {
   splatCfg: { material: "rock", fromMask: "", weight: 0.7, replace: false, previewPlane: false, newMaterial: "" },
   graphView: null,
   graphCfg: { addKind: "generator", from: "", to: "", selected: "" },
-  materialsCfg: { newName: "" },
+  materialsCfg: { newName: "", paintBrush: "", paintRadius: 0.08, paintStrength: 0.8 },
   materialsView: null,
   meshMax: 65536,
   exportMapKind: "shaded",
@@ -758,9 +758,17 @@ canvas.addEventListener("pointerdown", (ev) => {
   p.down = true;
   p.lastX = ev.clientX;
   p.lastY = ev.clientY;
+  const weightBrush = state.panel === "materials" && state.materialsCfg.paintBrush && ev.button === 0;
   const brushMode = state.panel === "brush" && ev.button === 0 && !ev.shiftKey;
-  if (brushMode) {
+  if (weightBrush) {
     p.painting = true;
+    p.weightBrush = true;
+    p.orbiting = false;
+    p.lastPaint = 0;
+    paintWeightAtEvent(ev);
+  } else if (brushMode) {
+    p.painting = true;
+    p.weightBrush = false;
     p.orbiting = false;
     p.lastPaint = 0;
     paintAtEvent(ev, true);
@@ -774,9 +782,10 @@ canvas.addEventListener("pointermove", (ev) => {
   if (!p.down) return;
   if (p.painting) {
     const now = performance.now();
-    if (now - p.lastPaint >= 55) {
+    if (now - p.lastPaint >= (p.weightBrush ? 120 : 55)) {
       p.lastPaint = now;
-      paintAtEvent(ev, false);
+      if (p.weightBrush) paintWeightAtEvent(ev);
+      else paintAtEvent(ev, false);
     }
     return;
   }
@@ -795,6 +804,7 @@ function endPointer(ev) {
   const p = state.pointer;
   p.down = false;
   p.painting = false;
+  p.weightBrush = false;
   p.orbiting = false;
   try { canvas.releasePointerCapture(ev.pointerId); } catch (e) {}
 }
@@ -2112,6 +2122,24 @@ function paintAtEvent(ev, begin) {
     .catch(() => {});
 }
 
+function paintWeightAtEvent(ev) {
+  let p = null;
+  if (state.view === "map") {
+    const rect = canvas.getBoundingClientRect();
+    p = {
+      x: Math.min(1, Math.max(0, (ev.clientX - rect.left) / Math.max(1, rect.width))),
+      y: Math.min(1, Math.max(0, (ev.clientY - rect.top) / Math.max(1, rect.height))),
+    };
+  } else {
+    p = pointerToTerrain(ev);
+  }
+  if (!p) return;
+  const name = state.materialsCfg.paintBrush;
+  state.paintChain = (state.paintChain || Promise.resolve())
+    .then(() => materialsCall({ action: "paint", name, x: p.x, y: p.y, radius: state.materialsCfg.paintRadius, strength: state.materialsCfg.paintStrength, preview: true }, "Painting material weight"))
+    .catch(() => {});
+}
+
 async function paintAtPoint(p, begin) {
   if (!state.ready) return;
   try {
@@ -2631,8 +2659,13 @@ function renderMaterialsPanel(body = $("panel-body")) {
     const rule = `slope ${l.slopeMinDeg}..${l.slopeMaxDeg}° · height ${Number(l.heightMin).toFixed(2)}..${Number(l.heightMax).toFixed(2)}`;
     return `<div class="s2-ListItem tw-mat-row" data-material-row="${esc(l.name)}">
       <div class="tw-mat-info">
-        <strong>${esc(l.name)}</strong>${l.muted ? " (muted)" : ""} · mean weight ${mean}
+        <strong>${esc(l.name)}</strong>${l.muted ? " (muted)" : ""} · mean weight ${mean} · blend ${esc(l.blend || "normal")}${c.paintBrush === l.name ? " · weight brush active" : ""}
         <div class="tw-mat-detail">colour ${l.colour.join(",")} · roughness ${Number(l.roughness).toFixed(2)} · ${rule}</div>
+        <div class="tw-btn-row">
+          <label class="s2-Field-label" for="mat-blend-${esc(l.name)}">Blend</label>
+          <select class="s2-Picker-input" id="mat-blend-${esc(l.name)}" data-mat-blend="${esc(l.name)}">${["normal", "multiply", "add", "screen", "overlay"].map((m) => `<option value="${m}"${(l.blend || "normal") === m ? " selected" : ""}>${m}</option>`).join("")}</select>
+          <button class="s2-Button s2-Button--secondary s2-Button--S" type="button" data-mat-paint="${esc(l.name)}">${c.paintBrush === l.name ? "Stop weight brush" : "Paint weight"}</button>
+        </div>
       </div>
       <div class="tw-btn-row">
         <button class="s2-Button s2-Button--secondary s2-Button--S" type="button" data-mat-action="up" data-mat-name="${esc(l.name)}"${i === 0 ? " disabled" : ""} aria-label="Move ${esc(l.name)} up">Move up</button>
@@ -2672,6 +2705,16 @@ function renderMaterialsPanel(body = $("panel-body")) {
     if (!name) { setMessage("Layer name must not be empty", true); return; }
     materialsCall({ action: "add", name, preview: true }, "Adding material layer").then(() => { c.newName = ""; if (state.panel === "materials") renderMaterialsPanel(); });
   });
+  for (const b of body.querySelectorAll("[data-mat-blend]")) {
+    b.addEventListener("change", () => materialsCall({ action: "blend", name: b.dataset.matBlend, blend: b.value, preview: true }, "Setting material blend mode"));
+  }
+  for (const b of body.querySelectorAll("[data-mat-paint]")) {
+    b.addEventListener("click", () => {
+      c.paintBrush = c.paintBrush === b.dataset.matPaint ? "" : b.dataset.matPaint;
+      if (c.paintBrush) setMessage(`Weight brush active for '${c.paintBrush}': drag on the terrain or map to paint its weight`);
+      renderMaterialsPanel();
+    });
+  }
   for (const b of body.querySelectorAll("[data-mat-action]")) {
     b.addEventListener("click", () => {
       const name = b.dataset.matName;
