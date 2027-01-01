@@ -1887,7 +1887,7 @@ function updateStatus() {
     $("status-grid").innerHTML = `grid <b>${s.width}×${s.height}</b> (${Number(s.cells).toLocaleString("en-US")} cells)`;
     $("status-backend").innerHTML = `renderer <b>${esc(state.backend)}</b>`;
     const res = state.lastExportBytes ? ` · last export buffer ${mibOf(state.lastExportBytes)} resident` : "";
-    $("status-limits").innerHTML = `limits: grid 64–4096 (8192 refused by the 1,024 MiB resident plan; the last export buffer counts toward it${res}) · hydraulic + thermal erosion only (hydraulic waves report real progress) · core calls run in a Web Worker · undo ${s.undoLimit} steps · named local save slots in IndexedDB (512 MiB budget each, separate snapshots) with folders and tags + part-based .tses export/import (v3 header keeps slot name, folder and tags; 512 MiB budget; reads old v1/v2 files) · rivers and roads with carved-river and road masks · masks and splat maps (browser session) · no materials or node graph in the browser`;
+    $("status-limits").innerHTML = `limits: grid 64–4096 (8192 refused by the 1,024 MiB resident plan; the last export buffer counts toward it${res}) · hydraulic + thermal erosion only (hydraulic waves report real progress) · core calls run in a Web Worker · undo ${s.undoLimit} steps · named local save slots in IndexedDB (512 MiB budget each, separate snapshots) with folders and tags + part-based .tses export/import (v3 header keeps slot name, folder and tags; 512 MiB budget; reads old v1/v2 files) · rivers, roads and pads with carved masks and pad flattening · mesh objects with CSG · masks and splat maps (browser session) · no materials or node graph in the browser`;
   } else {
     $("status-grid").textContent = "grid —";
     $("status-backend").innerHTML = `renderer <b>${esc(state.backend)}</b>`;
@@ -2422,7 +2422,7 @@ function renderMasksPanel() {
   body.innerHTML = `
     <div class="tw-section">
       <div class="s2-Section-header"><span data-icon="table"></span> Mask layers</div>
-      <p class="s2-Section-note">Mask layers come from <code>terrane-core</code>'s <code>MaskGenerator</code> (slope, height, curvature, flow, wetness, noise, painted, protect) and <code>apply_mask_op_sized</code> (invert, blur, erode, dilate, levels, combine). The protect generator marks the stored river and road corridors (plus margin and feather); a painted layer named <code>protect</code> protects its cells when Protect is on in the Erosion panel. Previews draw in the Map view. Every allocation is priced against the 1,024 MiB resident budget before it happens, including the last export buffer.</p>
+      <p class="s2-Section-note">Mask layers come from <code>terrane-core</code>'s <code>MaskGenerator</code> (slope, height, curvature, flow, wetness, noise, painted, protect) and <code>apply_mask_op_sized</code> (invert, blur, erode, dilate, levels, combine). The protect generator marks the stored river and road corridors (plus margin and feather); pads and a painted layer named <code>protect</code> join the project protect mask used by Protect in the Erosion panel. Previews draw in the Map view. Every allocation is priced against the 1,024 MiB resident budget before it happens, including the last export buffer.</p>
       ${rowSelect("mask-active", "Active mask", c.active, maskOptions, `${names.length} layer${names.length === 1 ? "" : "s"}`)}
       <div class="tw-btn-row">
         <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-mask-preview" type="button"><span data-icon="image"></span> Preview mask</button>
@@ -2574,7 +2574,7 @@ const PANEL_META = {
   generate: { title: "Generate", icon: "image", chip: "terrane-core" },
   erosion: { title: "Erosion", icon: "zap", chip: "hydraulic + thermal" },
   brush: { title: "Brush", icon: "gear", chip: "paint height" },
-  paths: { title: "Rivers and roads", icon: "code", chip: "paths · masks" },
+  paths: { title: "Rivers, roads and pads", icon: "code", chip: "paths · pads · masks" },
   objects: { title: "Objects and CSG", icon: "file-binary", chip: "core CSG" },
   views: { title: "Views and maps", icon: "table", chip: "WebGL" },
   masks: { title: "Masks and splat", icon: "table", chip: "masks · splat PNG8" },
@@ -3258,7 +3258,7 @@ function renderPanel() {
       </div>
       <div class="tw-section">
         <div class="s2-Section-header"><span data-icon="file-binary"></span> Project</div>
-        <p class="s2-Section-note">The <code>.terrane</code> file is encoded by the repository's project writer (schema v2, envelope 7) and opens in the desktop app. It holds the heightfield, erosion maps, river and road paths, carved-river and road masks, browser mask layers and splat weights; materials, graph and textures are desktop only; mesh objects are saved in the project.</p>
+        <p class="s2-Section-note">The <code>.terrane</code> file is encoded by the repository's project writer (schema v2, envelope 7) and opens in the desktop app. It holds the heightfield, erosion maps, river and road paths, pads, carved-river and road masks, mesh objects, browser mask layers and splat weights; materials, graph and textures are desktop only.</p>
         <div class="tw-btn-row">
           <button class="s2-Button s2-Button--primary s2-Button--S" id="btn-save-project" type="button"><span data-icon="download"></span> Save .terrane</button>
           <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-open-project" type="button"><span data-icon="upload"></span> Open .terrane</button>
@@ -3340,7 +3340,7 @@ function selectPanel(name) {
     : name === "masks"
       ? "Mask and splat previews show in Map view · Preview mask redraws"
     : name === "paths"
-      ? "Click to add a point · drag a point to move · click a point then Delete point · right-drag to orbit"
+      ? "Click to add a point or pad · drag to move · select then Delete · right-drag to orbit"
       : "Drag to orbit · wheel to zoom · double-click to reset camera";
   if (name === "paths") pathsScheduleOverlay();
   else if (state.mapMask) { state.mapMask = null; if (state.view === "map") refreshMap(); }
@@ -3357,7 +3357,7 @@ const LAYER_META = {
   generate: { title: "Generate", icon: "image", line1: "Presets and custom generators", line2: "fBm, ridged, billow, warp" },
   erosion: { title: "Erosion", icon: "zap", line1: "Hydraulic + thermal droplets", line2: "erosion, flow, sediment maps" },
   brush: { title: "Brush", icon: "gear", line1: "Paint height: raise, smooth", line2: "lower, flatten · undoable" },
-  paths: { title: "Rivers and roads", icon: "code", line1: "Click, drag and delete paths", line2: "carve · river and road masks" },
+  paths: { title: "Rivers, roads and pads", icon: "code", line1: "Click, drag and delete paths", line2: "carve · flatten pads · protect" },
   objects: { title: "Objects and CSG", icon: "file-binary", line1: "Box, cylinder, cone objects", line2: "terrain CSG · mesh CSG" },
   views: { title: "Views and maps", icon: "table", line1: "Terrain, Map and Mesh views", line2: "nine map layers · WebGL 2" },
   masks: { title: "Masks and splat", icon: "table", line1: "Mask generators, ops, splat", line2: "8-bit PNG splat export" },
@@ -3370,7 +3370,7 @@ function layerDetail(panel) {
   if (panel === "generate") return s ? `${g.preset === "custom" ? g.kind : g.preset} · ${s.width}×${s.height} · seed ${s.seed}` : LAYER_META.generate.line2;
   if (panel === "erosion") return s && s.hasMaps ? `maps ready · max ${Number(s.maxErosion).toFixed(3)}` : LAYER_META.erosion.line2;
   if (panel === "brush") return state.lastBrush ? `${state.lastBrush.tool} · ${state.lastBrush.changed_cells} cells changed` : LAYER_META.brush.line2;
-  if (panel === "paths") { const p = pathsStatus(); return `${p.rivers.length} river(s) · ${p.roads.length} road(s)`; }
+  if (panel === "paths") { const p = pathsStatus(); return `${p.rivers.length} river(s) · ${p.roads.length} road(s) · ${p.pads.length} pad(s)`; }
   if (panel === "objects") { const p = objectsStatus(); return `${p.count} object(s)${p.report ? " · CSG done" : ""}`; }
   if (panel === "views") return `view: ${state.view}${state.view === "map" ? " · " + state.mapKind : ""}`;
   if (panel === "masks") return state.aux.masks.length ? `${state.aux.masks.length} masks · splat ${state.aux.splat ? state.aux.splat.materials.length + " materials" : "not initialized"}` : LAYER_META.masks.line2;
@@ -3838,7 +3838,7 @@ function buildStatusBody() {
       <li><strong>Off the main thread:</strong> every <code>terrane-core</code> call runs in a Web Worker, so the page keeps responding during long erosion runs. Hydraulic erosion runs wave by wave through the core's <code>HydraulicErosion</code> API, and the busy label shows the droplets and waves the core has really finished plus the elapsed time.</li>
       <li><strong>Erosion:</strong> hydraulic erosion (droplets, capacity, erosion and deposition rates, inertia, gravity, evaporation, min slope, brush radius, max steps, wave size, seed) and thermal erosion (talus angle, iterations, rate). Erosion maps are stored and shown in the Map view.</li>
       <li><strong>Brush:</strong> raise, lower, smooth, flatten and erode with radius and strength, painted by dragging on the Terrain or Map view; undo and redo. The erode brush runs a deterministic local erosion simulation and writes the terrain height layer plus the erosion and deposition maps; each drag is one undo step in the same history stack as path edits.</li>
-      <li><strong>Rivers and roads:</strong> polyline paths edited on the viewport (click to add a point, drag a point to move it, select and delete a point, delete the path). Rivers take width, depth, bed slope, meander noise, meander frequency and bank falloff; roads take width, shoulder, cut/fill mode, max cut slope, max fill slope and crown. Carving runs <code>terrane-core</code> <code>carve_rivers</code> / <code>carve_roads</code> as one undoable edit and stores the carved-river and road masks, shown in the Map view. Paths and parameters are saved in the <code>.terrane</code> project and restored on open.</li>
+      <li><strong>Rivers, roads and pads:</strong> polyline paths edited on the viewport (click to add a point, drag a point to move it, select and delete a point, delete the path). Rivers take width, depth, bed slope, meander noise, meander frequency and bank falloff; roads take width, shoulder, cut/fill mode, max cut slope, max fill slope and crown. Carving runs <code>terrane-core</code> <code>carve_rivers</code> / <code>carve_roads</code> as one undoable edit and stores the carved-river and road masks, shown in the Map view. Pads (switch Edit paths to Pads) are placed with a viewport click, dragged to move, edited for radius, falloff and target height, or removed; <code>flatten_pads</code> levels each pad into the terrain as one undo step and pads are stored in <code>project.pads</code> for the project protect mask. Paths, pads and parameters are saved in the <code>.terrane</code> project and <code>.tses</code> sessions and restored on open.</li>
       <li><strong>Views:</strong> lit 3D terrain mesh, 3D wireframe mesh, and 2D map layers (shaded, height, normal, colour, flow, sediment, erosion, deposition, wetness) in WebGL 2, with a WebGL 1 fallback (<code>?gl=1</code>).</li>
       <li><strong>Export:</strong> PNG map from <code>terrane-core</code>, 16-bit grayscale PNG and uncompressed half-float OpenEXR of the height and erosion maps (also flow, deposition, wetness, sediment and shaded), 16-bit TIFF and GeoTIFF (<code>raster_bytes_with_georef</code> with <code>GeoRef::from_heightfield</code> for height, shaded, colour and normal maps), PNG viewport snapshot, OBJ, binary STL, glTF and GLB meshes, <code>.terrane</code> project save (schema v2) and open.</li>
       <li><strong>Import:</strong> heightfield import from a 16-bit or 8-bit grayscale PNG, uncompressed single-channel OpenEXR (half or float), uncompressed single-channel TIFF or GeoTIFF (16-bit unsigned or 32-bit float) and RAW (raw16/raw32 with width and height) through the Generate panel; the grid must be 64–4096 per side and the import is priced against the resident memory plan (including the last export buffer) before the terrain is replaced. OBJ and binary or ASCII STL meshes import through the Export panel (<code>parse_obj</code>/<code>parse_stl</code> and <code>validate_objects</code>) as placed objects in <code>project.objects</code>, one undo step, with clear refusals for empty, malformed, too-large or unsupported files.</li>
@@ -3850,8 +3850,8 @@ function buildStatusBody() {
     <h3>Missing against the desktop app</h3>
     <ul>
       <li>wgpu offscreen renderer (colour render with materials and objects) and the tile render farm.</li>
-      <li>Node graph editor, material layers, colour/albedo stack, textures, pads and protect masks.</li>
-      <li>Extended erosion processes (fluvial, coastal, wind, glacial, snow, debris), stratification hardness, erosion protection and WASM plugins.</li>
+      <li>Node graph editor, material layers, colour/albedo stack, textures and painted protect mask layers.</li>
+      <li>WASM plugins.</li>
       <li>Still-image render and multi-channel EXR export; glTF import; native file dialogs. Heightfield import covers grayscale PNG, uncompressed EXR, uncompressed single-channel TIFF/GeoTIFF and RAW (raw16/raw32 with width and height); raster export covers 16-bit TIFF/GeoTIFF of height, shaded, colour and normal maps, and OBJ/STL import covers placed mesh objects.</li>
       <li>8192 grid: the browser ceiling is 4096×4096 with 1 undo step (memory plan in <code>web/README.md</code>; 8192×8192 needs about 3,200 MiB and is refused by the plan with a clear message under the 1,024 MiB resident ceiling). One Web Worker runs the core, with no shared-memory threads.</li>
       <li>Local saves synced between browsers or devices: folders, tags, search and filter work over the named slots in this browser profile, with <code>.tses</code> export/import for moving a session; slots, folders and tags stay in one browser profile. Importing a bad file shows an error and keeps the current terrain.</li>
