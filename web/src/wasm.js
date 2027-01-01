@@ -264,6 +264,12 @@ export async function loadEngine(url) {
       }
       return meta;
     },
+    // One-action texture set: ZIP with height/normal/AO/splat-or-mask and manifest.
+    exportSet() {
+      writeInput("{}");
+      call(ex.tw_export_set());
+      return outputBytes();
+    },
     // 8-bit PNG splat export: { kind: "preview" } or { kind: "plane", material }.
     exportSplat(spec) {
       writeInput(JSON.stringify(spec));

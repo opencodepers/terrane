@@ -3560,6 +3560,13 @@ function renderPanel() {
         </div>
       </div>
       <div class="tw-section">
+        <div class="s2-Section-header"><span data-icon="download"></span> Game engine texture set</div>
+        <p class="s2-Section-note">One action exports a ZIP with <code>height.png</code> (16-bit normalized height), <code>normal.png</code> (tangent-space RGB8), <code>ao.png</code> (horizon ambient occlusion, 8-bit) and <code>splat.png</code> when a splat map exists (or the first mask layer as <code>mask-&lt;name&gt;.png</code>), plus <code>manifest.json</code> naming every file, its byte size and its units. The existing single-file exports below are unchanged.</p>
+        <div class="tw-btn-row">
+          <button class="s2-Button s2-Button--primary s2-Button--S" id="btn-export-set" type="button"><span data-icon="download"></span> Download texture set ZIP</button>
+        </div>
+      </div>
+      <div class="tw-section">
         <div class="s2-Section-header"><span data-icon="file-binary"></span> Heightfield and erosion: 16-bit PNG or EXR</div>
         <p class="s2-Section-note">Height and erosion maps written by <code>terrane-core</code> as 16-bit grayscale PNG (big-endian samples, 0 to 65535) or uncompressed half-float OpenEXR. Height is in height units; erosion is normalised to its 99.5th percentile. Erosion export needs erosion first (run Erosion, then export). A heightmap exported here imports back through <strong>Import heightmap</strong> in the Generate panel (PNG16 or single-channel EXR, grid 64–4096, resident plan checked before the terrain is replaced).</p>
         <div class="s2-Field-row tw-row-toggle"><label for="export-bake-layers">Bake mask and splat layers into the height export</label><input class="s2-Switch" type="checkbox" id="export-bake-layers"${state.exportBakeLayers ? " checked" : ""}></div>
@@ -3652,6 +3659,7 @@ function renderPanel() {
     updatePersistUi();
     $("export-map-kind").addEventListener("change", (ev) => { state.exportMapKind = ev.target.value; });
     $("export-mesh-max").addEventListener("change", (ev) => { state.meshMax = Number(ev.target.value); });
+    $("btn-export-set").addEventListener("click", () => exportTextureSet());
     $("btn-export-png").addEventListener("click", () => exportPngMap(state.exportMapKind));
     $("btn-export-view").addEventListener("click", () => exportPngView());
     $("export-bake-layers").addEventListener("change", (ev) => { state.exportBakeLayers = ev.target.checked; });
@@ -3978,6 +3986,25 @@ function download(name, blob) {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+async function exportTextureSet() {
+  if (!state.ready) { setMessage("Generate terrain first", true); return; }
+  setBusy("Building texture set…");
+  await new Promise((r) => setTimeout(r, 20));
+  try {
+    const t0 = performance.now();
+    const bytes = await state.engine.exportSet({});
+    state.lastMs = performance.now() - t0;
+    state.lastExportBytes = bytes.length;
+    const name = `terrane-texture-set-${state.gridW}x${state.gridH}.zip`;
+    download(name, new Blob([bytes], { type: "application/zip" }));
+    setMessage(`Texture set exported: ${name} (${bytes.length.toLocaleString("en-US")} bytes, ${state.lastMs.toFixed(0)} ms)`);
+  } catch (err) {
+    setMessage(String((err && err.message) || err), true);
+  } finally {
+    setBusy(null);
+  }
 }
 
 async function exportPngMap(kind) {

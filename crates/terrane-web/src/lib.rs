@@ -5256,6 +5256,210 @@ pub extern "C" fn tw_splat() -> u32 {
     finish_json(r)
 }
 
+fn crc32_bytes(data: &[u8]) -> u32 {
+    let mut crc = 0xffff_ffffu32;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xedb8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
+fn zip_store(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for (name, data) in entries {
+        let offset = out.len() as u32;
+        let crc = crc32_bytes(data);
+        let n = name.as_bytes();
+        out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0x21u16.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(n.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(n);
+        out.extend_from_slice(data);
+        central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0x21u16.to_le_bytes());
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        central.extend_from_slice(&(n.len() as u16).to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u32.to_le_bytes());
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(n);
+    }
+    let cd_offset = out.len() as u32;
+    out.extend_from_slice(&central);
+    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(central.len() as u32).to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+/// Simple deterministic ambient occlusion from the terrain horizon in eight
+/// directions. 255 = open sky, 0 = fully occluded by nearby terrain.
+fn ao_bytes(hf: &Heightfield) -> Vec<u8> {
+    let w = hf.width;
+    let h = hf.height;
+    let dx = hf.meta.world_size_m / (w.saturating_sub(1).max(1)) as f32;
+    let dz = hf.meta.world_size_m / (h.saturating_sub(1).max(1)) as f32;
+    let hs = hf.meta.height_scale_m;
+    let dirs: [(i32, i32); 8] = [
+        (1, 0),
+        (-1, 0),
+        (0, 1),
+        (0, -1),
+        (1, 1),
+        (-1, 1),
+        (1, -1),
+        (-1, -1),
+    ];
+    let steps = [1usize, 2, 4, 8, 16];
+    let mut out = vec![0u8; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let c = hf.get(x, y);
+            let mut sum = 0.0f32;
+            for (dy, dxs) in dirs {
+                let mut max_tan = 0.0f32;
+                for &st in &steps {
+                    let sx = (x as i32 + dxs * st as i32).clamp(0, w as i32 - 1) as usize;
+                    let sy = (y as i32 + dy * st as i32).clamp(0, h as i32 - 1) as usize;
+                    let dist =
+                        st as f32 * ((dx * dxs as f32).powi(2) + (dz * dy as f32).powi(2)).sqrt();
+                    let rise = (hf.get(sx, sy) - c) * hs;
+                    if rise > 0.0 && dist > 1e-6 {
+                        max_tan = max_tan.max(rise / dist);
+                    }
+                }
+                sum += max_tan.atan() / std::f32::consts::FRAC_PI_2;
+            }
+            let ao = (1.0 - (sum / 8.0) * 0.85).clamp(0.0, 1.0);
+            out[y * w + x] = (ao * 255.0).round() as u8;
+        }
+    }
+    out
+}
+
+/// Export a game-engine texture set as one stored ZIP archive with a manifest:
+/// height.png (16-bit), normal.png (RGB8), ao.png (8-bit), plus splat.png when
+/// the project has a splat map or the first mask layer as mask-<name>.png.
+fn export_set(state: &mut State, _input: &Value) -> Result<(), String> {
+    if !state.ready {
+        return Err("no terrain yet: generate one first".to_string());
+    }
+    let hf = state.height();
+    let w = hf.width;
+    let h = hf.height;
+    let cells = w * h;
+    guard_aux_bytes(state, cells * 16, "texture set export")?;
+    let height_png = {
+        let data = maps::map_gray16(hf, maps::MapKind::Height)
+            .map_err(|e| format!("height map error: {e}"))?;
+        maps::encode_gray16_be_png(w, h, &data).map_err(|e| format!("height PNG error: {e}"))?
+    };
+    let normal_png = {
+        let rgb = maps::normal_map(hf, 1.0).map_err(|e| format!("normal map error: {e}"))?;
+        maps::encode_rgb8_png(w, h, &rgb).map_err(|e| format!("normal PNG error: {e}"))?
+    };
+    let ao_png = {
+        let ao = ao_bytes(hf);
+        maps::encode_gray8_png(w, h, &ao).map_err(|e| format!("AO PNG error: {e}"))?
+    };
+    let mut entries: Vec<(String, Vec<u8>)> = vec![
+        ("height.png".to_string(), height_png),
+        ("normal.png".to_string(), normal_png),
+        ("ao.png".to_string(), ao_png),
+    ];
+    let mut files = vec![
+        json!({"name": "height.png", "format": "png16", "bytes": entries[0].1.len(), "units": "normalized height 0..1 (16-bit big-endian grayscale PNG, value/65535; multiply by heightScaleM for metres)"}),
+        json!({"name": "normal.png", "format": "png8_rgb", "bytes": entries[1].1.len(), "units": "tangent-space normal (RGB8 PNG, xyz = rgb/255*2-1, +Y up, strength 1.0)"}),
+        json!({"name": "ao.png", "format": "png8_gray", "bytes": entries[2].1.len(), "units": "ambient occlusion 0..1 (8-bit grayscale PNG, 255 = open sky, 0 = occluded)"}),
+    ];
+    if let Some(splat) = state.project.splat.as_ref() {
+        let rgb = splat
+            .preview_rgb(cells)
+            .map_err(|e| format!("splat preview error: {e}"))?;
+        let png = maps::encode_rgb8_png(w, h, &rgb).map_err(|e| format!("splat PNG error: {e}"))?;
+        files.push(json!({"name": "splat.png", "format": "png8_rgb", "bytes": png.len(), "units": "splat material weights (RGB8 PNG preview, channels/255 = normalized weights)"}));
+        entries.push(("splat.png".to_string(), png));
+    } else if let Some(mask) = state.project.masks.first() {
+        let mask_u8: Vec<u8> = mask
+            .data
+            .iter()
+            .map(|&v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
+            .collect();
+        let png =
+            maps::encode_gray8_png(w, h, &mask_u8).map_err(|e| format!("mask PNG error: {e}"))?;
+        let name = format!("mask-{}.png", mask.name);
+        files.push(json!({"name": name, "format": "png8_gray", "bytes": png.len(), "units": "mask value 0..1 (8-bit grayscale PNG, value/255)"}));
+        entries.push((name, png));
+    } else {
+        return Err("texture set export needs a splat map or a mask layer first: it always writes height, normal and AO plus one splat or mask texture".to_string());
+    }
+    let manifest = json!({
+        "format": "terrane-texture-set",
+        "version": 1,
+        "grid": [w, h],
+        "worldSizeM": hf.meta.world_size_m,
+        "heightScaleM": hf.meta.height_scale_m,
+        "generator": "terrane-core",
+        "files": files,
+    });
+    let manifest_bytes = serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
+    entries.push(("manifest.json".to_string(), manifest_bytes));
+    let zip = zip_store(&entries);
+    state.output = zip;
+    state.last_export_bytes = state.output.len();
+    state.message = format!(
+        "Texture set exported: {} files in one ZIP ({}x{}, {} bytes)",
+        files.len(),
+        w,
+        h,
+        state.output.len()
+    );
+    Ok(())
+}
+
+#[no_mangle]
+pub extern "C" fn tw_export_set() -> u32 {
+    match with_state(|s| {
+        let input = read_input(s)?;
+        export_set(s, &input)?;
+        Ok(())
+    }) {
+        Some(()) => 0,
+        None => 1,
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn tw_export_splat() -> u32 {
     match with_state(|s| {
@@ -7362,6 +7566,64 @@ mod tests {
                 .count(),
             0
         );
+    }
+
+    #[test]
+    fn export_set_writes_zip_with_manifest_sizes_and_units() {
+        let _guard = lock_tests();
+        send(r#"{"preset":"alpine","size":64,"seed":7,"name":"SetExport"}"#);
+        assert_eq!(tw_new(), 0, "{}", message());
+        // Without a splat map or mask the set is refused clearly.
+        send_json(json!({}));
+        assert_eq!(tw_export_set(), 1);
+        assert!(
+            message().contains("needs a splat map or a mask layer"),
+            "{}",
+            message()
+        );
+        // Create a splat map and export the complete set in one ZIP.
+        send_json(json!({"action":"init","materials":["grass","rock","sand","snow"]}));
+        assert_eq!(tw_splat(), 0, "{}", message());
+        send_json(json!({}));
+        assert_eq!(tw_export_set(), 0, "{}", message());
+        let zip = with_state(|s| Ok(s.output.clone())).unwrap();
+        assert_eq!(&zip[..4], b"PK\x03\x04");
+        let mut entries: std::collections::HashMap<String, Vec<u8>> =
+            std::collections::HashMap::new();
+        let mut pos = 0usize;
+        while pos + 30 <= zip.len() && zip[pos..pos + 4] == [0x50, 0x4b, 0x03, 0x04] {
+            let crc = u32::from_le_bytes(zip[pos + 14..pos + 18].try_into().unwrap());
+            let size = u32::from_le_bytes(zip[pos + 18..pos + 22].try_into().unwrap()) as usize;
+            let nlen = u16::from_le_bytes(zip[pos + 26..pos + 28].try_into().unwrap()) as usize;
+            let elen = u16::from_le_bytes(zip[pos + 28..pos + 30].try_into().unwrap()) as usize;
+            let name = String::from_utf8(zip[pos + 30..pos + 30 + nlen].to_vec()).unwrap();
+            let start = pos + 30 + nlen + elen;
+            let data = zip[start..start + size].to_vec();
+            assert_eq!(crc32_bytes(&data), crc, "crc {name}");
+            entries.insert(name, data);
+            pos = start + size;
+        }
+        for name in [
+            "height.png",
+            "normal.png",
+            "ao.png",
+            "splat.png",
+            "manifest.json",
+        ] {
+            assert!(entries.contains_key(name), "missing {name}");
+        }
+        let manifest: Value = serde_json::from_slice(&entries["manifest.json"]).unwrap();
+        assert_eq!(manifest["format"], "terrane-texture-set");
+        let files = manifest["files"].as_array().unwrap();
+        assert_eq!(files.len(), 4);
+        for f in files {
+            let name = f["name"].as_str().unwrap();
+            assert_eq!(f["bytes"].as_u64().unwrap() as usize, entries[name].len());
+            assert!(entries[name].starts_with(&[0x89, b'P', b'N', b'G']));
+            assert!(f["units"].as_str().unwrap().len() > 8);
+        }
+        assert!(manifest["grid"][0] == 64 && manifest["grid"][1] == 64);
+        assert!(message().contains("Texture set exported"));
     }
 
     #[test]
