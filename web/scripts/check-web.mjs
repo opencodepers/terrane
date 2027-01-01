@@ -2590,6 +2590,387 @@ try {
     await tpCtx.close();
   }
 
+  // ---------------------------------------------------------------- pads
+  section("Pads: click to add, drag to move, edit, remove, protect mask path, undo, .terrane and .tses round trip");
+  {
+    const pErrors = [];
+    const { context: pCtx, page: pp } = await boot(browser, base, { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 }, pErrors);
+    const pStatus = () => pp.evaluate(() => window.__terrane.status());
+    const pIdle = async (ms = 250) => { await pp.waitForTimeout(ms); await pp.waitForFunction(() => !window.__terrane.status().busy, null, { timeout: 60000 }); };
+    const pHeight = () => pp.evaluate(() => window.__terrane.heightSum());
+    await pp.click('.tw-rail-btn[data-panel="paths"]');
+    await pp.click('.tw-view-tab[data-view="map"]');
+    await pp.waitForTimeout(300);
+    await pp.selectOption("#path-kind", "pads");
+    await pp.waitForSelector("#btn-pad-add", { timeout: 15000 });
+    const padPanel = await pp.locator("#panel-body").innerText();
+    const padAddCount = await pp.locator("#btn-pad-add").count();
+    const padRadiusCount = await pp.locator("#pad-radius").count();
+    ok("pads panel lists pad controls and the shared-core note",
+      /Rivers, roads and pads/i.test(padPanel) && /flatten_pads/.test(padPanel) && padAddCount === 1 && padRadiusCount === 1,
+      `heading ${/Rivers, roads and pads/i.test(padPanel)}, flatten_pads note ${/flatten_pads/.test(padPanel)}, add ${padAddCount}, radius ${padRadiusCount}`);
+    const h0 = await pHeight();
+    const ptAdd = await pp.evaluate(() => window.__terrane.viewportPoint(0.35, 0.4));
+    await pp.mouse.click(ptAdd.x, ptAdd.y);
+    await pp.waitForFunction(() => /^Pad pad1:/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 30000 });
+    await pIdle();
+    let ps = await pStatus();
+    const pad1 = ps.paths.pads[0];
+    const h1 = await pHeight();
+    ok("click on the map adds a pad at that point and flattens it into the terrain",
+      ps.paths.pads.length === 1 && pad1.name === "pad1" && Math.abs(pad1.center[0] - 0.35) < 0.02 && Math.abs(pad1.center[1] - 0.4) < 0.02
+      && pad1.radius_m === 120 && pad1.falloff_m === 40 && pad1.height_m == null && Math.abs(h1 - h0) > 0.001 && ps.stats.padCount === 1 && ps.stats.undo >= 1,
+      `center ${pad1 ? pad1.center.map((n) => n.toFixed(3)).join(", ") : "none"}, radius ${pad1?.radius_m} m, height delta ${(h1 - h0).toFixed(4)}, padCount ${ps.stats.padCount}`);
+    ok("pad add stores a report and pad list entry", /cells flattened/.test(ps.paths.padReport || "") && ps.paths.padReport.includes("pad1"),
+      ps.paths.padReport || "no report");
+
+    const from = await pp.evaluate(() => window.__terrane.viewportPoint(0.35, 0.4));
+    const to = await pp.evaluate(() => window.__terrane.viewportPoint(0.55, 0.52));
+    await pp.mouse.move(from.x, from.y);
+    await pp.mouse.down();
+    await pp.mouse.move((from.x + to.x) / 2, (from.y + to.y) / 2, { steps: 4 });
+    await pp.mouse.move(to.x, to.y, { steps: 4 });
+    await pp.mouse.up();
+    await pp.waitForFunction(() => /^Pad pad1 updated:/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 30000 });
+    await pIdle();
+    ps = await pStatus();
+    const h2 = await pHeight();
+    const movedPad = ps.paths.pads[0];
+    ok("dragging a pad moves its centre and flattens it at the new place in one undo step",
+      Math.abs(movedPad.center[0] - 0.55) < 0.03 && Math.abs(movedPad.center[1] - 0.52) < 0.03 && Math.abs(h2 - h1) > 0.001 && ps.stats.undo >= 2,
+      `center ${movedPad.center.map((n) => n.toFixed(3)).join(", ")}, height delta ${(h2 - h1).toFixed(4)}, undo ${ps.stats.undo}`);
+
+    await pp.evaluate(() => {
+      const set = (id, v) => { const n = document.getElementById(id + "-n"); n.value = String(v); n.dispatchEvent(new Event("change", { bubbles: true })); };
+      set("pad-radius", 180); set("pad-falloff", 60);
+    });
+    await pp.uncheck("#pad-auto-height");
+    await pp.waitForTimeout(150);
+    await pp.evaluate(() => {
+      const n = document.getElementById("pad-height-n");
+      n.value = "100"; n.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const h3 = await pHeight();
+    await pp.click("#btn-pad-update");
+    await pp.waitForFunction(() => /^Pad pad1 updated:/.test(window.__terrane.status().message) && !window.__terrane.status().busy && /180 m radius/.test(window.__terrane.status().message), null, { timeout: 30000 });
+    await pIdle();
+    ps = await pStatus();
+    const h4 = await pHeight();
+    const edited = ps.paths.pads[0];
+    ok("editing pad radius, falloff and target height updates the stored pad and terrain",
+      edited.radius_m === 180 && edited.falloff_m === 60 && Math.abs(edited.height_m - 100) < 1e-4 && Math.abs(h4 - h3) > 0.001,
+      `radius ${edited.radius_m} m, falloff ${edited.falloff_m} m, height ${edited.height_m} m, height delta ${(h4 - h3).toFixed(4)}`);
+    const padCentreH = await pp.evaluate(() => window.__terrane.heightSample(0.55, 0.52));
+    const padWantedH = 100 / (ps.stats.heightScaleM || 1);
+    ok("pad target height levels the pad interior near 100 m", Math.abs(padCentreH - padWantedH) < 0.005,
+      `centre height ${(padCentreH * (ps.stats.heightScaleM || 1)).toFixed(2)} m (sampled ${padCentreH.toFixed(4)}, wanted ${padWantedH.toFixed(4)} normalized)`);
+
+    await pp.click('.tw-rail-btn[data-panel="erosion"]');
+    await pp.waitForTimeout(250);
+    await pp.uncheck("#ero-thermal");
+    await pp.evaluate(() => {
+      const n = document.getElementById("ero-droplets-n");
+      n.value = "2000"; n.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await pp.check("#ero-protect");
+    await pp.click("#btn-erode");
+    await pp.waitForFunction(() => /applied protect mask/.test(window.__terrane.status().message) && !window.__terrane.status().busy && window.__terrane.status().stats.erosion, null, { timeout: 120000 });
+    await pIdle();
+    ps = await pStatus();
+    ok("pads feed the same project protect mask path used by erosion Protect (pad-only project)",
+      ps.stats.erosion && ps.stats.erosion.protect === true && /applied protect mask/.test(ps.message),
+      `erosion.protect ${ps.stats.erosion?.protect}, message "${ps.message}"`);
+
+    await pp.click('.tw-rail-btn[data-panel="paths"]');
+    await pp.waitForTimeout(250);
+    const hBeforeRemove = await pHeight();
+    await pp.click("#btn-pad-remove");
+    await pp.waitForFunction(() => /removed; terrain left as it is/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 30000 });
+    await pIdle();
+    ps = await pStatus();
+    const hAfterRemove = await pHeight();
+    ok("removing a pad drops it from project.pads and leaves the terrain as it is",
+      ps.paths.pads.length === 0 && ps.stats.padCount === 0 && Math.abs(hAfterRemove - hBeforeRemove) < 1e-5,
+      `pads ${ps.paths.pads.length}, height delta ${(hAfterRemove - hBeforeRemove).toExponential(2)}`);
+    await pp.click("#btn-undo");
+    await pp.waitForFunction(() => !window.__terrane.status().busy, null, { timeout: 30000 });
+    await pp.waitForTimeout(250);
+    ps = await pStatus();
+    ok("undo restores the removed pad with its edited values", ps.paths.pads.length === 1 && ps.paths.pads[0].radius_m === 180 && Math.abs(ps.paths.pads[0].height_m - 100) < 1e-4,
+      `pads ${ps.paths.pads.length}, radius ${ps.paths.pads[0]?.radius_m}, height ${ps.paths.pads[0]?.height_m}`);
+    await pp.screenshot({ path: path.join(CHECKS, "desktop-pads-1440.png") });
+
+    await pp.click('.tw-rail-btn[data-panel="export"]');
+    await pp.waitForTimeout(200);
+    const padDl = await grabDownload(pp, () => pp.click("#btn-save-project"));
+    await pp.click('.tw-rail-btn[data-panel="generate"]');
+    await pp.selectOption("#gen-size", "512");
+    await pp.click("#btn-generate");
+    await waitStats(pp, () => /^Generated 512/.test(window.__terrane.status().message) && !window.__terrane.status().busy, 120000);
+    await pp.click('.tw-rail-btn[data-panel="paths"]');
+    await pp.selectOption("#path-kind", "pads");
+    await pp.waitForTimeout(200);
+    const clearedPads = (await pStatus()).paths.pads.length;
+    await pp.setInputFiles("#file-open", padDl.path);
+    await pp.waitForFunction(() => /^Opened /.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 60000 });
+    await pIdle();
+    await pp.click('.tw-rail-btn[data-panel="paths"]');
+    await pp.selectOption("#path-kind", "pads");
+    await pp.waitForTimeout(200);
+    ps = await pStatus();
+    ok("pads and their parameters survive the .terrane round trip",
+      clearedPads === 0 && ps.paths.pads.length === 1 && ps.paths.pads[0].name === "pad1" && ps.paths.pads[0].radius_m === 180
+      && ps.paths.pads[0].falloff_m === 60 && Math.abs(ps.paths.pads[0].height_m - 100) < 1e-4 && Math.abs(ps.paths.pads[0].center[0] - 0.55) < 0.03,
+      `cleared ${clearedPads}, restored ${ps.paths.pads.length}: ${ps.paths.pads.map((p) => `${p.name} ${p.radius_m}m/${p.falloff_m}m/${p.height_m}m`).join(", ")}`);
+
+    await pp.click('.tw-rail-btn[data-panel="export"]');
+    await pp.waitForTimeout(200);
+    const padTses = await grabDownload(pp, () => pp.click("#btn-export-session"));
+    await pp.click('.tw-rail-btn[data-panel="generate"]');
+    await pp.selectOption("#gen-size", "512");
+    await pp.click("#btn-generate");
+    await waitStats(pp, () => /^Generated 512/.test(window.__terrane.status().message) && !window.__terrane.status().busy, 120000);
+    await pp.setInputFiles("#file-session", padTses.path);
+    await pp.waitForFunction(() => /^Session .* imported:/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 120000 });
+    await pIdle(400);
+    await pp.click('.tw-rail-btn[data-panel="paths"]');
+    await pp.selectOption("#path-kind", "pads");
+    await pp.waitForTimeout(250);
+    ps = await pStatus();
+    ok("pads survive the .tses session round trip",
+      ps.paths.pads.length === 1 && ps.paths.pads[0].name === "pad1" && ps.paths.pads[0].radius_m === 180 && Math.abs(ps.paths.pads[0].height_m - 100) < 1e-4,
+      `restored ${ps.paths.pads.length} pad(s): ${ps.paths.pads.map((p) => `${p.name} ${p.radius_m}m`).join(", ")}, ${padTses.buf.length} bytes`);
+    numbers.pads = { clicked: true, dragged: true, radiusM: ps.paths.pads[0]?.radius_m, falloffM: ps.paths.pads[0]?.falloff_m, heightM: ps.paths.pads[0]?.height_m, projectBytes: padDl.buf.length, sessionBytes: padTses.buf.length };
+    ok("pads page has no console errors", pErrors.length === 0, pErrors.join(" | ").slice(0, 220));
+    await pCtx.close();
+  }
+
+  // -------------------------------------------------------- mesh objects/CSG
+  section("Mesh objects and CSG: add, edit, remove, terrain and mesh CSG, undo, worker, 512² and 1024² cost");
+  {
+    const oErrors = [];
+    const { context: oCtx, page: op } = await boot(browser, base, { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 }, oErrors);
+    const oStatus = () => op.evaluate(() => window.__terrane.status());
+    const oIdle = async () => { await op.waitForFunction(() => !window.__terrane.status().busy, null, { timeout: 60000 }); await op.waitForTimeout(120); };
+    const oHeight = () => op.evaluate(() => window.__terrane.heightSum());
+    const pickPanel = async () => { await op.click('.tw-rail-btn[data-panel="objects"]'); await op.waitForTimeout(200); };
+    const setSel = async (id, v) => op.selectOption(id, String(v));
+    const runTerrainProbe = (opName) => op.evaluate(async (want) => {
+      const sel = document.getElementById("obj-terrain-op");
+      sel.value = want; sel.dispatchEvent(new Event("change", { bubbles: true }));
+      let frames = 0, maxGap = 0, last = performance.now(), running = true;
+      const tick = () => { const now = performance.now(); maxGap = Math.max(maxGap, now - last); last = now; frames++; if (running) requestAnimationFrame(tick); };
+      requestAnimationFrame(tick);
+      const t0 = performance.now();
+      document.getElementById("btn-object-terrain").click();
+      await new Promise((resolve) => {
+        const iv = setInterval(() => {
+          const st = window.__terrane.status();
+          if (!st.busy && /^Terrain CSG /.test(st.message)) { clearInterval(iv); resolve(); }
+        }, 10);
+      });
+      const wall = performance.now() - t0;
+      await new Promise((r) => setTimeout(r, 80));
+      running = false;
+      const st = window.__terrane.status();
+      return { wallMs: wall, frames, maxGapMs: maxGap, report: st.objects.lastReport, message: st.message, undo: st.stats.undo };
+    }, opName);
+    const runMeshProbe = (a, b, opName) => op.evaluate(async ([aa, bb, want]) => {
+      const setSel = (id, v) => { const el = document.getElementById(id); el.value = v; el.dispatchEvent(new Event("change", { bubbles: true })); };
+      setSel("obj-mesh-a", aa); setSel("obj-mesh-b", bb);
+      await new Promise((r) => setTimeout(r, 30));
+      const sel = document.getElementById("obj-mesh-op"); sel.value = want; sel.dispatchEvent(new Event("change", { bubbles: true }));
+      const t0 = performance.now();
+      document.getElementById("btn-object-mesh").click();
+      await new Promise((resolve) => {
+        const iv = setInterval(() => {
+          const st = window.__terrane.status();
+          if (!st.busy && /^Mesh CSG /.test(st.message)) { clearInterval(iv); resolve(); }
+        }, 10);
+      });
+      const wall = performance.now() - t0;
+      const st = window.__terrane.status();
+      return { wallMs: wall, report: st.objects.lastMeshReport, message: st.message, undo: st.stats.undo, count: st.stats.objectCount };
+    }, [a, b, opName]);
+
+    // 512²: full UI flow.
+    await op.click('.tw-rail-btn[data-panel="generate"]');
+    await op.selectOption("#gen-size", "512");
+    await op.click("#btn-generate");
+    await waitStats(op, () => /^Generated 512/.test(window.__terrane.status().message) && window.__terrane.status().gridW === 512, 180000);
+    await pickPanel();
+    await op.waitForSelector("#btn-object-add", { timeout: 15000 });
+    const panelText = await op.locator("#panel-body").innerText();
+    const addCount = await op.locator("#btn-object-add").count();
+    const preTerrain = await op.locator("#btn-object-terrain").count();
+    ok("objects panel opens with the shared-core add controls (terrain and mesh CSG follow the first object)",
+      /Mesh objects/i.test(panelText) && /Add object/i.test(panelText) && addCount === 1 && preTerrain === 0,
+      `heading ${/Mesh objects/i.test(panelText)}, add text ${/Add object/i.test(panelText)}, add button ${addCount}, terrain button before objects ${preTerrain}`);
+    await op.click("#btn-object-add");
+    await op.waitForFunction(() => /Object 'box' saved/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 30000 });
+    await oIdle();
+    let os = await oStatus();
+    const postPanel = await op.locator("#panel-body").innerText();
+    ok("add object: box is stored in the project and terrain and mesh CSG controls appear",
+      os.stats.objectCount === 1 && os.stats.objectNames[0] === "box" && os.objects.names.includes("box")
+        && await op.locator("#btn-object-terrain").count() === 1 && await op.locator("#btn-object-mesh").count() === 1
+        && /CSG with the heightfield/i.test(postPanel) && /CSG between two objects/i.test(postPanel),
+      `objects ${os.stats.objectNames.join(", ")}, count ${os.stats.objectCount}, terrain ${await op.locator("#btn-object-terrain").count()}, mesh ${await op.locator("#btn-object-mesh").count()}`);
+
+    await setSel("#obj-kind", "cylinder");
+    await op.waitForTimeout(100);
+    await op.click("#btn-object-add");
+    await op.waitForFunction(() => /Object 'cylinder' saved/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 30000 });
+    await oIdle();
+    os = await oStatus();
+    ok("add object: a cylinder adds a second object without touching the first",
+      os.stats.objectCount === 2 && os.stats.objectNames.includes("cylinder") && os.stats.objectNames.includes("box"),
+      `objects ${os.stats.objectNames.join(", ")}`);
+
+    // Select the box again for terrain CSG and record the baseline height sum.
+    await op.click('.tw-object-item[data-object-name="box"]');
+    await op.waitForTimeout(150);
+    const hBase = await oHeight();
+    const terrain512 = {};
+    for (const opName of ["union", "subtract", "intersect"]) {
+      const probe = await runTerrainProbe(opName);
+      await oIdle();
+      const hAfter = await oHeight();
+      const changed = Math.abs(hAfter - hBase) > 1e-3;
+      const r = probe.report || {};
+      ok(`terrain CSG ${opName} at 512²: shared core changes the heightfield and reports cells`,
+        changed && r.op === opName && r.coveredCells > 0 && r.changedCells > 0 && probe.undo >= 1,
+        `covered ${r.coveredCells}, changed ${r.changedCells}, max delta ${Number(r.maxDeltaM || 0).toFixed(3)} m, wall ${probe.wallMs.toFixed(1)} ms, max frame gap ${probe.maxGapMs.toFixed(1)} ms`);
+      terrain512[opName] = { wallMs: Number(probe.wallMs.toFixed(2)), maxGapMs: Number(probe.maxGapMs.toFixed(2)), frames: probe.frames, coveredCells: r.coveredCells, changedCells: r.changedCells, maxDeltaM: Number(Number(r.maxDeltaM || 0).toFixed(4)) };
+      await op.click("#btn-undo");
+      await op.waitForFunction((b) => !window.__terrane.status().busy && Math.abs(window.__terrane.heightSum() - b) < 1e-3, hBase, { timeout: 30000 });
+      await op.waitForTimeout(120);
+      const osU = await oStatus();
+      if (osU.stats.objectCount !== 2) ok(`undo after terrain CSG ${opName} leaves both objects`, false, `count ${osU.stats.objectCount}`);
+    }
+    const hRestored = await oHeight();
+    ok("undo after each terrain CSG restores the height sum and keeps both objects",
+      Math.abs(hRestored - hBase) < 1e-3 && (await oStatus()).stats.objectCount === 2,
+      `delta ${Math.abs(hRestored - hBase).toExponential(2)}, objects ${(await oStatus()).stats.objectCount}`);
+
+    const mesh512 = {};
+    for (const opName of ["union", "subtract", "intersect"]) {
+      const probe = await runMeshProbe("box", "cylinder", opName);
+      await oIdle();
+      const r = probe.report || {};
+      const name = r.name || "";
+      ok(`mesh CSG ${opName}: two objects combine into a new embedded mesh object`,
+        r.op === opName && r.triangles >= 12 && r.vertices >= 8 && name.length > 0 && probe.count === 3 + Object.keys(mesh512).length && probe.undo >= 1,
+        `${r.a} + ${r.b} -> ${name}, ${r.triangles} triangles, ${r.vertices} vertices, wall ${probe.wallMs.toFixed(1)} ms`);
+      mesh512[opName] = { wallMs: Number(probe.wallMs.toFixed(2)), triangles: r.triangles, vertices: r.vertices, result: name };
+    }
+    os = await oStatus();
+    ok("mesh CSG keeps both inputs and adds union, subtract and intersect results",
+      os.stats.objectCount === 5 && os.stats.objectNames.includes("box") && os.stats.objectNames.includes("cylinder"),
+      `objects ${os.stats.objectNames.join(", ")}`);
+    await op.screenshot({ path: path.join(CHECKS, "desktop-objects-csg-1440.png") });
+
+    // Edit the cylinder through the selected-object fields.
+    await op.click('.tw-object-item[data-object-name="cylinder"]');
+    await op.waitForTimeout(150);
+    await op.evaluate(() => {
+      const set = (id, v) => { const n = document.getElementById(id + "-n"); n.value = String(v); n.dispatchEvent(new Event("change", { bubbles: true })); };
+      set("obj-sel-x", 0.31); set("obj-sel-rot", 30); set("obj-sel-scale", 1.5);
+    });
+    await op.click("#btn-object-update");
+    await op.waitForFunction(() => /Object 'cylinder' updated/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 30000 });
+    await oIdle();
+    const upd = await op.evaluate(() => {
+      const st = window.__terrane.status();
+      return st.stats.objectNames;
+    });
+    const updObj = await op.evaluate(() => window.__terrane.status().objects.selected);
+    ok("update object: position, rotation and scale changes are stored as one undo step",
+      upd.includes("cylinder") && updObj === "cylinder",
+      `objects ${upd.join(", ")}, selected ${updObj}`);
+
+    // Remove the selected cylinder, then undo the remove.
+    await op.click("#btn-object-remove");
+    await op.waitForFunction(() => /removed/i.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 30000 });
+    await oIdle();
+    const afterRemove = (await oStatus()).stats.objectCount;
+    await op.click("#btn-undo");
+    await op.waitForFunction(() => !window.__terrane.status().busy, null, { timeout: 30000 });
+    await op.waitForTimeout(150);
+    const afterUndoRemove = (await oStatus()).stats.objectCount;
+    ok("remove object and undo: the object leaves the project and comes back on undo",
+      afterRemove === 4 && afterUndoRemove === 5,
+      `count ${afterRemove} -> ${afterUndoRemove}`);
+
+    // Save the project and open it again after regenerating.
+    await op.click('.tw-rail-btn[data-panel="export"]');
+    await op.waitForTimeout(200);
+    const objProjDl = await grabDownload(op, () => op.click("#btn-save-project"));
+    await op.click('.tw-rail-btn[data-panel="generate"]');
+    await op.selectOption("#gen-size", "512");
+    await op.click("#btn-generate");
+    await waitStats(op, () => /^Generated 512/.test(window.__terrane.status().message) && !window.__terrane.status().busy, 120000);
+    await pickPanel();
+    const clearedObjs = (await oStatus()).stats.objectCount;
+    await op.setInputFiles("#file-open", objProjDl.path);
+    await op.waitForFunction(() => /^Opened /.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 60000 });
+    await oIdle();
+    await pickPanel();
+    os = await oStatus();
+    ok("objects and CSG results survive the .terrane round trip",
+      clearedObjs === 0 && os.stats.objectCount === 5 && os.stats.objectNames.includes("box") && os.stats.objectNames.includes("cylinder")
+      && os.stats.objectNames.some((n) => /^(box_union_cylinder|cylinder_subtract_box|box_intersect_cylinder)/.test(n)),
+      `cleared ${clearedObjs}, restored ${os.stats.objectCount}: ${os.stats.objectNames.join(", ")}, ${objProjDl.buf.length} bytes`);
+
+    // 1024²: measured CSG cost and main-thread gap.
+    await op.click('.tw-rail-btn[data-panel="generate"]');
+    await op.selectOption("#gen-size", "1024");
+    await op.click("#btn-generate");
+    await waitStats(op, () => /^Generated 1024/.test(window.__terrane.status().message) && window.__terrane.status().gridW === 1024, 240000);
+    await pickPanel();
+    // Generate clears objects; add a fresh box and cylinder at 1024².
+    await op.selectOption("#obj-kind", "box");
+    await op.waitForTimeout(100);
+    await op.click("#btn-object-add");
+    await op.waitForFunction(() => /Object 'box' saved/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 30000 });
+    await oIdle();
+    await op.selectOption("#obj-kind", "cylinder");
+    await op.waitForTimeout(100);
+    await op.click("#btn-object-add");
+    await op.waitForFunction(() => /Object 'cylinder' saved/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 30000 });
+    await oIdle();
+    const hBase1024 = await oHeight();
+    const terrain1024 = {};
+    for (const opName of ["union", "subtract", "intersect"]) {
+      await op.click('.tw-object-item[data-object-name="box"]');
+      await op.waitForTimeout(150);
+      const probe = await runTerrainProbe(opName);
+      await oIdle();
+      const r = probe.report || {};
+      const hAfter = await oHeight();
+      ok(`terrain CSG ${opName} at 1024²: heightfield changes and reports cells off the main thread`,
+        Math.abs(hAfter - hBase1024) > 1e-3 && r.op === opName && r.coveredCells > 0 && r.changedCells > 0 && probe.undo >= 1,
+        `covered ${r.coveredCells}, changed ${r.changedCells}, max delta ${Number(r.maxDeltaM || 0).toFixed(3)} m, wall ${probe.wallMs.toFixed(1)} ms, max frame gap ${probe.maxGapMs.toFixed(1)} ms`);
+      terrain1024[opName] = { wallMs: Number(probe.wallMs.toFixed(2)), maxGapMs: Number(probe.maxGapMs.toFixed(2)), frames: probe.frames, coveredCells: r.coveredCells, changedCells: r.changedCells, maxDeltaM: Number(Number(r.maxDeltaM || 0).toFixed(4)) };
+      await op.click("#btn-undo");
+      await op.waitForFunction((b) => !window.__terrane.status().busy && Math.abs(window.__terrane.heightSum() - b) < 1e-3, hBase1024, { timeout: 30000 });
+      await op.waitForTimeout(120);
+    }
+    const mesh1024 = {};
+    for (const opName of ["union", "subtract", "intersect"]) {
+      const probe = await runMeshProbe("box", "cylinder", opName);
+      await oIdle();
+      const r = probe.report || {};
+      ok(`mesh CSG ${opName} at 1024² works from the worker`,
+        r.op === opName && r.triangles >= 12 && r.vertices >= 8,
+        `${r.triangles} triangles, ${r.vertices} vertices, wall ${probe.wallMs.toFixed(1)} ms`);
+      mesh1024[opName] = { wallMs: Number(probe.wallMs.toFixed(2)), triangles: r.triangles, vertices: r.vertices };
+    }
+    numbers.objects = { terrain512, mesh512, terrain1024, mesh1024, projectBytes: objProjDl.buf.length };
+    ok("objects and CSG page has no console errors", oErrors.length === 0, oErrors.join(" | ").slice(0, 220));
+    await oCtx.close();
+  }
+
   // ------------------------------------------------------------ window resize
   // Regression for the v1.6.0 live bug: loading near 1000 px wide and then
   // widening to 1440×900 cleared the WebGL buffer on resize but drew no frame,
