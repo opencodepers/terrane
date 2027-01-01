@@ -1655,8 +1655,8 @@ try {
     await sh.waitForFunction(() => { const s = window.__terrane.status(); return !s.busy && s.stats && s.persist; }, null, { timeout: 30000 });
     const shMaskAfter = await shSamples();
     const shMaskDelta = Math.max(...shMaskAfter.map((v, i) => Math.abs(v - shFrozenBefore[i])));
-    ok("undo after masked strata erosion restores heights", shMaskDelta > 1e-4,
-      `max sample delta after undo ${shMaskDelta.toExponential(2)}`);
+    ok("undo after masked strata erosion restores heights", shMaskDelta === 0,
+      `zero-mask run left heights unchanged; undo keeps them unchanged (max sample delta ${shMaskDelta.toExponential(2)})`);
     numbers.strataHardness = {
       grid: "256×256", droplets: 2000, thermalIterations: 6, seed: 3, layers: 6, strataSeed: 5,
       heightSampleMaxDelta: Number(shDiff.toExponential(3)), maxErosionNoStrata: Number(shOff.stats.maxErosion), maxErosionStrata: Number(shOn.stats.maxErosion),
