@@ -21,7 +21,8 @@ use terrane_core::objects::{validate_objects, MeshObject, MeshObjectKind};
 use terrane_core::protect::{flatten_pads, validate_pads, PadSpec};
 use terrane_core::{
     apply_mask_op_sized, auto_weights, default_material_layers, ensure_materials, erosion, maps,
-    paint_mask, presets, MaskGenerator, MaskLayer, MaskOp, MaterialLayer, Project, SplatMap,
+    paint_mask, presets, Connection, Endpoint, MaskGenerator, MaskLayer, MaskOp, MaterialLayer,
+    Node, NodeGraph, NodeKind, Project, SplatMap,
 };
 
 const MIN_GRID: usize = 64;
@@ -4234,6 +4235,363 @@ fn ensure_splat(state: &mut State, cells: usize, action: &str) -> Result<(), Str
     Ok(())
 }
 
+fn graph_default(seed: u64) -> NodeGraph {
+    let mut g = NodeGraph::new();
+    g.nodes = vec![
+        Node::new(
+            "gen1",
+            NodeKind::Generator {
+                generator: Generator::Fbm(FbmParams {
+                    seed,
+                    frequency: 2.6,
+                    octaves: 8,
+                    lacunarity: 2.0,
+                    gain: 0.5,
+                    offset: 0.0,
+                }),
+            },
+            16.0,
+            12.0,
+        ),
+        Node::new("out1", NodeKind::Output, 204.0, 12.0),
+    ];
+    g.connections.push(Connection::new(
+        Endpoint::new("gen1", "height"),
+        Endpoint::new("out1", "height"),
+    ));
+    g
+}
+
+fn graph_digest(g: &NodeGraph) -> String {
+    let text = serde_json::to_string(g).unwrap_or_default();
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in text.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("{h:016x}")
+}
+
+fn graph_kind_name(kind: &NodeKind) -> &'static str {
+    match kind {
+        NodeKind::Generator { .. } => "generator",
+        NodeKind::Tile { .. } => "tile",
+        NodeKind::Scalar { .. } => "scalar",
+        NodeKind::Mask { .. } => "mask",
+        NodeKind::Operation { .. } => "operation",
+        NodeKind::Erosion { .. } => "erosion",
+        NodeKind::Thermal { .. } => "thermal",
+        NodeKind::Process { .. } => "process",
+        NodeKind::Plugin { .. } => "plugin",
+        NodeKind::MaskGenerator { .. } => "mask-generator",
+        NodeKind::MaskOperation { .. } => "mask-operation",
+        NodeKind::Output => "output",
+    }
+}
+
+fn graph_view(g: &NodeGraph) -> Value {
+    let nodes: Vec<Value> = g
+        .nodes
+        .iter()
+        .map(|n| {
+            json!({
+                "id": n.id,
+                "kind": graph_kind_name(&n.kind),
+                "type": n.kind.type_name(),
+                "x": n.x,
+                "y": n.y,
+                "inputs": n.kind.inputs().into_iter().map(|p| json!({"name": p.name, "type": p.ty.name()})).collect::<Vec<_>>(),
+                "outputs": n.kind.outputs().into_iter().map(|p| json!({"name": p.name, "type": p.ty.name()})).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    let connections: Vec<Value> = g
+        .connections
+        .iter()
+        .map(|c| {
+            json!({
+                "from": {"node": c.from.node, "port": c.from.port},
+                "to": {"node": c.to.node, "port": c.to.port},
+            })
+        })
+        .collect();
+    let valid = g.validate();
+    json!({
+        "format": g.format,
+        "version": g.version,
+        "nodes": nodes,
+        "connections": connections,
+        "digest": graph_digest(g),
+        "valid": valid.is_ok(),
+        "error": valid.err().map(|e| e.to_string()),
+        "output": g.output_node().map(|n| n.id.clone()),
+    })
+}
+
+fn ensure_graph(state: &mut State) -> NodeGraph {
+    if state.project.graph.is_none() {
+        let seed = state.height().meta.seed;
+        state.project.graph = Some(graph_default(seed));
+    }
+    state.project.graph.clone().expect("graph ensured above")
+}
+
+fn graph_endpoint(v: &Value, key: &str) -> Result<Endpoint, String> {
+    let node = v
+        .get(key)
+        .and_then(|x| x.get("node"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("graph: '{key}.node' is required"))?;
+    let port = v
+        .get(key)
+        .and_then(|x| x.get("port"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("graph: '{key}.port' is required"))?;
+    Ok(Endpoint::new(node, port))
+}
+
+fn graph_action(state: &mut State, input: &Value) -> Result<Value, String> {
+    if !state.ready {
+        return Err("no terrain yet: generate one first".to_string());
+    }
+    let action = input
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("status")
+        .to_ascii_lowercase();
+    match action.as_str() {
+        "status" | "list" => {
+            let g = ensure_graph(state);
+            Ok(json!({
+                "graphView": graph_view(&g),
+                "message": format!("Node graph: {} nodes, {} connections", g.nodes.len(), g.connections.len()),
+            }))
+        }
+        "add" => {
+            let g0 = ensure_graph(state);
+            let kind = input
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or("generator");
+            let seed = state.height().meta.seed;
+            let (count, node_kind) = match kind {
+                "generator" => (
+                    "gen",
+                    NodeKind::Generator {
+                        generator: Generator::Fbm(FbmParams {
+                            seed: seed.wrapping_add(
+                                g0.nodes
+                                    .iter()
+                                    .filter(|n| matches!(n.kind, NodeKind::Generator { .. }))
+                                    .count() as u64
+                                    + 1,
+                            ),
+                            frequency: 3.0,
+                            octaves: 7,
+                            lacunarity: 2.0,
+                            gain: 0.5,
+                            offset: 0.0,
+                        }),
+                    },
+                ),
+                "output" => {
+                    if g0.nodes.iter().any(|n| matches!(n.kind, NodeKind::Output)) {
+                        return Err(
+                            "graph: exactly one output node is allowed; the graph already has one"
+                                .to_string(),
+                        );
+                    }
+                    ("out", NodeKind::Output)
+                }
+                other => {
+                    return Err(format!(
+                        "graph: browser can add generator or output nodes; got '{other}'"
+                    ))
+                }
+            };
+            let mut g = g0.clone();
+            let mut n = 1usize;
+            let id = loop {
+                let candidate = format!("{count}{n}");
+                if g.node(&candidate).is_none() {
+                    break candidate;
+                }
+                n += 1;
+            };
+            let used = g.nodes.iter().filter(|x| x.id.starts_with(count)).count() as f32;
+            let x = input
+                .get("x")
+                .and_then(Value::as_f64)
+                .map(|v| v as f32)
+                .unwrap_or(16.0 + 188.0 * used);
+            let y = input
+                .get("y")
+                .and_then(Value::as_f64)
+                .map(|v| v as f32)
+                .unwrap_or(12.0 + 96.0 * used);
+            g.nodes.push(Node::new(id.clone(), node_kind, x, y));
+            state.snapshot();
+            state.project.graph = Some(g.clone());
+            state.message = format!("Graph node '{id}' added ({kind})");
+            Ok(json!({
+                "graphView": graph_view(&g),
+                "added": id,
+                "message": state.message,
+            }))
+        }
+        "remove" => {
+            let g0 = ensure_graph(state);
+            let id = input.get("id").and_then(Value::as_str).unwrap_or("").trim();
+            if id.is_empty() {
+                return Err("graph: node 'id' must not be empty".to_string());
+            }
+            let node = g0
+                .node(id)
+                .ok_or_else(|| format!("graph: no node '{id}'"))?;
+            if matches!(node.kind, NodeKind::Output) {
+                return Err("graph: remove refused: the Output node is required; remove other nodes instead".to_string());
+            }
+            let mut g = g0.clone();
+            g.nodes.retain(|n| n.id != id);
+            g.connections
+                .retain(|c| c.from.node != id && c.to.node != id);
+            state.snapshot();
+            state.project.graph = Some(g.clone());
+            state.message = format!("Graph node '{id}' removed and its connections dropped");
+            Ok(json!({
+                "graphView": graph_view(&g),
+                "message": state.message,
+            }))
+        }
+        "connect" => {
+            let g0 = ensure_graph(state);
+            let from = graph_endpoint(input, "from")?;
+            let to = graph_endpoint(input, "to")?;
+            if g0.node(&from.node).is_none() {
+                return Err(format!("graph: no node '{}'", from.node));
+            }
+            if g0.node(&to.node).is_none() {
+                return Err(format!("graph: no node '{}'", to.node));
+            }
+            if g0
+                .connections
+                .iter()
+                .any(|c| c.to.node == to.node && c.to.port == to.port)
+            {
+                return Err(format!(
+                    "graph: input '{}.{}' already has a connection; disconnect it first",
+                    to.node, to.port
+                ));
+            }
+            if g0.connections.iter().any(|c| c.from == from && c.to == to) {
+                return Err(format!(
+                    "graph: connection '{}.{}' to '{}.{}' already exists",
+                    from.node, from.port, to.node, to.port
+                ));
+            }
+            let mut g = g0.clone();
+            g.connections
+                .push(Connection::new(from.clone(), to.clone()));
+            if let Err(err) = g.validate() {
+                return Err(format!(
+                    "graph: connection refused: {}",
+                    err.to_string().trim_start_matches("invalid input: ")
+                ));
+            }
+            state.snapshot();
+            state.project.graph = Some(g.clone());
+            state.message = format!(
+                "Graph connected '{}.{}' to '{}.{}'",
+                from.node, from.port, to.node, to.port
+            );
+            Ok(json!({
+                "graphView": graph_view(&g),
+                "message": state.message,
+            }))
+        }
+        "disconnect" => {
+            let g0 = ensure_graph(state);
+            let from = graph_endpoint(input, "from")?;
+            let to = graph_endpoint(input, "to")?;
+            let before = g0.connections.len();
+            let mut g = g0.clone();
+            g.connections.retain(|c| !(c.from == from && c.to == to));
+            if g.connections.len() == before {
+                return Err(format!(
+                    "graph: no connection from '{}.{}' to '{}.{}'",
+                    from.node, from.port, to.node, to.port
+                ));
+            }
+            state.snapshot();
+            state.project.graph = Some(g.clone());
+            state.message = format!(
+                "Graph disconnected '{}.{}' from '{}.{}'",
+                from.node, from.port, to.node, to.port
+            );
+            Ok(json!({
+                "graphView": graph_view(&g),
+                "message": state.message,
+            }))
+        }
+        "reset" => {
+            let seed = state.height().meta.seed;
+            let g = graph_default(seed);
+            state.snapshot();
+            state.project.graph = Some(g.clone());
+            state.message =
+                "Node graph reset to the default generator -> erosion -> thermal -> output chain"
+                    .to_string();
+            Ok(json!({
+                "graphView": graph_view(&g),
+                "message": state.message,
+            }))
+        }
+        "evaluate" => {
+            let g = ensure_graph(state);
+            let (w, h, meta) = {
+                let hf = state.height();
+                (hf.width, hf.height, hf.meta.clone())
+            };
+            // No std::time::Instant here: wasm32-unknown-unknown has no clock
+            // and calling it traps. The page measures wall time around the call.
+            let out = g
+                .run_with_context(
+                    w,
+                    h,
+                    meta,
+                    &state.project.masks,
+                    &state.project.rivers,
+                    &state.project.roads,
+                )
+                .map_err(|e| format!("graph evaluation failed: {e}"))?;
+            state.snapshot();
+            state.project.heightfield = out.heightfield;
+            state.project.graph = Some(g.clone());
+            state.message = format!(
+                "Node graph evaluated: {} nodes ({})",
+                out.evaluated_nodes,
+                out.order.join(" -> ")
+            );
+            Ok(json!({
+                "graphView": graph_view(&g),
+                "evaluatedNodes": out.evaluated_nodes,
+                "order": out.order,
+                "message": state.message,
+            }))
+        }
+        other => Err(format!("graph: unknown action '{other}'")),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn tw_graph() -> u32 {
+    let r = with_state(|s| {
+        let input = read_input(s)?;
+        graph_action(s, &input)
+    });
+    finish_json(r)
+}
+
 fn splat_action(state: &mut State, input: &Value) -> Result<Value, String> {
     if !state.ready {
         return Err("no terrain yet: generate one first".to_string());
@@ -7056,5 +7414,109 @@ mod tests {
         assert_eq!(tw_import_mesh(), 1);
         assert!(message().starts_with("mesh import failed:"));
         assert_eq!(out()["objectCount"], 2);
+    }
+
+    #[test]
+    fn browser_node_graph_add_remove_connect_evaluate_and_project_roundtrip() {
+        let _guard = lock_tests();
+        send(r#"{"preset":"alpine","size":64,"seed":7,"name":"GraphFixture"}"#);
+        assert_eq!(tw_new(), 0, "{}", message());
+        send_json(json!({"action": "status"}));
+        assert_eq!(tw_graph(), 0, "{}", message());
+        let st = out();
+        let gv = &st["graphView"];
+        assert_eq!(gv["valid"], true);
+        assert_eq!(gv["nodes"].as_array().unwrap().len(), 2);
+        assert_eq!(gv["connections"].as_array().unwrap().len(), 1);
+        let d0 = gv["digest"].as_str().unwrap().to_string();
+        assert_eq!(gv["output"], "out1");
+
+        send_json(json!({"action": "add", "kind": "generator"}));
+        assert_eq!(tw_graph(), 0, "{}", message());
+        let added = out();
+        let new_id = added["added"].as_str().unwrap().to_string();
+        assert_eq!(new_id, "gen2");
+        assert_eq!(added["graphView"]["valid"], true);
+        assert_eq!(added["graphView"]["nodes"].as_array().unwrap().len(), 3);
+        // Unsupported node kinds are refused with a clear message.
+        send_json(json!({"action": "add", "kind": "erosion"}));
+        assert_eq!(tw_graph(), 1);
+        assert!(message().contains("generator or output"), "{}", message());
+        // Connected output: a second wire into out1.height is refused.
+        send_json(
+            json!({"action": "connect", "from": {"node": new_id, "port": "height"}, "to": {"node": "out1", "port": "height"}}),
+        );
+        assert_eq!(tw_graph(), 1);
+        assert!(
+            message().contains("already has a connection"),
+            "{}",
+            message()
+        );
+        send_json(
+            json!({"action": "disconnect", "from": {"node": "gen1", "port": "height"}, "to": {"node": "out1", "port": "height"}}),
+        );
+        assert_eq!(tw_graph(), 0, "{}", message());
+        assert_eq!(
+            out()["graphView"]["connections"].as_array().unwrap().len(),
+            0
+        );
+        send_json(
+            json!({"action": "connect", "from": {"node": new_id, "port": "height"}, "to": {"node": "out1", "port": "height"}}),
+        );
+        assert_eq!(tw_graph(), 0, "{}", message());
+        assert_eq!(
+            out()["graphView"]["connections"].as_array().unwrap().len(),
+            1
+        );
+        // Self-connection is refused; disconnecting an absent link is refused.
+        send_json(
+            json!({"action": "disconnect", "from": {"node": "gen1", "port": "height"}, "to": {"node": "out1", "port": "height"}}),
+        );
+        assert_eq!(tw_graph(), 1);
+        assert!(message().contains("no connection from"), "{}", message());
+        send_json(json!({"action": "remove", "id": "out1"}));
+        assert_eq!(tw_graph(), 1);
+        assert!(
+            message().contains("Output node is required"),
+            "{}",
+            message()
+        );
+        let sum0 =
+            with_state(|s| Ok(s.height().data.iter().map(|&v| v as f64).sum::<f64>())).unwrap();
+        send_json(json!({"action": "evaluate"}));
+        assert_eq!(tw_graph(), 0, "{}", message());
+        let ev = out();
+        let order: Vec<&str> = ev["order"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(
+            order,
+            vec!["gen2", "out1"],
+            "evaluation order follows the rewired graph"
+        );
+        assert!(ev["graphView"]["valid"].as_bool().unwrap());
+        let sum1 =
+            with_state(|s| Ok(s.height().data.iter().map(|&v| v as f64).sum::<f64>())).unwrap();
+        assert!(
+            (sum1 - sum0).abs() > 1.0,
+            "evaluation should change heights: {sum0} -> {sum1}"
+        );
+        assert_eq!(with_state(|s| Ok(s.undo.len())).unwrap(), 4);
+
+        let encoded =
+            with_state(|s| encode_project(&s.project).map_err(|e| e.to_string())).unwrap();
+        let loaded = terrane_core::format::parse_project(&encoded)
+            .map_err(|e| e.to_string())
+            .unwrap();
+        assert_eq!(
+            loaded.graph,
+            with_state(|s| Ok(s.project.graph.clone())).unwrap()
+        );
+        send_json(json!({"action": "reset"}));
+        assert_eq!(tw_graph(), 0, "{}", message());
+        assert_eq!(out()["graphView"]["digest"], d0);
     }
 }

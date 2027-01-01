@@ -1962,7 +1962,7 @@ try {
     await xp.waitForTimeout(200);
     const meshImport = async (fixture) => {
       await xp.setInputFiles("#file-mesh", fx(fixture));
-      await xp.waitForFunction(() => /^(Imported |Mesh import failed)/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 30000 });
+      await xp.waitForFunction(() => /^(Imported |mesh import failed)/i.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 30000 });
       await xp.waitForTimeout(150);
       return xStatus();
     };
@@ -2298,6 +2298,138 @@ try {
       },
     };
     await zCtx.close();
+  }
+
+  // ------------------------------------------------ Browser node graph (shared core)
+  section("Node graph: shared-core nodes and links, add, remove, connect, .tses round trip, measured 1024² evaluate cost");
+  {
+    const gErrors = [];
+    const { context: gCtx, page: gp } = await boot(browser, base, { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 }, gErrors);
+    const gStatus = () => gp.evaluate(() => window.__terrane.status());
+    await gp.click('.tw-rail-btn[data-panel="generate"]');
+    await gp.waitForTimeout(150);
+    await gp.selectOption("#gen-preset", "alpine");
+    await gp.selectOption("#gen-size", "1024");
+    await setNumber(gp, "gen-seed", 7);
+    await gp.fill("#gen-name", "Graph1024");
+    await gp.dispatchEvent("#gen-name", "input");
+    await gp.click("#btn-generate");
+    await waitStats(gp, () => /^Generated 1024/.test(window.__terrane.status().message) && window.__terrane.status().gridW === 1024 && !window.__terrane.status().busy, 180000);
+    await gp.click("#btn-graph-edit");
+    await gp.waitForFunction(() => window.__terrane.status().panel === "graph" && window.__terrane.status().graphView && window.__terrane.status().graphView.nodes.length === 2 && window.__terrane.status().graphView.valid, null, { timeout: 30000 });
+    await gp.waitForTimeout(300);
+    const g0 = (await gStatus()).graphView;
+    const svgNodes = await gp.locator("#graph-svg .tw-node").count();
+    const svgWires = await gp.locator("#graph-svg .tw-wire").count();
+    ok("right-column graph draws the real shared-core nodes and links, not a static pipeline",
+      svgNodes === 2 && svgWires === 1 && g0.connections.length === 1 && /^[0-9a-f]{16}$/.test(g0.digest),
+      `${svgNodes} SVG node cards, ${svgWires} wires, digest ${g0.digest}, nodes ${g0.nodes.map((n) => n.id).join(" -> ")}`);
+    const panelText = await gp.locator("#panel-body").innerText();
+    ok("node graph panel exposes add, remove, connect, disconnect, evaluate and reset over the core graph",
+      /Shared-core node graph/i.test(panelText) && (await gp.locator("#btn-graph-add").count()) === 1
+      && (await gp.locator("#btn-graph-connect").count()) === 1 && (await gp.locator("#btn-graph-evaluate").count()) === 1
+      && (await gp.locator("#btn-graph-reset").count()) === 1
+      && (await gp.locator('[data-graph-remove]').count()) === 2 && (await gp.locator('[data-graph-disconnect]').count()) === 1,
+      `remove buttons ${await gp.locator('[data-graph-remove]').count()}, disconnect buttons ${await gp.locator('[data-graph-disconnect]').count()}`);
+    // Add a generator node; it starts unconnected and the graph stays valid.
+    await gp.selectOption("#graph-add-kind", "generator");
+    await gp.click("#btn-graph-add");
+    await gp.waitForFunction(() => { const g = window.__terrane.status().graphView; return g && g.nodes.length === 3 && g.nodes.some((n) => n.id === "gen2") && window.__terrane.status().graphCfg.selected === "gen2" && !window.__terrane.status().busy; }, null, { timeout: 30000 });
+    await gp.waitForTimeout(250);
+    const gAdd = (await gStatus()).graphView;
+    ok("adding a node adds it through the core graph and keeps the graph valid",
+      gAdd.nodes.length === 3 && gAdd.nodes.some((n) => n.id === "gen2" && n.kind === "generator") && gAdd.connections.length === 1 && gAdd.valid,
+      `nodes ${gAdd.nodes.map((n) => n.id).join(",")}, digest ${gAdd.digest}`);
+    // Disconnect thermal -> output, then connect the new generator -> output.
+    await gp.selectOption("#graph-from", "gen1:height");
+    await gp.selectOption("#graph-to", "out1:height");
+    await gp.click("#btn-graph-disconnect");
+    await gp.waitForFunction(() => window.__terrane.status().graphView.connections.length === 0 && !window.__terrane.status().busy, null, { timeout: 30000 });
+    await gp.waitForTimeout(200);
+    await gp.selectOption("#graph-from", "gen2:height");
+    await gp.selectOption("#graph-to", "out1:height");
+    await gp.click("#btn-graph-connect");
+    await gp.waitForFunction(() => window.__terrane.status().graphView.connections.length === 1 && window.__terrane.status().graphView.valid && !window.__terrane.status().busy, null, { timeout: 30000 });
+    await gp.waitForTimeout(200);
+    const gConn = (await gStatus()).graphView;
+    ok("disconnect and connect rewire links through the core graph and validation",
+      gConn.connections.some((c) => c.from.node === "gen2" && c.to.node === "out1") && !gConn.connections.some((c) => c.from.node === "gen1" && c.to.node === "out1") && gConn.valid,
+      `links ${gConn.connections.map((c) => c.from.node + "." + c.from.port + "→" + c.to.node + "." + c.to.port).join(", ")}`);
+    // A refused connect (input already wired) leaves the graph unchanged and shows a clear message.
+    await gp.selectOption("#graph-from", "gen1:height");
+    await gp.selectOption("#graph-to", "out1:height");
+    await gp.click("#btn-graph-connect");
+    await gp.waitForFunction(() => /already has a connection/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 30000 });
+    const gRef = await gStatus();
+    ok("an invalid connect is refused with a clear reason and the graph is unchanged",
+      /already has a connection/.test(gRef.graphRefused) && gRef.graphView.digest === gConn.digest && gRef.graphView.valid,
+      `refused "${gRef.graphRefused.slice(0, 90)}", digest stayed ${gRef.graphView.digest}`);
+    // Remove the added node: its link is dropped with it.
+    await gp.click('[data-graph-remove="gen2"]');
+    await gp.waitForFunction(() => { const g = window.__terrane.status().graphView; return g.nodes.length === 2 && !g.nodes.some((n) => n.id === "gen2") && g.connections.length === 0 && !window.__terrane.status().busy; }, null, { timeout: 30000 });
+    await gp.waitForTimeout(200);
+    const gRem = (await gStatus()).graphView;
+    ok("removing a node removes the node and its connections",
+      gRem.nodes.length === 2 && gRem.connections.length === 0 && !gRem.connections.some((c) => c.from.node === "gen2"),
+      `nodes ${gRem.nodes.map((n) => n.id).join(",")}, ${gRem.connections.length} links`);
+    // Rewire thermal -> output again, then evaluate at 1024² with a frame probe.
+    await gp.selectOption("#graph-from", "gen1:height");
+    await gp.selectOption("#graph-to", "out1:height");
+    await gp.click("#btn-graph-connect");
+    await gp.waitForFunction((d) => window.__terrane.status().graphView.digest === d && window.__terrane.status().graphView.valid && !window.__terrane.status().busy, g0.digest, { timeout: 30000 });
+    const sumBefore = await gp.evaluate(() => window.__terrane.heightSum());
+    const undoBefore = (await gStatus()).stats.undo;
+    await gp.evaluate(() => {
+      window.__graphProbe = { frames: 0, maxGap: 0, last: performance.now() };
+      const loop = () => { const p = window.__graphProbe; const now = performance.now(); p.frames++; const gap = now - p.last; if (gap > p.maxGap) p.maxGap = gap; p.last = now; requestAnimationFrame(loop); };
+      requestAnimationFrame(loop);
+    });
+    await gp.click("#btn-graph-evaluate");
+    await gp.waitForFunction(() => /^Node graph evaluated:/.test(window.__terrane.status().message) && window.__terrane.status().lastGraphEval && !window.__terrane.status().busy, null, { timeout: 180000 });
+    await gp.waitForTimeout(150);
+    const gProbe = await gp.evaluate(() => window.__graphProbe);
+    const gEval = await gStatus();
+    const sumAfter = await gp.evaluate(() => window.__terrane.heightSum());
+    await gp.click("#btn-undo");
+    await gp.waitForFunction((s0) => !window.__terrane.status().busy && Math.abs(window.__terrane.heightSum() - s0) < 1e-3, sumBefore, { timeout: 60000 });
+    const sumUndo = await gp.evaluate(() => window.__terrane.heightSum());
+    await gp.click("#btn-redo");
+    await gp.waitForFunction((s1) => !window.__terrane.status().busy && Math.abs(window.__terrane.heightSum() - s1) < 1e-3, sumAfter, { timeout: 60000 });
+    const sumRedo = await gp.evaluate(() => window.__terrane.heightSum());
+    ok("evaluating the 1024² graph runs in the worker, changes heights, is one undo step and keeps the page responsive",
+      gEval.gridW === 1024 && gEval.lastGraphEval.nodes === 2 && gEval.lastGraphEval.order.join(",") === "gen1,out1"
+        && Math.abs(sumUndo - sumBefore) < 1e-3 && Math.abs(sumRedo - sumAfter) < 1e-3 && Math.abs(sumAfter - sumBefore) > 1.0
+        && gProbe.frames >= 2 && gProbe.maxGap < 500 && gEval.lastMs > 0,
+      `wall ${gEval.lastMs.toFixed(1)} ms, core ${gEval.lastGraphEval.ms.toFixed(1)} ms, order ${gEval.lastGraphEval.order.join(" → ")}, ${gProbe.frames} animation frames, longest main-thread gap ${gProbe.maxGap.toFixed(0)} ms, height sum ${sumBefore.toFixed(1)} → ${sumAfter.toFixed(1)}, undo ${sumUndo.toFixed(1)}, redo ${sumRedo.toFixed(1)}, undo count ${undoBefore} → ${gEval.stats.undo}`);
+    const evalDigest = gEval.graphView.digest;
+    numbers.graph = { initialDigest: g0.digest, nodes: g0.nodes.length, connections: g0.connections.length, evaluate1024: { wallMs: Number(gEval.lastMs.toFixed(2)), coreMs: Number(gEval.lastGraphEval.ms.toFixed(2)), frames: gProbe.frames, maxGapMs: Number(gProbe.maxGap.toFixed(2)), order: gEval.lastGraphEval.order, sumBefore: Number(sumBefore.toFixed(2)), sumAfter: Number(sumAfter.toFixed(2)) } };
+    // Saved .tses round trip keeps the graph.
+    await gp.click('.tw-rail-btn[data-panel="export"]');
+    await gp.waitForFunction(() => !!document.getElementById("btn-export-session"), null, { timeout: 15000 });
+    await gp.waitForTimeout(300);
+    const gDl = await grabDownload(gp, () => gp.click("#btn-export-session"), 180000);
+    await gp.click('.tw-rail-btn[data-panel="generate"]');
+    await gp.waitForTimeout(150);
+    await gp.selectOption("#gen-size", "256");
+    await setNumber(gp, "gen-seed", 11);
+    await gp.click("#btn-generate");
+    await waitStats(gp, () => /^Generated 256/.test(window.__terrane.status().message) && window.__terrane.status().gridW === 256 && !window.__terrane.status().busy, 120000);
+    await gp.click("#btn-graph-edit");
+    await gp.waitForFunction(() => window.__terrane.status().graphView && window.__terrane.status().graphView.nodes.length === 2, null, { timeout: 30000 });
+    await gp.waitForTimeout(200);
+    const gFresh = (await gStatus()).graphView;
+    await gp.setInputFiles("#file-session", gDl.path);
+    await gp.waitForFunction(() => /Session .*\.tses imported/.test(window.__terrane.status().message) && window.__terrane.status().gridW === 1024 && !window.__terrane.status().busy, null, { timeout: 180000 });
+    await gp.waitForTimeout(400);
+    await gp.click("#btn-graph-edit");
+    await gp.waitForFunction((d) => window.__terrane.status().graphView && window.__terrane.status().graphView.digest === d, evalDigest, { timeout: 30000 });
+    const gBack = (await gStatus()).graphView;
+    ok("saved .tses round trip restores the node graph nodes, links and digest",
+      gBack.digest === evalDigest && gBack.nodes.length === 2 && gBack.connections.length === 1 && gBack.valid && gFresh.digest !== evalDigest,
+      `saved digest ${evalDigest}, restored ${gBack.digest}, links ${gBack.connections.length}${gFresh.digest !== evalDigest ? "" : " (fresh graph matched, check weak)"}`);
+    numbers.graph.tses = { name: gDl.name, bytes: gDl.buf.length, restoredDigest: gBack.digest };
+    ok("node graph page has no console errors", gErrors.length === 0, gErrors.join(" | ").slice(0, 220));
+    await gCtx.close();
   }
 
   // ------------------------------------------------------------------ phone

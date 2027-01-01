@@ -94,6 +94,8 @@ const state = {
     protectMargin: 0, protectFeather: 12,
   },
   splatCfg: { material: "rock", fromMask: "", weight: 0.7, replace: false, previewPlane: false, newMaterial: "" },
+  graphView: null,
+  graphCfg: { addKind: "generator", from: "", to: "", selected: "" },
   materialsCfg: { newName: "" },
   materialsView: null,
   meshMax: 65536,
@@ -898,6 +900,7 @@ async function applyStats(stats) {
   updateStatus();
   updateReadout();
   draw();
+  if (state.ready && !state.graphSyncing) { state.graphSyncing = true; refreshGraph().finally(() => { state.graphSyncing = false; }); }
   if (!state.persist.suppress) schedulePersist();
 }
 
@@ -1892,7 +1895,7 @@ function updateStatus() {
     $("status-grid").innerHTML = `grid <b>${s.width}×${s.height}</b> (${Number(s.cells).toLocaleString("en-US")} cells)`;
     $("status-backend").innerHTML = `renderer <b>${esc(state.backend)}</b>`;
     const res = state.lastExportBytes ? ` · last export buffer ${mibOf(state.lastExportBytes)} resident` : "";
-    $("status-limits").innerHTML = `limits: grid 64–4096 (8192 refused by the 1,024 MiB resident plan; the last export buffer counts toward it${res}) · hydraulic + thermal erosion only (hydraulic waves report real progress) · core calls run in a Web Worker · undo ${s.undoLimit} steps · named local save slots in IndexedDB (512 MiB budget each, separate snapshots) with folders and tags + part-based .tses export/import (v3 header keeps slot name, folder and tags; 512 MiB budget; reads old v1/v2 files) · rivers, roads and pads with carved masks and pad flattening · mesh objects with CSG · masks and splat maps · material layers with core weights · no node graph in the browser`;
+    $("status-limits").innerHTML = `limits: grid 64–4096 (8192 refused by the 1,024 MiB resident plan; the last export buffer counts toward it${res}) · hydraulic + thermal erosion only (hydraulic waves report real progress) · core calls run in a Web Worker · undo ${s.undoLimit} steps · named local save slots in IndexedDB (512 MiB budget each, separate snapshots) with folders and tags + part-based .tses export/import (v3 header keeps slot name, folder and tags; 512 MiB budget; reads old v1/v2 files) · rivers, roads and pads with carved masks and pad flattening · mesh objects with CSG · masks and splat maps · material layers with core weights · node graph editing and evaluation (shared core)`;
   } else {
     $("status-grid").textContent = "grid —";
     $("status-backend").innerHTML = `renderer <b>${esc(state.backend)}</b>`;
@@ -2419,6 +2422,149 @@ async function exportSplat(kind) {
   }
 }
 
+async function refreshGraph() {
+  if (!state.ready || !state.engine) return;
+  try {
+    const res = await state.engine.graph({ action: "status" });
+    if (res && res.graphView) {
+      state.graphView = res.graphView;
+      const { graphCfg } = state;
+      const names = res.graphView.nodes.map((n) => n.id);
+      if (!graphCfg.selected || !names.includes(graphCfg.selected)) graphCfg.selected = res.graphView.output || names[0] || "";
+      const eps = graphEndpoints(res.graphView);
+      if (!graphCfg.from || !eps.outputs.includes(graphCfg.from)) graphCfg.from = eps.outputs[0] || "";
+      if (!graphCfg.to || !eps.inputs.includes(graphCfg.to)) graphCfg.to = eps.inputs[0] || "";
+      drawGraph();
+      if (state.panel === "graph") renderGraphPanel();
+    }
+  } catch (err) {
+    // A refused graph status leaves the stored view in place.
+  }
+}
+
+function graphEndpoints(gv) {
+  const outputs = [], inputs = [];
+  for (const n of gv.nodes || []) {
+    for (const p of n.outputs || []) outputs.push(`${n.id}:${p.name}`);
+    for (const p of n.inputs || []) inputs.push(`${n.id}:${p.name}`);
+  }
+  return { outputs, inputs };
+}
+
+function graphEndpointValue(v) {
+  const i = (v || "").indexOf(":");
+  if (i < 0) return null;
+  return { node: v.slice(0, i), port: v.slice(i + 1) };
+}
+
+async function graphCall(payload, label) {
+  if (!state.ready) { setMessage("Generate terrain first", true); return null; }
+  setBusy(label + "…");
+  await new Promise((r) => setTimeout(r, 20));
+  try {
+    const t0 = performance.now();
+    const res = await state.engine.graph(payload);
+    state.lastMs = performance.now() - t0;
+    state.graphRefused = "";
+    if (res.graphView) state.graphView = res.graphView;
+    if (res.added) state.graphCfg.selected = res.added;
+    if (res.message) setMessage(res.message);
+    if (payload.action === "evaluate") {
+      state.lastGraphEval = { ms: res.evalMs || state.lastMs, nodes: res.evaluatedNodes, order: res.order || [] };
+    }
+    const stats = await state.engine.stats();
+    await applyStats(stats);
+    updateStatus();
+    drawGraph();
+    if (payload.action !== "evaluate" && !state.persist.suppress) schedulePersist();
+    return res;
+  } catch (err) {
+    state.graphRefused = String((err && err.message) || err);
+    setMessage(state.graphRefused, true);
+    return null;
+  } finally {
+    setBusy(null);
+    if (state.panel === "graph") renderGraphPanel();
+  }
+}
+
+function renderGraphPanel(body = $("panel-body")) {
+  const gv = state.graphView;
+  const c = state.graphCfg;
+  const nodes = gv ? gv.nodes : [];
+  const conns = gv ? gv.connections : [];
+  const eps = gv ? graphEndpoints(gv) : { outputs: [], inputs: [] };
+  const nodeRows = nodes.map((n) => `<div class="s2-ListItem tw-graph-row" data-graph-node="${esc(n.id)}">
+      <div class="tw-graph-info"><strong>${esc(n.id)}</strong> · ${esc(n.kind)} (${esc(n.type)})${gv && gv.output === n.id ? " · output" : ""}
+      <div class="tw-graph-detail">inputs: ${(n.inputs || []).map((p) => esc(p.name + ":" + p.type)).join(", ") || "none"} · outputs: ${(n.outputs || []).map((p) => esc(p.name + ":" + p.type)).join(", ") || "none"}</div></div>
+      <div class="tw-btn-row">
+        <button class="s2-Button s2-Button--secondary s2-Button--S" type="button" data-graph-select="${esc(n.id)}">${c.selected === n.id ? "Selected" : "Select"}</button>
+        <button class="s2-Button s2-Button--negative s2-Button--S" type="button" data-graph-remove="${esc(n.id)}"${n.kind === "output" ? " disabled" : ""}>Remove</button>
+      </div>
+    </div>`).join("");
+  const connRows = conns.map((x, i) => `<div class="s2-ListItem tw-graph-row" data-graph-conn="${i}">
+      <div class="tw-graph-detail">${esc(x.from.node)}.${esc(x.from.port)} → ${esc(x.to.node)}.${esc(x.to.port)}</div>
+      <div class="tw-btn-row"><button class="s2-Button s2-Button--negative s2-Button--S" type="button" data-graph-disconnect="${i}">Disconnect</button></div>
+    </div>`).join("");
+  const opts = (list) => list.map((v) => `<option value="${esc(v)}"${v === (list === eps.outputs ? c.from : c.to) ? " selected" : ""}>${esc(v)}</option>`).join("");
+  body.innerHTML = `
+    <div class="tw-section">
+      <div class="s2-Section-header"><span data-icon="gear"></span> Shared-core node graph</div>
+      <p class="s2-Section-note">This graph is a <code>terrane-core</code> <code>NodeGraph</code> stored in the project and in <code>.terrane</code> / <code>.tses</code> files. Evaluation calls <code>NodeGraph::run_with_context</code> with the project masks, rivers and roads and replaces the terrain heightfield in one undo step. The desktop Node graph panel edits the same graph structure.</p>
+      ${gv ? `<div class="s2-InlineAlert tw-info-box" id="graph-digest">Digest ${esc(gv.digest)} · ${nodes.length} nodes · ${conns.length} connections · ${gv.valid ? "valid" : "invalid: " + esc(gv.error || "")}</div>` : `<div class="s2-InlineAlert tw-info-box" id="graph-digest">No graph loaded yet.</div>`}
+      <div class="tw-btn-row">
+        <button class="s2-Button s2-Button--primary s2-Button--S" id="btn-graph-evaluate" type="button"><span data-icon="play"></span>Evaluate graph</button>
+        <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-graph-reset" type="button"><span data-icon="sync"></span>Reset default</button>
+        <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-graph-refresh" type="button">Refresh</button>
+      </div>
+      ${state.graphRefused ? `<div class="s2-InlineAlert tw-info-box" id="graph-refused" role="alert">Refused: ${esc(state.graphRefused)}</div>` : ""}
+      ${state.lastGraphEval ? `<div class="tw-graph-detail" id="graph-last-eval">Last evaluate: ${state.lastGraphEval.nodes} nodes in ${Number(state.lastGraphEval.ms).toFixed(1)} ms (${esc((state.lastGraphEval.order || []).join(" → "))})</div>` : ""}
+    </div>
+    <div class="tw-section">
+      <div class="s2-Section-header"><span data-icon="plus"></span> Add a node</div>
+      ${rowSelect("graph-add-kind", "Kind", c.addKind, [["generator", "Generator (fBm)"], ["output", "Output"]], "added nodes start unconnected")}
+      <div class="tw-btn-row"><button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-graph-add" type="button">Add node</button></div>
+    </div>
+    <div class="tw-section">
+      <div class="s2-Section-header"><span data-icon="code"></span> Nodes</div>
+      <div id="graph-node-list">${nodeRows || `<p class="s2-Section-note">No nodes.</p>`}</div>
+    </div>
+    <div class="tw-section">
+      <div class="s2-Section-header"><span data-icon="code"></span> Connect</div>
+      ${rowSelect("graph-from", "From (output)", c.from, eps.outputs.map((v) => [v, v]), "source node and output port")}
+      ${rowSelect("graph-to", "To (input)", c.to, eps.inputs.map((v) => [v, v]), "target node and input port")}
+      <div class="tw-btn-row">
+        <button class="s2-Button s2-Button--primary s2-Button--S" id="btn-graph-connect" type="button">Connect</button>
+        <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-graph-disconnect" type="button">Disconnect selected</button>
+      </div>
+      <div id="graph-conn-list">${connRows || `<p class="s2-Section-note">No connections.</p>`}</div>
+      <p class="s2-Section-note">Connections are validated by <code>NodeGraph::validate</code>: ports must exist, types must match, each input takes one wire, the graph must be acyclic, and exactly one Output node is required. Refusals leave the graph unchanged.</p>
+    </div>`;
+  $("graph-add-kind").addEventListener("change", (ev) => { c.addKind = ev.target.value; });
+  $("graph-from").addEventListener("change", (ev) => { c.from = ev.target.value; });
+  $("graph-to").addEventListener("change", (ev) => { c.to = ev.target.value; });
+  $("btn-graph-add").addEventListener("click", () => graphCall({ action: "add", kind: c.addKind }, "Adding graph node"));
+  $("btn-graph-connect").addEventListener("click", () => {
+    const from = graphEndpointValue(c.from), to = graphEndpointValue(c.to);
+    if (!from || !to) { setMessage("Select a source output and a target input first", true); return; }
+    graphCall({ action: "connect", from, to }, "Connecting graph nodes");
+  });
+  $("btn-graph-disconnect").addEventListener("click", () => {
+    const from = graphEndpointValue(c.from), to = graphEndpointValue(c.to);
+    if (!from || !to) { setMessage("Select a source output and a target input first", true); return; }
+    graphCall({ action: "disconnect", from, to }, "Disconnecting graph nodes");
+  });
+  $("btn-graph-evaluate").addEventListener("click", () => graphCall({ action: "evaluate" }, "Evaluating node graph"));
+  $("btn-graph-reset").addEventListener("click", () => graphCall({ action: "reset" }, "Resetting node graph"));
+  $("btn-graph-refresh").addEventListener("click", () => refreshGraph().then(() => { if (state.panel === "graph") renderGraphPanel(); }));
+  for (const b of body.querySelectorAll("[data-graph-select]")) b.addEventListener("click", () => { c.selected = b.dataset.graphSelect; drawGraph(); renderGraphPanel(); });
+  for (const b of body.querySelectorAll("[data-graph-remove]")) b.addEventListener("click", () => graphCall({ action: "remove", id: b.dataset.graphRemove }, "Removing graph node"));
+  for (const b of body.querySelectorAll("[data-graph-disconnect]")) b.addEventListener("click", () => {
+    const x = conns[Number(b.dataset.graphDisconnect)];
+    if (x) graphCall({ action: "disconnect", from: x.from, to: x.to }, "Disconnecting graph nodes");
+  });
+}
+
 function applyMaterialsResult(res) {
   const a = state.aux;
   a.masks = res.masks || a.masks;
@@ -2720,6 +2866,7 @@ const PANEL_META = {
   materials: { title: "Material layers", icon: "image", chip: "core weights · shared" },
   export: { title: "Export", icon: "download", chip: "PNG · TIFF · OBJ · project" },
   library: { title: "Project library", icon: "book", chip: "folders · tags · slots" },
+  graph: { title: "Node graph", icon: "gear", chip: "shared core · terrane-core graph" },
 };
 
 function rowRange(id, label, value, min, max, step, hint = "", digits = 2) {
@@ -3084,6 +3231,10 @@ function renderPanel() {
   }
   if (panel === "objects") {
     renderObjectsPanel(body, pathsCtx);
+    return;
+  }
+  if (panel === "graph") {
+    renderGraphPanel(body);
     return;
   }
   if (panel === "materials") {
@@ -3508,6 +3659,7 @@ function selectPanel(name) {
   renderPanel();
   updateLayerCards();
   drawGraph();
+  if (name === "graph" && state.ready) refreshGraph();
 }
 
 // ---------------------------------------------------------------------------
@@ -3679,13 +3831,28 @@ const GRAPH_W = 340, GRAPH_H = 320;
 function drawGraph() {
   const svg = $("graph-svg");
   if (!svg) return;
-  const nodes = graphNodes();
+  const gv = state.graphView && Array.isArray(state.graphView.nodes) && state.graphView.nodes.length ? state.graphView : null;
+  let nodes, edges, selectedId = "";
+  if (gv) {
+    const pos = {};
+    nodes = gv.nodes.map((n, i) => {
+      const x = 8 + (i % 2) * 168, y = 14 + Math.floor(i / 2) * 68;
+      pos[n.id] = { x, y };
+      return { id: n.id, cardId: n.id, title: n.kind, sub: n.type, x, y, panel: "graph" };
+    });
+    edges = (gv.connections || []).map((c) => [c.from.node, c.to.node]);
+    selectedId = state.graphCfg.selected || "";
+  } else {
+    nodes = graphNodes();
+    edges = GRAPH_EDGES;
+  }
   const byId = Object.fromEntries(nodes.map((n) => [n.id, n]));
   const q = graph.filter.trim().toLowerCase();
   const gm = graphMetrics();
   const W = GRAPH_W, H = GRAPH_H;
-  const wires = GRAPH_EDGES.map(([a, b]) => {
+  const wires = edges.map(([a, b]) => {
     const na = byId[a], nb = byId[b];
+    if (!na || !nb) return "";
     const x1 = na.x + NODE_W, y1 = na.y + PORT_Y;
     const x2 = nb.x, y2 = nb.y + PORT_Y;
     const mid = (x1 + x2) / 2;
@@ -3694,7 +3861,7 @@ function drawGraph() {
   }).join("");
   const boxes = nodes.map((n) => {
     const match = q && (`${n.title} ${n.sub}`.toLowerCase().includes(q));
-    const active = state.panel === n.panel;
+    const active = state.panel === n.panel && (!gv || !selectedId || selectedId === n.id);
     // Desktop node_card geometry: the id slot is reserved at up to 35% of the
     // card; the title gets w - 2*pad - measured(id) - gap; the sub line gets
     // w - 2*pad. Both are measured with the density-aware token font size.
@@ -3704,7 +3871,7 @@ function drawGraph() {
     const titleMax = Math.max(0, NODE_W - 2 * gm.pad - idW - gm.gap);
     const title = fitSvgText(n.title, titleMax, 600, gm.titlePx);
     const sub = fitSvgText(n.sub, NODE_W - 2 * gm.pad, 400, gm.subPx);
-    return `<g class="tw-node s2-NodeCard${active ? " is-selected is-active" : ""}${match ? " is-match" : ""}" data-panel="${n.panel}" data-title-px="${gm.titlePx}" data-sub-px="${gm.subPx}" transform="translate(${n.x} ${n.y})">
+    return `<g class="tw-node s2-NodeCard${active ? " is-selected is-active" : ""}${match ? " is-match" : ""}" data-panel="${n.panel}" data-id="${esc(n.id)}" data-title-px="${gm.titlePx}" data-sub-px="${gm.subPx}" transform="translate(${n.x} ${n.y})">
       <title>${esc(n.title)} — ${esc(n.sub)}</title>
       <rect width="${NODE_W}" height="${NODE_H}" rx="8"></rect>
       <circle class="tw-node-port" cx="0" cy="${PORT_Y}" r="3"></circle>
@@ -3720,7 +3887,10 @@ function drawGraph() {
   for (const t of svg.querySelectorAll(".tw-node-title")) t.style.fontSize = `${gm.titlePx}px`;
   for (const t of svg.querySelectorAll(".tw-node-sub, .tw-node-id")) t.style.fontSize = `${gm.subPx}px`;
   for (const node of svg.querySelectorAll(".tw-node")) {
-    node.addEventListener("click", () => selectPanel(node.dataset.panel));
+    node.addEventListener("click", () => {
+      if (gv) state.graphCfg.selected = node.dataset.id || "";
+      selectPanel(node.dataset.panel);
+    });
     node.style.cursor = "pointer";
   }
 }
@@ -4105,6 +4275,7 @@ function wireStaticUi() {
   }
   $("layer-filter").addEventListener("input", updateLayerCards);
   $("graph-filter").addEventListener("input", (ev) => { graph.filter = ev.target.value; drawGraph(); });
+  $("btn-graph-edit").addEventListener("click", () => selectPanel("graph"));
   $("btn-graph-fit").addEventListener("click", graphFit);
   $("btn-graph-centre").addEventListener("click", graphFit);
   $("btn-graph-in").addEventListener("click", () => graphZoom(1.2));
@@ -4266,6 +4437,10 @@ window.__terrane = {
     lastErosion: state.lastErosion || null,
     paths: pathsStatus(),
     objects: objectsStatus(),
+    graphView: state.graphView ? JSON.parse(JSON.stringify(state.graphView)) : null,
+    graphRefused: state.graphRefused || "",
+    graphCfg: { ...state.graphCfg },
+    lastGraphEval: state.lastGraphEval ? JSON.parse(JSON.stringify(state.lastGraphEval)) : null,
     materialsView: state.materialsView ? JSON.parse(JSON.stringify(state.materialsView)) : null,
     lastExportBytes: state.lastExportBytes || 0,
     memory: {
