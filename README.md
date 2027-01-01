@@ -11,15 +11,25 @@
 
 ## Try it in your browser
 
-**Round 3 (v1.7.2) browser additions:** material layers with the shared core
+**Round 4 (v1.8.0) additions:** browser node graph exposes every shared-core
+node kind except plugin; material layers gain per-layer blend modes, a weight
+brush and `.terrane` round trip; one-action game-engine texture set ZIP
+(height, normal, AO, splat/mask and manifest.json); GPU erosion remains desktop
+only (no hardware GPU in the test VM, evidence and CPU before/after in
+`docs/measurements/v1.8.0-item3.md`); round-3 records renamed under
+`docs/measurements/v1.8.0-round3-item*.md`
+(`docs/measurements/v1.8.0-item{1..7}.md`). See
+[docs/releases/v1.8.0.md](docs/releases/v1.8.0.md).
+
+**Round 3 (browser additions):** material layers with the shared core
 `auto_weights` rules and a committed cross-surface fixture
-(`docs/measurements/v1.7.2-item4.md`); an editable shared-core node graph
+(`docs/measurements/v1.8.0-round3-item4.md`); an editable shared-core node graph
 (add, remove, connect, evaluate, saved in `.terrane`/`.tses`;
-`docs/measurements/v1.7.2-item3.md`); 32-bit TIFF/GeoTIFF and RAW32 height
+`docs/measurements/v1.8.0-round3-item3.md`); 32-bit TIFF/GeoTIFF and RAW32 height
 export plus single-file glTF/GLB import with committed fixtures and clear
-refusals (`docs/measurements/v1.7.2-item5.md`). Native desktop OS dialogs and
+refusals (`docs/measurements/v1.8.0-round3-item5.md`). Native desktop OS dialogs and
 the desktop S2 panels/non-ASCII atlas were already shipped
-(`docs/measurements/v1.7.2-item{2,6}.md`).
+(`docs/measurements/v1.8.0-round3-item{2,6}.md`).
 
 **Live web app:** <https://opencodepers.github.io/terrane/> — free, no account,
 no install. It runs this repository's own `terrane-core` 1.6.0 compiled to
@@ -49,10 +59,10 @@ comfortable and compact) is `web/workbench.html` on web and
 [web/checks/](web/checks/report.json). See
 [docs/releases/web-1.3.0-web.1.md](docs/releases/web-1.3.0-web.1.md) for the
 numbers from this machine. The browser build has no feature parity with the
-desktop app: the wgpu renderer, node graph, material layers, colour stacks,
-textures, GPU erosion, 32-bit TIFF/GeoTIFF and RAW raster export, glTF import,
-native file dialogs, CLI and MCP server are missing and listed in the app's
-Status dialog. The browser build has masks and splat maps saved in `.terrane`
+desktop app: the wgpu renderer, colour stacks, textures, GPU erosion, native
+file dialogs, CLI and MCP server are missing and listed in the app's Status
+dialog; node graph, material layers, 32-bit TIFF/GeoTIFF/RAW export, glTF
+import and the texture set ZIP are present (`docs/measurements/v1.8.0-item{2,4,5}.md`). The browser build has masks and splat maps saved in `.terrane`
 and local slots, rivers, roads and pads with carved masks and pad flattening
 saved in `.terrane`, mesh objects with terrain and mesh CSG saved in
 `.terrane`/`.tses`, stratification hardness in thermal erosion through core

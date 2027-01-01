@@ -929,7 +929,7 @@ terrain drawn at 1440×900).
   reads digest `d312454dfbd6c791` and means 0.5746/0.2530/0/0.1724 in both the
   Rust test and the browser; 512² auto weights measured 92.5 ms in the worker
   with 18 animation frames and a 43.7 ms longest main-thread gap
-  (`docs/measurements/v1.7.2-item4.md`).
+  (`docs/measurements/v1.8.0-round3-item4.md`).
 - **Node graph:** the Node graph panel (gear button in the right column) edits
   the shared core `NodeGraph`: add generator/erosion/thermal/output nodes,
   remove nodes, connect and disconnect ports with `NodeGraph::validate`
@@ -937,12 +937,39 @@ terrain drawn at 1440×900).
   rivers and roads (one undo step), reset the default chain, and round-trip
   through `.terrane` and `.tses`. The right-column SVG draws the real nodes and
   links. Measured 1024² evaluate cost is in
-  `docs/measurements/v1.7.2-item3.md`.
+  `docs/measurements/v1.8.0-round3-item3.md`.
 - **Interchange part two:** height RAW32, float32 TIFF and float32 GeoTIFF
   export, and single-file glTF/GLB mesh import with committed
   `triangle.gltf`/`triangle.glb` fixtures; external `.bin` buffers and
   malformed glTF are refused with a clear message and leave objects unchanged.
-  OBJ and STL are unchanged (`docs/measurements/v1.7.2-item5.md`).
+  OBJ and STL are unchanged (`docs/measurements/v1.8.0-round3-item5.md`).
 - **Still missing:** colour/albedo stacks, textures, GPU erosion, multi-file
   glTF with external buffers, normal/aux RAW32 export. The browser path keeps
   file inputs (native OS dialogs are desktop-only).
+
+
+## v1.8.0 round 4 web notes
+
+- **Node graph kinds (item 2):** the graph panel `Add node` select offers
+  generator, tile, operation, erosion, thermal, process, mask generator, mask
+  operation, mask, scalar and output; `graph add` refuses `plugin` with
+  "graph: plugin nodes need a .wasm or .wat file on disk and cannot run in the
+  browser". 1024² evaluate: 95.8 ms wall/core, 18 animation frames, 32 ms
+  longest main-thread gap, one undo step; `.tses` digest `8c6a6e9d9d9aa33d`
+  unchanged after round trip (`docs/measurements/v1.8.0-item2.md`).
+- **Material blend and weight brush (item 4):** each layer has a blend mode
+  (Normal, Multiply, Add, Screen, Overlay) applied by `bake_material_albedo`;
+  the Paint weight brush drags on the terrain/map view; `.terrane` keeps the
+  stack, blend modes and weights. Web fixture digest `822a220cc77cc4e9` matches
+  the core fixture; project round trip `92ce8a914574a665` saved = reopened
+  (`docs/measurements/v1.8.0-item4.md`).
+- **Texture set export (item 5):** Export panel button `Download texture set
+  ZIP` writes height.png, normal.png, ao.png, splat.png or mask-<name>.png and
+  manifest.json in one stored ZIP; single-file exports unchanged. CI 256²:
+  340,696 bytes total; height 113,793, normal 175,082, AO 47,672, splat 2,709
+  bytes (`docs/measurements/v1.8.0-item5.md`).
+- **GPU erosion (item 3):** not shipped in the browser; the test VM has no
+  hardware GPU (SwiftShader only) and wasm has no GPU scatter path. CPU
+  `percentile_high` now selects instead of sorting; 2048² probe median wall
+  1976 -> 1843 ms, peak wasm 197.8 MiB; 512² showed no stable gain under shared
+  VM load (`docs/measurements/v1.8.0-item3.md`).
