@@ -2,38 +2,85 @@
 
 ## [Unreleased]
 
-### Added (2027-01-01, v1.7.2 round 3)
+### Added (2027-01-01, v1.8.0 round 4)
+
+- **Item 1 triage:** repo start `4bcdfc3`: 0 open issues, 0 open PRs, bot-only
+  comments on round-4 PRs (#47-#50); Codex review comments were failed/usage-limit
+  notices with no code findings, CodeRabbit had no automatic review
+  (`docs/measurements/v1.8.0-item1.md`).
+- **Item 2 browser node graph kinds:** `graph add` now accepts every core
+  `NodeKind` except `plugin` (refused: plugin nodes need a `.wasm`/`.wat` file
+  on disk): tile, operation, erosion, thermal, process, mask generator, mask
+  operation, mask, scalar and output, with the existing generators; the Node
+  graph panel exposes the same options. `.tses` round trip keeps digest
+  `8c6a6e9d9d9aa33d`; 1024² evaluate 95.8 ms wall/core, 18 animation frames,
+  32 ms longest main-thread gap, undo 4 -> 4 with one undo step and redo
+  restored the height sum (`docs/measurements/v1.8.0-item2.md`).
+- **Item 3 browser GPU erosion:** plain evidence: this VM has no hardware GPU
+  (SwiftShader only) and the single-thread wasm build has no GPU scatter path,
+  so no GPU pass is shipped; desktop keeps its GPU path. CPU improvement:
+  `percentile_high` uses `select_nth_unstable_by` instead of sorting each full
+  map three times in `finish`, returning the same values. Browser probe
+  512²/2048², 20,000 droplets: 2048² median wall 1976 -> 1843 ms, peak wasm
+  197.8 MiB both; 512² wall did not show a stable gain under shared-VM load
+  (`docs/measurements/v1.8.0-item3.md`).
+- **Item 4 material layers:** `MaterialLayer.blend` (Normal, Multiply, Add,
+  Screen, Overlay) uses core `color::BlendMode` and `bake_material_albedo`
+  applies it; browser Material layers panel has blend selects and a Paint
+  weight brush drag on terrain/map; project `.terrane` round trip keeps blend
+  modes and weights. Parity digest fixture `822a220cc77cc4e9` equals the core
+  fixture read by the Rust test; layer add `7a32b6fbbd07e24b`, project round
+  trip `92ce8a914574a665` saved = reopened; 512² auto weights 34.0 ms, 15
+  animation frames, 23 ms longest gap (`docs/measurements/v1.8.0-item4.md`).
+- **Item 5 export set:** wasm `tw_export_set` writes one stored ZIP with
+  `height.png` (gray16), `normal.png` (RGB8), `ao.png` (gray8 horizon AO),
+  `splat.png` or `mask-<name>.png`, and `manifest.json`
+  (`format: terrane-texture-set`, grid, worldSizeM, heightScaleM, every file's
+  name/format/bytes/units). Browser Export panel button downloads
+  `terrane-texture-set-<w>x<h>.zip`; single-file exports unchanged. CI 256²
+  example: 340,696 bytes ZIP; height.png 113,793, normal.png 175,082, ao.png
+  47,672, splat.png 2,709 bytes (`docs/measurements/v1.8.0-item5.md`).
+- **Item 6 measurement filenames debt:** round-3 records renamed from
+  `v1.7.2-item{1..6}.md` to `v1.8.0-round3-item{1..6}.md` (v1.7.2 was not a
+  release; they ship in v1.8.0) with measured numbers unchanged and references
+  updated (`docs/measurements/v1.8.0-item6.md`).
+- **Item 7 docs and release:** README, `web/README.md`, ROADMAP, CHANGELOG,
+  `docs/DESIGN_AUDIT.md` and `docs/measurements/v1.8.0-item{1..7}.md`; tag
+  `v1.8.0` with short release notes `docs/releases/v1.8.0.md`.
+
+### Added (2027-01-01, round 3, shipped in v1.8.0)
+
 
 - **Item 1 triage:** 0 open issues, 0 open PRs at round start; bot review
   comments on round-3 PRs answered; the existing 2048² section of
   `check-web.mjs` flaked on the 2-vCPU local VM only and passed in CI with
-  thresholds unchanged (`docs/measurements/v1.7.2-item1.md`).
+  thresholds unchanged (`docs/measurements/v1.8.0-round3-item1.md`).
 - **Item 2 desktop design debt (already shipped):** S2 panels and non-ASCII
   atlas shipped in v1.4.0, PR #5; evidence is in `docs/DESIGN_AUDIT.md`,
   `assets/panel-*.png` and `crates/terrane-app/src/font.rs`
-  (`docs/measurements/v1.7.2-item2.md`).
+  (`docs/measurements/v1.8.0-round3-item2.md`).
 - **Item 3 browser node graph:** `tw_graph` wraps the shared core `NodeGraph`
   with status/list/add/remove/connect/disconnect/evaluate/reset, validation
   refusals, undo per edit, `.terrane`/`.tses` persistence and evaluation
   through `NodeGraph::run_with_context` with project masks, rivers and roads.
   Editable left Node graph panel and right-column SVG drawn from the real
-  graph (`docs/measurements/v1.7.2-item3.md`).
+  graph (`docs/measurements/v1.8.0-round3-item3.md`).
 - **Item 4 material layers:** `tw_materials` wraps core `MaterialLayer` and
   `auto_weights` (status/auto/add/remove/move/mute/update/preview), one undo
   step per edit, project/session round trip, Material layers panel and map
   preview; committed `material-fixture.json` read by both the Rust test and
   check-web with digest `d312454dfbd6c791`; measured 512² auto weights 92.5 ms,
-  18 animation frames, 43.7 ms longest gap (`docs/measurements/v1.7.2-item4.md`).
+  18 animation frames, 43.7 ms longest gap (`docs/measurements/v1.8.0-round3-item4.md`).
 - **Item 5 interchange part two:** RAW32 height export, 32-bit TIFF and
   GeoTIFF export buttons, single-file glTF/GLB import through core
   `parse_gltf`/`parse_glb`, committed `triangle.gltf`, `triangle.glb`,
   `external-buffer.gltf` and `bad.gltf` fixtures with clear refusals; OBJ and
-  STL unchanged; CI fixture checks pass (`docs/measurements/v1.7.2-item5.md`).
+  STL unchanged; CI fixture checks pass (`docs/measurements/v1.8.0-round3-item5.md`).
 - **Item 6 native desktop dialogs (already shipped):** `rfd` OS dialog path in
   `crates/terrane-app/src/dialog.rs`, browser file inputs unchanged; recorded
-  what could and could not be driven (`docs/measurements/v1.7.2-item6.md`).
+  what could and could not be driven (`docs/measurements/v1.8.0-round3-item6.md`).
 - **Item 7 docs batch:** README, `web/README.md`, DESIGN_AUDIT, ROADMAP,
-  CHANGELOG and `docs/measurements/v1.7.2-item{1..6}.md`.
+  CHANGELOG and `docs/measurements/v1.8.0-round3-item{1..6}.md`.
 
 ### Added (2026-12-31, v1.7.1 round)
 

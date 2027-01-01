@@ -290,4 +290,24 @@ phone check was done here (software rendering only).
   now draws the real core nodes and links, and keeps the desktop card geometry
   and density-aware text fit. Workbench singleton goldens still cover the
   right-column graph cards.
-- See `docs/measurements/v1.7.2-item{1..6}.md`.
+- See `docs/measurements/v1.8.0-round3-item{1..6}.md`.
+
+
+## Round 4, v1.8.0 (2027-01-01)
+
+- Browser Node graph panel adds the remaining core node kinds in its select
+  (tile, operation, erosion, thermal, process, mask generator, mask operation,
+  mask, scalar, output) and plugin stays a clear refusal; shared S2 select and
+  button primitives unchanged, `check-spectrum2.mjs` passes.
+- Browser Material layers panel adds per-layer blend selects and a Paint weight
+  brush that drags on the terrain/map canvas; controls use the S2 field/button
+  primitives and are covered by `check-web.mjs`; no dedicated workbench golden
+  was added for the new controls (owner eye-check at 1440 and 390 px).
+- Browser Export panel adds one `Download texture set ZIP` button using the
+  existing S2 button primitive; the download filename and manifest are covered
+  by `check-web.mjs`.
+- Desktop UI code did not change this round; desktop design debt remains as
+  recorded in v1.4.0/v1.7.1. No new desktop captures were taken.
+- Measurement filenames: round-3 records now live at
+  `docs/measurements/v1.8.0-round3-item{1..6}.md`; round-4 records at
+  `docs/measurements/v1.8.0-item{1..7}.md`.
