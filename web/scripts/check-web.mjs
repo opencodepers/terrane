@@ -1922,9 +1922,9 @@ try {
     const xGeoCount = await xp.locator("#btn-export-height-geotiff16").count();
     const xMeshCount = await xp.locator("#btn-import-mesh").count();
     ok("export panel has 16-bit TIFF, 16-bit GeoTIFF and mesh import controls",
-      /TIFF16/i.test(exportText) && /GeoTIFF16/i.test(exportText) && /Import mesh \(OBJ and STL\)/i.test(exportText)
+      /TIFF16/i.test(exportText) && /GeoTIFF16/i.test(exportText) && /Import mesh \(OBJ, STL, glTF and GLB\)/i.test(exportText)
       && xTiffCount === 1 && xGeoCount === 1 && xMeshCount === 1,
-      `TIFF16 ${/TIFF16/i.test(exportText)} (${xTiffCount}), GeoTIFF16 ${/GeoTIFF16/i.test(exportText)} (${xGeoCount}), import mesh ${/Import mesh \(OBJ and STL\)/i.test(exportText)} (${xMeshCount})`);
+      `TIFF16 ${/TIFF16/i.test(exportText)} (${xTiffCount}), GeoTIFF16 ${/GeoTIFF16/i.test(exportText)} (${xGeoCount}), import mesh ${/Import mesh \(OBJ, STL, glTF and GLB\)/i.test(exportText)} (${xMeshCount})`);
     const tiffDl = await grabDownload(xp, () => xp.click("#btn-export-height-tiff16"), 120000);
     const tTags = tiffTags(tiffDl.buf);
     const tMsg = (await xStatus()).message;
@@ -2001,10 +2001,10 @@ try {
     const badGlb = path.join(TMP, "mesh.glb");
     fs.writeFileSync(badGlb, "glTF-not-supported");
     await xp.setInputFiles("#file-mesh", badGlb);
-    await xp.waitForFunction(() => /unsupported file type '\.glb'/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 30000 });
+    await xp.waitForFunction(() => /mesh import failed/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 30000 });
     const r3 = await xStatus();
-    ok("unsupported mesh extension .glb is refused with a clear message",
-      /unsupported file type '\.glb' \(supported: \.obj and \.stl\)/.test(r3.message) && r3.stats.objectCount === 3,
+    ok("unsupported mesh extension .glb with bad magic is refused with a clear message",
+      /mesh import failed/.test(r3.message) && r3.stats.objectCount === 3,
       `message "${r3.message}"`);
     // Undo removes the last imported object; redo restores it.
     await xp.click("#btn-undo");
@@ -2030,6 +2030,132 @@ try {
       geotiffImportBackDelta: Number(Math.abs(xSumBack - xSum0).toFixed(4)),
     };
     await xCtx.close();
+  }
+
+  // ---------------------------- interchange part two: 32-bit TIFF/RAW + glTF/GLB import
+  section("Interchange part two: 32-bit TIFF/RAW export and committed glTF/GLB fixtures through core");
+  {
+    const zErrors = [];
+    const { context: zCtx, page: zp } = await boot(browser, base, { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 }, zErrors);
+    const zStatus = () => zp.evaluate(() => window.__terrane.status());
+    const fx = (name) => path.join(CHECKS, "fixtures", name);
+    const tiffTags = (buf) => {
+      if (buf.length < 8 || buf.subarray(0, 4).toString("latin1") !== "II*\0") return null;
+      const off = buf.readUInt32LE(4);
+      const n = buf.readUInt16LE(off);
+      const tags = {};
+      for (let i = 0; i < n; i++) {
+        const e = off + 2 + i * 12;
+        const tag = buf.readUInt16LE(e);
+        const type = buf.readUInt16LE(e + 2);
+        const count = buf.readUInt32LE(e + 4);
+        let val;
+        if (type === 3) val = count === 1 ? buf.readUInt16LE(e + 8) : [buf.readUInt16LE(e + 8), buf.readUInt16LE(e + 10)];
+        else val = buf.readUInt32LE(e + 8);
+        tags[tag] = { type, count, val };
+      }
+      return tags;
+    };
+    const z0 = await zStatus();
+    const zSum0 = await zp.evaluate(() => window.__terrane.heightSum());
+    await zp.click('.tw-rail-btn[data-panel="export"]');
+    await zp.waitForTimeout(200);
+    const zText = await zp.locator("#panel-body").innerText();
+    ok("export panel offers 32-bit TIFF, 32-bit GeoTIFF, RAW32 and glTF/GLB mesh import controls",
+      /TIFF32/i.test(zText) && /GeoTIFF32/i.test(zText) && /RAW32/i.test(zText)
+      && /Import mesh \(OBJ, STL, glTF and GLB\)/i.test(zText)
+      && (await zp.locator("#btn-export-height-tiff32").count()) === 1
+      && (await zp.locator("#btn-export-height-geotiff32").count()) === 1
+      && (await zp.locator("#btn-export-height-raw32").count()) === 1,
+      `TIFF32 ${/TIFF32/i.test(zText)}, GeoTIFF32 ${/GeoTIFF32/i.test(zText)}, RAW32 ${/RAW32/i.test(zText)}, import heading ${/Import mesh \(OBJ, STL, glTF and GLB\)/i.test(zText)}`);
+    const t32Dl = await grabDownload(zp, () => zp.click("#btn-export-height-tiff32"), 120000);
+    const t32 = tiffTags(t32Dl.buf);
+    const t32Msg = (await zStatus()).message;
+    ok("32-bit TIFF height export writes float32 samples (SampleFormat 3) at the grid size",
+      t32Dl.name === "terrane-height-32bit.tiff" && t32 && t32[258] && t32[258].val === 32
+        && t32[339] && t32[339].val === 3 && t32[259].val === 1
+        && t32[256].val === z0.gridW && t32[257].val === z0.gridH
+        && t32Dl.buf.length >= z0.gridW * z0.gridH * 4 && /^TIFF32 height exported/.test(t32Msg),
+      `${t32Dl.name}, ${t32Dl.buf.length.toLocaleString("en-US")} bytes, bits ${t32 && t32[258] ? t32[258].val : "?"}, sample format ${t32 && t32[339] ? t32[339].val : "?"}, message "${t32Msg.slice(0, 52)}"`);
+    const g32Dl = await grabDownload(zp, () => zp.click("#btn-export-height-geotiff32"), 120000);
+    const g32 = tiffTags(g32Dl.buf);
+    ok("32-bit GeoTIFF height export writes float32 samples and GeoKeys",
+      g32Dl.name === "terrane-height-geotiff32.tif" && g32 && g32[258].val === 32 && g32[339] && g32[339].val === 3
+        && g32[34735] && g32[34735].count >= 4 && g32Dl.buf.length > t32Dl.buf.length
+        && /^GEOTIFF32 height exported/.test((await zStatus()).message),
+      `${g32Dl.name}, ${g32Dl.buf.length.toLocaleString("en-US")} bytes, bits ${g32 && g32[258] ? g32[258].val : "?"}, GeoKeyDirectory count ${g32 && g32[34735] ? g32[34735].count : "?"}`);
+    const rawDl = await grabDownload(zp, () => zp.click("#btn-export-height-raw32"), 120000);
+    const rawMsg = (await zStatus()).message;
+    ok("RAW32 height export writes 4 bytes per cell of little-endian float32 with no header",
+      rawDl.name === "terrane-height-raw32.raw" && rawDl.buf.length === z0.gridW * z0.gridH * 4
+        && /^RAW32 height exported/.test(rawMsg),
+      `${rawDl.name}, ${rawDl.buf.length.toLocaleString("en-US")} bytes for ${z0.gridW}×${z0.gridH}, message "${rawMsg.slice(0, 56)}"`);
+    // Read RAW32 and TIFF32 back through the Generate panel importer.
+    await zp.click('.tw-rail-btn[data-panel="generate"]');
+    await zp.waitForTimeout(200);
+    await zp.selectOption("#import-format", "raw32");
+    await zp.waitForFunction(() => !!document.getElementById("import-width"), null, { timeout: 10000 });
+    await zp.evaluate(({ w, h }) => {
+      for (const [id, v] of [["import-width", w], ["import-height", h]]) {
+        const el = document.getElementById(id);
+        el.value = String(v);
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    }, { w: z0.gridW, h: z0.gridH });
+    await zp.setInputFiles("#file-heightmap", rawDl.path);
+    await zp.waitForFunction(() => /^Heightfield imported from .*raw32/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 60000 });
+    await zp.waitForTimeout(200);
+    const zRawBack = await zp.evaluate(() => window.__terrane.heightSum());
+    ok("exported RAW32 imports back at the same grid and heights",
+      (await zStatus()).gridW === z0.gridW && (await zStatus()).gridH === z0.gridH && Math.abs(zRawBack - zSum0) < 0.01,
+      `height sum ${zRawBack.toFixed(4)} vs ${zSum0.toFixed(4)}`);
+    await zp.setInputFiles("#file-heightmap", t32Dl.path);
+    await zp.waitForFunction(() => /^Heightfield imported from .*tiff/i.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 60000 });
+    await zp.waitForTimeout(200);
+    const zTiffBack = await zp.evaluate(() => window.__terrane.heightSum());
+    ok("exported 32-bit TIFF imports back through the core TIFF reader at the same grid and heights",
+      (await zStatus()).gridW === z0.gridW && Math.abs(zTiffBack - zSum0) < 0.01,
+      `height sum ${zTiffBack.toFixed(4)} vs ${zSum0.toFixed(4)}`);
+    // Committed glTF and GLB fixtures.
+    await zp.click('.tw-rail-btn[data-panel="export"]');
+    await zp.waitForTimeout(200);
+    const meshImport = async (fixture) => {
+      await zp.setInputFiles("#file-mesh", fx(fixture));
+      await zp.waitForFunction(() => /^(Imported |Mesh import failed)/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 30000 });
+      await zp.waitForTimeout(150);
+      return zStatus();
+    };
+    let zs = await meshImport("triangle.gltf");
+    ok("committed triangle.gltf imports as one placed object with node translation baked in",
+      /^Imported GLTF mesh 'triangle': 1 triangles, 3 vertices/.test(zs.message) && zs.stats.objectCount === 1 && zs.stats.undo >= 1,
+      `message "${zs.message}", objects ${zs.stats.objectNames.join(", ")}`);
+    zs = await meshImport("triangle.glb");
+    ok("committed triangle.glb imports as one placed object through parse_glb",
+      /^Imported GLB mesh 'triangle2?': 1 triangles, 3 vertices/.test(zs.message) && zs.stats.objectCount === 2,
+      `message "${zs.message}", objects ${zs.stats.objectNames.join(", ")}`);
+    zs = await meshImport("external-buffer.gltf");
+    ok("glTF with an external .bin buffer is refused with a clear browser message and objects stay",
+      /mesh import failed: .*browser glTF import supports self-contained/.test(zs.message) && zs.stats.objectCount === 2,
+      `message "${zs.message.slice(0, 130)}"`);
+    zs = await meshImport("bad.gltf");
+    ok("malformed glTF with no meshes is refused and the object list stays",
+      /^Mesh import failed: mesh import failed:/.test(zs.message) && zs.stats.objectCount === 2,
+      `message "${zs.message.slice(0, 100)}"`);
+    await zp.screenshot({ path: path.join(CHECKS, "desktop-interchange-v172-1440.png") });
+    ok("interchange part two page has no console errors", zErrors.length === 0, zErrors.join(" | ").slice(0, 220));
+    numbers.interchangeV172 = {
+      tiff32: { name: t32Dl.name, bytes: t32Dl.buf.length, width: t32[256].val, height: t32[257].val, bits: t32[258].val, sampleFormat: t32[339].val },
+      geotiff32: { name: g32Dl.name, bytes: g32Dl.buf.length, bits: g32[258].val, geokeyCount: g32[34735].count },
+      raw32: { name: rawDl.name, bytes: rawDl.buf.length, cells: z0.gridW * z0.gridH },
+      roundTrip: { raw32SumDelta: Number(Math.abs(zRawBack - zSum0).toFixed(6)), tiff32SumDelta: Number(Math.abs(zTiffBack - zSum0).toFixed(6)) },
+      fixtures: {
+        triangleGltf: fs.statSync(fx("triangle.gltf")).size,
+        triangleGlb: fs.statSync(fx("triangle.glb")).size,
+        externalBufferGltf: fs.statSync(fx("external-buffer.gltf")).size,
+        badGltf: fs.statSync(fx("bad.gltf")).size,
+      },
+    };
+    await zCtx.close();
   }
 
   // ------------------------------------------------------------------ phone
