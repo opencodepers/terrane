@@ -236,6 +236,12 @@ export async function loadEngine(url) {
       }
       return meta;
     },
+    // Shared-core node graph: status/list/add/remove/connect/disconnect/evaluate/reset.
+    graph(payload) {
+      writeInput(JSON.stringify(payload));
+      call(ex.tw_graph());
+      return JSON.parse(outputText());
+    },
     splat(payload) {
       writeInput(JSON.stringify(payload));
       call(ex.tw_splat());
