@@ -2522,7 +2522,7 @@ function renderGraphPanel(body = $("panel-body")) {
     </div>
     <div class="tw-section">
       <div class="s2-Section-header"><span data-icon="plus"></span> Add a node</div>
-      ${rowSelect("graph-add-kind", "Kind", c.addKind, [["generator", "Generator (fBm)"], ["output", "Output"]], "added nodes start unconnected")}
+      ${rowSelect("graph-add-kind", "Kind", c.addKind, [["generator", "Generator (fBm)"], ["tile", "Tile generator (2×2)"], ["operation", "Operation (blend 0.5)"], ["erosion", "Hydraulic erosion"], ["thermal", "Thermal erosion"], ["process", "Process (fluvial)"], ["mask-generator", "Mask generator (noise)"], ["mask-operation", "Mask operation (invert)"], ["mask", "Mask (0.5)"], ["scalar", "Scalar (1.0)"], ["output", "Output"]], "plugin nodes need a file and are refused in the browser")}
       <div class="tw-btn-row"><button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-graph-add" type="button">Add node</button></div>
     </div>
     <div class="tw-section">
