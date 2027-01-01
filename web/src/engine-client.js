@@ -91,6 +91,7 @@ export async function createEngine(workerUrl = new URL("./engine-worker.js", imp
     graph: (payload) => call("graph", payload),
     materials: (payload) => call("materials", payload),
     exportSplat: (spec) => call("exportSplat", spec),
+    exportSet: () => call("exportSet"),
     terminate: () => worker.terminate(),
   };
 }

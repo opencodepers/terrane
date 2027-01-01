@@ -821,7 +821,7 @@ fn sample_ref(
     out
 }
 
-fn blend_channel(dst: f32, src: f32, alpha: f32, mode: BlendMode) -> f32 {
+pub(crate) fn blend_channel(dst: f32, src: f32, alpha: f32, mode: BlendMode) -> f32 {
     let mixed = match mode {
         BlendMode::Normal => src,
         BlendMode::Multiply => dst * src,

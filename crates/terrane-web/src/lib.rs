@@ -13,9 +13,12 @@ use std::sync::Mutex;
 use terrane_core::carve::{
     carve_rivers, carve_roads, validate_rivers, validate_roads, RiverSpec, RoadSpec,
 };
+use terrane_core::color::BlendMode;
 use terrane_core::csg::{csg_mesh_objects, csg_terrain_heightfield, CsgOp};
+use terrane_core::erosion::{ErosionParams, ThermalParams};
+use terrane_core::erosion_extra::{FluvialParams, ProcessParams};
 use terrane_core::format::encode_project;
-use terrane_core::generator::{FbmParams, Generator, Pipeline};
+use terrane_core::generator::{FbmParams, Generator, Op, Operand, Pipeline};
 use terrane_core::heightfield::{Heightfield, Meta};
 use terrane_core::objects::{validate_objects, MeshObject, MeshObjectKind};
 use terrane_core::protect::{flatten_pads, validate_pads, PadSpec};
@@ -4374,26 +4377,86 @@ fn graph_action(state: &mut State, input: &Value) -> Result<Value, String> {
                 .and_then(Value::as_str)
                 .unwrap_or("generator");
             let seed = state.height().meta.seed;
+            let next_seed = |pred: &dyn Fn(&NodeKind) -> bool| {
+                seed.wrapping_add(g0.nodes.iter().filter(|n| pred(&n.kind)).count() as u64 + 1)
+            };
+            let fbm = |seed: u64| {
+                Generator::Fbm(FbmParams {
+                    seed,
+                    frequency: 3.0,
+                    octaves: 7,
+                    lacunarity: 2.0,
+                    gain: 0.5,
+                    offset: 0.0,
+                })
+            };
             let (count, node_kind) = match kind {
                 "generator" => (
                     "gen",
                     NodeKind::Generator {
-                        generator: Generator::Fbm(FbmParams {
-                            seed: seed.wrapping_add(
-                                g0.nodes
-                                    .iter()
-                                    .filter(|n| matches!(n.kind, NodeKind::Generator { .. }))
-                                    .count() as u64
-                                    + 1,
-                            ),
-                            frequency: 3.0,
-                            octaves: 7,
-                            lacunarity: 2.0,
-                            gain: 0.5,
-                            offset: 0.0,
+                        generator: fbm(next_seed(&|k| matches!(k, NodeKind::Generator { .. }))),
+                    },
+                ),
+                "tile" => (
+                    "tile",
+                    NodeKind::Tile {
+                        generator: fbm(next_seed(&|k| matches!(k, NodeKind::Tile { .. }))),
+                        cols: 2,
+                        rows: 2,
+                    },
+                ),
+                "operation" => (
+                    "op",
+                    NodeKind::Operation {
+                        op: Op::Blend {
+                            layer: Operand::Constant { value: 0.5 },
+                            amount: 0.5,
+                        },
+                    },
+                ),
+                "erosion" => (
+                    "ero",
+                    NodeKind::Erosion {
+                        params: ErosionParams {
+                            droplets: 400,
+                            max_steps: 32,
+                            seed: next_seed(&|k| matches!(k, NodeKind::Erosion { .. })),
+                            ..ErosionParams::default()
+                        },
+                    },
+                ),
+                "thermal" => (
+                    "thm",
+                    NodeKind::Thermal {
+                        params: ThermalParams::default(),
+                        strata: None,
+                    },
+                ),
+                "process" => (
+                    "pro",
+                    NodeKind::Process {
+                        params: ProcessParams::Fluvial(FluvialParams {
+                            seed: next_seed(&|k| matches!(k, NodeKind::Process { .. })),
+                            ..FluvialParams::default()
                         }),
                     },
                 ),
+                "mask-generator" => (
+                    "mgen",
+                    NodeKind::MaskGenerator {
+                        generator: MaskGenerator::Noise {
+                            seed: next_seed(&|k| matches!(k, NodeKind::MaskGenerator { .. })),
+                            frequency: 4.0,
+                            octaves: 4,
+                            lacunarity: 2.0,
+                            gain: 0.5,
+                            offset: 0.0,
+                        },
+                    },
+                ),
+                "mask-operation" => ("mop", NodeKind::MaskOperation { op: MaskOp::Invert }),
+                "mask" => ("msk", NodeKind::Mask { value: 0.5 }),
+                "scalar" => ("scl", NodeKind::Scalar { value: 1.0 }),
                 "output" => {
                     if g0.nodes.iter().any(|n| matches!(n.kind, NodeKind::Output)) {
                         return Err(
@@ -4403,9 +4466,15 @@ fn graph_action(state: &mut State, input: &Value) -> Result<Value, String> {
                     }
                     ("out", NodeKind::Output)
                 }
+                "plugin" => {
+                    return Err(
+                        "graph: plugin nodes need a .wasm or .wat file on disk and cannot run in the browser"
+                            .to_string(),
+                    )
+                }
                 other => {
                     return Err(format!(
-                        "graph: browser can add generator or output nodes; got '{other}'"
+                        "graph: unknown node kind '{other}' (browser supports generator, tile, operation, erosion, thermal, process, mask-generator, mask-operation, mask, scalar and output; plugin is refused)"
                     ))
                 }
             };
@@ -4824,12 +4893,19 @@ fn export_splat(state: &mut State, input: &Value) -> Result<(), String> {
 
 /// Deterministic FNV-1a digest over every weight sample in layer order, so the
 /// desktop/core test and the browser check can compare the same fixture.
-fn material_digest(splat: &SplatMap) -> String {
+fn material_digest(splat: &SplatMap, layers: &[MaterialLayer]) -> String {
     // Digest weights at 1e-3 resolution so a fixture reads the same across
     // native (x86-64) and wasm32 builds, where f32 rounding can differ in the
-    // last bits without changing any weight by more than 1e-6.
+    // last bits without changing any weight by more than 1e-6. Layer names and
+    // blend modes are part of the digest, so per-layer blending must match too.
     let mut h: u64 = 0xcbf29ce484222325;
-    for plane in &splat.weights {
+    for (i, plane) in splat.weights.iter().enumerate() {
+        if let Some(layer) = layers.get(i) {
+            for b in layer.name.bytes().chain(layer.blend.as_str().bytes()) {
+                h ^= b as u64;
+                h = h.wrapping_mul(0x100000001b3);
+            }
+        }
         for &v in plane {
             let q = (v as f64 * 1_000.0).round() as i64 as u64;
             h ^= q.wrapping_add(0x9e3779b97f4a7c15);
@@ -4861,6 +4937,7 @@ fn materials_reply(state: &State, preview: Option<Value>) -> Value {
                 "curvatureMin": l.curvature_min,
                 "curvatureMax": l.curvature_max,
                 "tiling": l.tiling,
+                "blend": l.blend.as_str(),
             })
         })
         .collect();
@@ -4879,7 +4956,9 @@ fn materials_reply(state: &State, preview: Option<Value>) -> Value {
                 .collect()
         })
         .unwrap_or_default();
-    let digest = splat.map(material_digest).unwrap_or_default();
+    let digest = splat
+        .map(|s| material_digest(s, &state.project.materials))
+        .unwrap_or_default();
     let bytes: usize = splat
         .map(|s| s.weights.iter().map(|p| p.len() * 4).sum())
         .unwrap_or(0);
@@ -5073,6 +5152,64 @@ fn materials_action(state: &mut State, input: &Value) -> Result<Value, String> {
             state.project = next;
             state.message = format!("Material layer '{name}' updated; weights recomputed");
         }
+        "blend" => {
+            let name = input_name(input, "name")
+                .ok_or_else(|| "material layer name must not be empty".to_string())?;
+            let mode = input
+                .get("blend")
+                .and_then(Value::as_str)
+                .unwrap_or("normal")
+                .to_ascii_lowercase();
+            let blend = match mode.as_str() {
+                "normal" => BlendMode::Normal,
+                "multiply" => BlendMode::Multiply,
+                "add" => BlendMode::Add,
+                "screen" => BlendMode::Screen,
+                "overlay" => BlendMode::Overlay,
+                other => {
+                    return Err(format!(
+                        "material blend mode '{other}' is not one of normal, multiply, add, screen, overlay"
+                    ))
+                }
+            };
+            ensure_materials(&mut state.project);
+            let mut next = state.project.clone();
+            {
+                let layer = layer_mut(&mut next.materials, &name)?;
+                layer.blend = blend;
+                layer
+                    .validate(&next.textures)
+                    .map_err(|e| format!("material layer error: {e}"))?;
+            }
+            state.snapshot();
+            state.project = next;
+            state.message = format!("Material layer '{name}' blend mode set to {mode}");
+        }
+        "paint" => {
+            let name = input_name(input, "name")
+                .ok_or_else(|| "material layer name must not be empty".to_string())?;
+            ensure_materials(&mut state.project);
+            if !state.project.materials.iter().any(|l| l.name == name) {
+                return Err(format!("material layer '{name}' does not exist"));
+            }
+            let x = f32_of(input, "x", 0.5);
+            let y = f32_of(input, "y", 0.5);
+            let radius = f32_of(input, "radius", 0.1);
+            let strength = f32_of(input, "strength", 0.5);
+            guard_aux_bytes(state, cells * 8, "material weight paint")?;
+            let report = state
+                .project
+                .splat
+                .as_mut()
+                .ok_or_else(|| "no splat map yet: compute material weights first".to_string())?
+                .paint(&name, w, h, x, y, radius, strength)
+                .map_err(|e| format!("material weight paint failed: {e}"))?;
+            state.snapshot();
+            state.message = format!(
+                "Material layer '{name}' weight painted: {} cells changed",
+                report.changed_cells
+            );
+        }
         "preview" => {
             if state.project.materials.is_empty() {
                 ensure_materials(&mut state.project);
@@ -5080,7 +5217,7 @@ fn materials_action(state: &mut State, input: &Value) -> Result<Value, String> {
         }
         other => {
             return Err(format!(
-                "unknown materials action '{other}' (choose status, auto, add, remove, move, mute, update or preview)"
+                "unknown materials action '{other}' (choose status, auto, add, remove, move, mute, update, blend, paint or preview)"
             ))
         }
     }
@@ -5117,6 +5254,210 @@ pub extern "C" fn tw_splat() -> u32 {
         splat_action(s, &input)
     });
     finish_json(r)
+}
+
+fn crc32_bytes(data: &[u8]) -> u32 {
+    let mut crc = 0xffff_ffffu32;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xedb8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
+fn zip_store(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for (name, data) in entries {
+        let offset = out.len() as u32;
+        let crc = crc32_bytes(data);
+        let n = name.as_bytes();
+        out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0x21u16.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(n.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(n);
+        out.extend_from_slice(data);
+        central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0x21u16.to_le_bytes());
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        central.extend_from_slice(&(n.len() as u16).to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u32.to_le_bytes());
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(n);
+    }
+    let cd_offset = out.len() as u32;
+    out.extend_from_slice(&central);
+    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(central.len() as u32).to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+/// Simple deterministic ambient occlusion from the terrain horizon in eight
+/// directions. 255 = open sky, 0 = fully occluded by nearby terrain.
+fn ao_bytes(hf: &Heightfield) -> Vec<u8> {
+    let w = hf.width;
+    let h = hf.height;
+    let dx = hf.meta.world_size_m / (w.saturating_sub(1).max(1)) as f32;
+    let dz = hf.meta.world_size_m / (h.saturating_sub(1).max(1)) as f32;
+    let hs = hf.meta.height_scale_m;
+    let dirs: [(i32, i32); 8] = [
+        (1, 0),
+        (-1, 0),
+        (0, 1),
+        (0, -1),
+        (1, 1),
+        (-1, 1),
+        (1, -1),
+        (-1, -1),
+    ];
+    let steps = [1usize, 2, 4, 8, 16];
+    let mut out = vec![0u8; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let c = hf.get(x, y);
+            let mut sum = 0.0f32;
+            for (dy, dxs) in dirs {
+                let mut max_tan = 0.0f32;
+                for &st in &steps {
+                    let sx = (x as i32 + dxs * st as i32).clamp(0, w as i32 - 1) as usize;
+                    let sy = (y as i32 + dy * st as i32).clamp(0, h as i32 - 1) as usize;
+                    let dist =
+                        st as f32 * ((dx * dxs as f32).powi(2) + (dz * dy as f32).powi(2)).sqrt();
+                    let rise = (hf.get(sx, sy) - c) * hs;
+                    if rise > 0.0 && dist > 1e-6 {
+                        max_tan = max_tan.max(rise / dist);
+                    }
+                }
+                sum += max_tan.atan() / std::f32::consts::FRAC_PI_2;
+            }
+            let ao = (1.0 - (sum / 8.0) * 0.85).clamp(0.0, 1.0);
+            out[y * w + x] = (ao * 255.0).round() as u8;
+        }
+    }
+    out
+}
+
+/// Export a game-engine texture set as one stored ZIP archive with a manifest:
+/// height.png (16-bit), normal.png (RGB8), ao.png (8-bit), plus splat.png when
+/// the project has a splat map or the first mask layer as mask-<name>.png.
+fn export_set(state: &mut State, _input: &Value) -> Result<(), String> {
+    if !state.ready {
+        return Err("no terrain yet: generate one first".to_string());
+    }
+    let hf = state.height();
+    let w = hf.width;
+    let h = hf.height;
+    let cells = w * h;
+    guard_aux_bytes(state, cells * 16, "texture set export")?;
+    let height_png = {
+        let data = maps::map_gray16(hf, maps::MapKind::Height)
+            .map_err(|e| format!("height map error: {e}"))?;
+        maps::encode_gray16_be_png(w, h, &data).map_err(|e| format!("height PNG error: {e}"))?
+    };
+    let normal_png = {
+        let rgb = maps::normal_map(hf, 1.0).map_err(|e| format!("normal map error: {e}"))?;
+        maps::encode_rgb8_png(w, h, &rgb).map_err(|e| format!("normal PNG error: {e}"))?
+    };
+    let ao_png = {
+        let ao = ao_bytes(hf);
+        maps::encode_gray8_png(w, h, &ao).map_err(|e| format!("AO PNG error: {e}"))?
+    };
+    let mut entries: Vec<(String, Vec<u8>)> = vec![
+        ("height.png".to_string(), height_png),
+        ("normal.png".to_string(), normal_png),
+        ("ao.png".to_string(), ao_png),
+    ];
+    let mut files = vec![
+        json!({"name": "height.png", "format": "png16", "bytes": entries[0].1.len(), "units": "normalized height 0..1 (16-bit big-endian grayscale PNG, value/65535; multiply by heightScaleM for metres)"}),
+        json!({"name": "normal.png", "format": "png8_rgb", "bytes": entries[1].1.len(), "units": "tangent-space normal (RGB8 PNG, xyz = rgb/255*2-1, +Y up, strength 1.0)"}),
+        json!({"name": "ao.png", "format": "png8_gray", "bytes": entries[2].1.len(), "units": "ambient occlusion 0..1 (8-bit grayscale PNG, 255 = open sky, 0 = occluded)"}),
+    ];
+    if let Some(splat) = state.project.splat.as_ref() {
+        let rgb = splat
+            .preview_rgb(cells)
+            .map_err(|e| format!("splat preview error: {e}"))?;
+        let png = maps::encode_rgb8_png(w, h, &rgb).map_err(|e| format!("splat PNG error: {e}"))?;
+        files.push(json!({"name": "splat.png", "format": "png8_rgb", "bytes": png.len(), "units": "splat material weights (RGB8 PNG preview, channels/255 = normalized weights)"}));
+        entries.push(("splat.png".to_string(), png));
+    } else if let Some(mask) = state.project.masks.first() {
+        let mask_u8: Vec<u8> = mask
+            .data
+            .iter()
+            .map(|&v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
+            .collect();
+        let png =
+            maps::encode_gray8_png(w, h, &mask_u8).map_err(|e| format!("mask PNG error: {e}"))?;
+        let name = format!("mask-{}.png", mask.name);
+        files.push(json!({"name": name, "format": "png8_gray", "bytes": png.len(), "units": "mask value 0..1 (8-bit grayscale PNG, value/255)"}));
+        entries.push((name, png));
+    } else {
+        return Err("texture set export needs a splat map or a mask layer first: it always writes height, normal and AO plus one splat or mask texture".to_string());
+    }
+    let manifest = json!({
+        "format": "terrane-texture-set",
+        "version": 1,
+        "grid": [w, h],
+        "worldSizeM": hf.meta.world_size_m,
+        "heightScaleM": hf.meta.height_scale_m,
+        "generator": "terrane-core",
+        "files": files,
+    });
+    let manifest_bytes = serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
+    entries.push(("manifest.json".to_string(), manifest_bytes));
+    let zip = zip_store(&entries);
+    state.output = zip;
+    state.last_export_bytes = state.output.len();
+    state.message = format!(
+        "Texture set exported: {} files in one ZIP ({}x{}, {} bytes)",
+        files.len(),
+        w,
+        h,
+        state.output.len()
+    );
+    Ok(())
+}
+
+#[no_mangle]
+pub extern "C" fn tw_export_set() -> u32 {
+    match with_state(|s| {
+        let input = read_input(s)?;
+        export_set(s, &input)?;
+        Ok(())
+    }) {
+        Some(()) => 0,
+        None => 1,
+    }
 }
 
 #[no_mangle]
@@ -7228,6 +7569,64 @@ mod tests {
     }
 
     #[test]
+    fn export_set_writes_zip_with_manifest_sizes_and_units() {
+        let _guard = lock_tests();
+        send(r#"{"preset":"alpine","size":64,"seed":7,"name":"SetExport"}"#);
+        assert_eq!(tw_new(), 0, "{}", message());
+        // Without a splat map or mask the set is refused clearly.
+        send_json(json!({}));
+        assert_eq!(tw_export_set(), 1);
+        assert!(
+            message().contains("needs a splat map or a mask layer"),
+            "{}",
+            message()
+        );
+        // Create a splat map and export the complete set in one ZIP.
+        send_json(json!({"action":"init","materials":["grass","rock","sand","snow"]}));
+        assert_eq!(tw_splat(), 0, "{}", message());
+        send_json(json!({}));
+        assert_eq!(tw_export_set(), 0, "{}", message());
+        let zip = with_state(|s| Ok(s.output.clone())).unwrap();
+        assert_eq!(&zip[..4], b"PK\x03\x04");
+        let mut entries: std::collections::HashMap<String, Vec<u8>> =
+            std::collections::HashMap::new();
+        let mut pos = 0usize;
+        while pos + 30 <= zip.len() && zip[pos..pos + 4] == [0x50, 0x4b, 0x03, 0x04] {
+            let crc = u32::from_le_bytes(zip[pos + 14..pos + 18].try_into().unwrap());
+            let size = u32::from_le_bytes(zip[pos + 18..pos + 22].try_into().unwrap()) as usize;
+            let nlen = u16::from_le_bytes(zip[pos + 26..pos + 28].try_into().unwrap()) as usize;
+            let elen = u16::from_le_bytes(zip[pos + 28..pos + 30].try_into().unwrap()) as usize;
+            let name = String::from_utf8(zip[pos + 30..pos + 30 + nlen].to_vec()).unwrap();
+            let start = pos + 30 + nlen + elen;
+            let data = zip[start..start + size].to_vec();
+            assert_eq!(crc32_bytes(&data), crc, "crc {name}");
+            entries.insert(name, data);
+            pos = start + size;
+        }
+        for name in [
+            "height.png",
+            "normal.png",
+            "ao.png",
+            "splat.png",
+            "manifest.json",
+        ] {
+            assert!(entries.contains_key(name), "missing {name}");
+        }
+        let manifest: Value = serde_json::from_slice(&entries["manifest.json"]).unwrap();
+        assert_eq!(manifest["format"], "terrane-texture-set");
+        let files = manifest["files"].as_array().unwrap();
+        assert_eq!(files.len(), 4);
+        for f in files {
+            let name = f["name"].as_str().unwrap();
+            assert_eq!(f["bytes"].as_u64().unwrap() as usize, entries[name].len());
+            assert!(entries[name].starts_with(&[0x89, b'P', b'N', b'G']));
+            assert!(f["units"].as_str().unwrap().len() > 8);
+        }
+        assert!(manifest["grid"][0] == 64 && manifest["grid"][1] == 64);
+        assert!(message().contains("Texture set exported"));
+    }
+
+    #[test]
     fn material_fixture_auto_weights_match_core_and_survive_project_roundtrip() {
         let _guard = lock_tests();
         let raw = include_str!("../../../web/checks/fixtures/material-fixture.json");
@@ -7305,6 +7704,40 @@ mod tests {
         let muted = out();
         assert_eq!(muted["materialsView"]["means"][3].as_f64().unwrap(), 0.0);
         assert_ne!(muted["materialsView"]["digest"], digest);
+        // Per-layer blend mode changes the digest and survives a project round trip.
+        send_json(json!({"action": "blend", "name": "rock", "blend": "multiply"}));
+        assert_eq!(tw_materials(), 0, "{}", message());
+        let blended = out();
+        assert_eq!(blended["materialsView"]["layers"][1]["blend"], "multiply");
+        assert_ne!(
+            blended["materialsView"]["digest"],
+            muted["materialsView"]["digest"]
+        );
+        let blend_digest = blended["materialsView"]["digest"].clone();
+        let encoded_blend =
+            with_state(|s| encode_project(&s.project).map_err(|e| e.to_string())).unwrap();
+        let loaded_blend = terrane_core::format::parse_project(&encoded_blend)
+            .map_err(|e| e.to_string())
+            .unwrap();
+        assert_eq!(loaded_blend.materials[1].blend, BlendMode::Multiply);
+        assert_eq!(
+            material_digest(
+                loaded_blend.splat.as_ref().unwrap(),
+                &loaded_blend.materials
+            ),
+            blend_digest.as_str().unwrap()
+        );
+        // Brush paint changes weights and is one undo step.
+        let undo_before = with_state(|s| Ok(s.undo.len())).unwrap();
+        send_json(
+            json!({"action": "paint", "name": "rock", "x": 0.5, "y": 0.5, "radius": 0.25, "strength": 0.9}),
+        );
+        assert_eq!(tw_materials(), 0, "{}", message());
+        let painted = out();
+        assert!(painted["materialsView"]["digest"] != blend_digest);
+        assert_eq!(with_state(|s| Ok(s.undo.len())).unwrap(), undo_before + 1);
+        // Put the stack back before the existing add/remove assertions.
+        send_json(json!({"action": "blend", "name": "rock", "blend": "normal"}));
         // Adding and removing layers updates both the stack and weight planes.
         send_json(json!({"action": "add", "name": "lava"}));
         assert_eq!(tw_materials(), 0, "{}", message());
@@ -7439,9 +7872,30 @@ mod tests {
         assert_eq!(added["graphView"]["valid"], true);
         assert_eq!(added["graphView"]["nodes"].as_array().unwrap().len(), 3);
         // Unsupported node kinds are refused with a clear message.
-        send_json(json!({"action": "add", "kind": "erosion"}));
+        send_json(json!({"action": "add", "kind": "plugin"}));
         assert_eq!(tw_graph(), 1);
-        assert!(message().contains("generator or output"), "{}", message());
+        assert!(message().contains("plugin nodes"), "{}", message());
+        for (kind, prefix) in [
+            ("operation", "op"),
+            ("erosion", "ero"),
+            ("thermal", "thm"),
+            ("process", "pro"),
+            ("mask-generator", "mgen"),
+            ("mask-operation", "mop"),
+            ("mask", "msk"),
+            ("scalar", "scl"),
+            ("tile", "tile"),
+        ] {
+            send_json(json!({"action": "add", "kind": kind}));
+            assert_eq!(tw_graph(), 0, "{kind}: {}", message());
+            let added_kind = out();
+            assert!(
+                added_kind["added"].as_str().unwrap().starts_with(prefix),
+                "{kind}: {}",
+                added_kind["added"]
+            );
+            assert_eq!(added_kind["graphView"]["valid"], true, "{kind}");
+        }
         // Connected output: a second wire into out1.height is refused.
         send_json(
             json!({"action": "connect", "from": {"node": new_id, "port": "height"}, "to": {"node": "out1", "port": "height"}}),
@@ -7504,7 +7958,8 @@ mod tests {
             (sum1 - sum0).abs() > 1.0,
             "evaluation should change heights: {sum0} -> {sum1}"
         );
-        assert_eq!(with_state(|s| Ok(s.undo.len())).unwrap(), 4);
+        // At 64² the undo stack holds 8 snapshots; earlier edits filled it.
+        assert_eq!(with_state(|s| Ok(s.undo.len())).unwrap(), 8);
 
         let encoded =
             with_state(|s| encode_project(&s.project).map_err(|e| e.to_string())).unwrap();

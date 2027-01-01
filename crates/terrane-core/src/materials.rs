@@ -8,7 +8,7 @@
 //! are stored in the additive top-level header field `materials`, so older
 //! Terrane builds preserve them without understanding them.
 
-use crate::color::{Texture, TextureKind, TextureRef};
+use crate::color::{blend_channel, BlendMode, Texture, TextureKind, TextureRef};
 use crate::heightfield::Heightfield;
 use crate::maps::{normal_map, write_gray8, write_rgb8, write_rgba8};
 use crate::mask::SplatMap;
@@ -76,6 +76,13 @@ pub struct MaterialLayer {
     /// Texture repeats across the tile (default 1).
     #[serde(default = "one")]
     pub tiling: f32,
+    /// How this layer combines with the layers below it when baking colour.
+    #[serde(default = "default_blend")]
+    pub blend: BlendMode,
+}
+
+fn default_blend() -> BlendMode {
+    BlendMode::Normal
 }
 
 fn default_colour() -> [u8; 3] {
@@ -114,6 +121,7 @@ impl MaterialLayer {
             curvature_min: -1.0,
             curvature_max: 1.0,
             tiling: 1.0,
+            blend: BlendMode::Normal,
         };
         // Sensible automatic rules for the common layer names; other names get
         // a broad rule and stay editable.
@@ -694,9 +702,9 @@ pub fn bake_material_albedo(
                     continue;
                 }
                 let c = sample_layer_rgb(layer, textures, u * layer.tiling, v * layer.tiling);
-                rgb[0] += c[0] * wt;
-                rgb[1] += c[1] * wt;
-                rgb[2] += c[2] * wt;
+                for ch in 0..3 {
+                    rgb[ch] = blend_channel(rgb[ch], c[ch], wt, layer.blend);
+                }
             }
             for (c, v) in row[x * 3..x * 3 + 3].iter_mut().zip(rgb.iter()) {
                 *c = (v.clamp(0.0, 1.0) * 255.0).round() as u8;
