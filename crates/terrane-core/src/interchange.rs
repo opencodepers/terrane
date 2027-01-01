@@ -387,6 +387,62 @@ pub fn raster_bytes(hf: &Heightfield, format: RasterFormat, kind: MapKind) -> Re
     }
 }
 
+/// Assemble a raster interchange file in memory with optional georeferencing.
+/// Supports OpenEXR (16-bit half or 32-bit float scanlines; georeferencing is
+/// noted in the header comment) and classic TIFF / GeoTIFF (16-bit unsigned or
+/// 32-bit float) for the maps [`map_planes`] supports. GeoTIFF-style formats
+/// (`GeoTiff16`, `GeoTiff32`) need `georef`; pass `GeoRef::from_heightfield`.
+pub fn raster_bytes_with_georef(
+    hf: &Heightfield,
+    format: RasterFormat,
+    kind: MapKind,
+    georef: Option<GeoRef>,
+) -> Result<Vec<u8>> {
+    hf.validate()?;
+    if format.is_georeferenced() && georef.is_none() {
+        return Err(TerraneError::Invalid(
+            "georeferencing is required for GeoTIFF export".to_string(),
+        ));
+    }
+    if matches!(format, RasterFormat::Tiff16 | RasterFormat::GeoTiff16)
+        && kind != MapKind::Height
+        && kind != MapKind::Shaded
+        && kind != MapKind::Colour
+        && kind != MapKind::Normal
+    {
+        return Err(TerraneError::Invalid(format!(
+            "16-bit TIFF supports height, shaded, colour and normal maps; map '{}' needs tiff32 or geotiff32",
+            kind.name()
+        )));
+    }
+    let (channels, planes) = map_planes(hf, kind)?;
+    match format {
+        RasterFormat::Exr16 | RasterFormat::Exr32 => Ok(exr_bytes(
+            hf,
+            kind,
+            &channels,
+            &planes,
+            format == RasterFormat::Exr16,
+            georef.as_ref(),
+        )),
+        RasterFormat::Tiff16
+        | RasterFormat::Tiff32
+        | RasterFormat::GeoTiff16
+        | RasterFormat::GeoTiff32 => tiff_bytes(
+            hf,
+            &channels,
+            &planes,
+            matches!(format, RasterFormat::Tiff32 | RasterFormat::GeoTiff32),
+            if format.is_georeferenced() {
+                georef.as_ref()
+            } else {
+                None
+            },
+            kind,
+        ),
+    }
+}
+
 /// Build channel names and planes for a heightfield with masks and splats
 /// baked in. The first channel is `height`, followed by one channel per mask
 /// (`mask_<name>`) and one per splat material (`splat_<material>`). Names are

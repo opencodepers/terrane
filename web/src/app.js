@@ -2593,7 +2593,7 @@ const PANEL_META = {
   objects: { title: "Objects and CSG", icon: "file-binary", chip: "core CSG" },
   views: { title: "Views and maps", icon: "table", chip: "WebGL" },
   masks: { title: "Masks and splat", icon: "table", chip: "masks · splat PNG8" },
-  export: { title: "Export", icon: "download", chip: "PNG · OBJ · STL · project" },
+  export: { title: "Export", icon: "download", chip: "PNG · TIFF · OBJ · project" },
   library: { title: "Project library", icon: "book", chip: "folders · tags · slots" },
 };
 
@@ -3241,9 +3241,14 @@ function renderPanel() {
         <p class="s2-Section-note">Height and erosion maps written by <code>terrane-core</code> as 16-bit grayscale PNG (big-endian samples, 0 to 65535) or uncompressed half-float OpenEXR. Height is in height units; erosion is normalised to its 99.5th percentile. Erosion export needs erosion first (run Erosion, then export). A heightmap exported here imports back through <strong>Import heightmap</strong> in the Generate panel (PNG16 or single-channel EXR, grid 64–4096, resident plan checked before the terrain is replaced).</p>
         <div class="s2-Field-row tw-row-toggle"><label for="export-bake-layers">Bake mask and splat layers into the height export</label><input class="s2-Switch" type="checkbox" id="export-bake-layers"${state.exportBakeLayers ? " checked" : ""}></div>
         <p class="s2-Section-note">With this on, <strong>Height EXR</strong> writes one channel per mask (<code>mask_&lt;name&gt;</code>) and splat material (<code>splat_&lt;material&gt;</code>) next to <code>height</code>; <strong>Height 16-bit PNG</strong> cannot store extra channels and drops masks and splats with a message. The combined export is priced against the 1,024 MiB resident ceiling before allocation and refused with a message if it would cross it.</p>
+        <p class="s2-Section-note">16-bit TIFF and GeoTIFF come from the shared <code>terrane-core</code> path <code>raster_bytes_with_georef</code> with <code>GeoRef::from_heightfield</code>: classic little-endian TIFF, one strip per row, uint16 samples. GeoTIFF adds GeoKeys (user-defined projected metres, pixel-is-area, top-left origin at 0,0) and reads back in this app or external GIS tools. 16-bit TIFF and GeoTIFF carry height, shaded, colour and normal maps; flow, erosion, deposition, wetness and sediment are refused here with a clear message (32-bit formats are available through the core API).</p>
         <div class="tw-btn-row">
           <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-export-height-png16" type="button"><span data-icon="download"></span> Height 16-bit PNG</button>
           <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-export-height-exr" type="button"><span data-icon="download"></span> Height EXR</button>
+        </div>
+        <div class="tw-btn-row">
+          <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-export-height-tiff16" type="button"><span data-icon="download"></span> Height TIFF16</button>
+          <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-export-height-geotiff16" type="button"><span data-icon="download"></span> Height GeoTIFF16</button>
         </div>
         <div class="tw-btn-row">
           <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-export-erosion-png16" type="button"><span data-icon="download"></span> Erosion 16-bit PNG</button>
@@ -3265,6 +3270,14 @@ function renderPanel() {
         </div>
       </div>
       <div class="tw-section">
+        <div class="s2-Section-header"><span data-icon="upload"></span> Import mesh (OBJ and STL)</div>
+        <p class="s2-Section-note">Loads a Wavefront OBJ or binary or ASCII STL through the shared <code>terrane-core</code> parsers (<code>parse_obj</code>, <code>parse_stl</code>), validates it with <code>validate_objects</code> (limits: 64 MiB file, 200,000 vertices, 400,000 triangles) and stores it as a placed mesh object at the tile centre in <code>project.objects</code>. One undo step. Empty files, malformed meshes, too-large meshes and unsupported formats are refused with a clear message and the scene stays as it is. Imported objects appear in the Objects and CSG panel.</p>
+        <div class="tw-btn-row">
+          <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-import-mesh" type="button"><span data-icon="upload"></span> Import OBJ or STL</button>
+        </div>
+        <div class="s2-InlineAlert tw-info-box" id="mesh-import-info" hidden></div>
+      </div>
+      <div class="tw-section">
         <div class="s2-Section-header"><span data-icon="file-binary"></span> Project</div>
         <p class="s2-Section-note">The <code>.terrane</code> file is encoded by the repository's project writer (schema v2, envelope 7) and opens in the desktop app. It holds the heightfield, erosion maps, river and road paths, pads, carved-river and road masks, mesh objects, browser mask layers and splat weights; materials, graph and textures are desktop only.</p>
         <div class="tw-btn-row">
@@ -3274,7 +3287,7 @@ function renderPanel() {
         <div class="tw-btn-row">
           <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-copy-stats" type="button"><span data-icon="code"></span> Copy status JSON</button>
         </div>
-        <p class="s2-Section-note">Mesh objects and CSG (union, subtract, intersect with the heightfield and between objects) run through the shared core in the Objects and CSG panel. Not in the browser build: still images, general multi-channel EXR (baking masks and splats into Height EXR is supported), raster (TIFF/GeoTIFF) export, OBJ/STL/glTF import, WASM plugins, material layers and node graph.</p>
+        <p class="s2-Section-note">Mesh objects and CSG (union, subtract, intersect with the heightfield and between objects) run through the shared core in the Objects and CSG panel. Not in the browser build: still images, general multi-channel EXR (baking masks and splats into Height EXR is supported), glTF import, WASM plugins, material layers and node graph.</p>
       </div>
       <div class="tw-section">
         <div class="s2-Section-header"><span data-icon="file-binary"></span> Local save</div>
@@ -3314,6 +3327,9 @@ function renderPanel() {
     $("export-bake-layers").addEventListener("change", (ev) => { state.exportBakeLayers = ev.target.checked; });
     $("btn-export-height-png16").addEventListener("click", () => exportRasterMap("png16", "height"));
     $("btn-export-height-exr").addEventListener("click", () => exportRasterMap("exr16", "height"));
+    $("btn-export-height-tiff16").addEventListener("click", () => exportRasterMap("tiff16", "height"));
+    $("btn-export-height-geotiff16").addEventListener("click", () => exportRasterMap("geotiff16", "height"));
+    $("btn-import-mesh").addEventListener("click", () => $("file-mesh").click());
     $("btn-export-erosion-png16").addEventListener("click", () => exportRasterMap("png16", "erosion"));
     $("btn-export-erosion-exr").addEventListener("click", () => exportRasterMap("exr16", "erosion"));
     $("btn-export-obj").addEventListener("click", () => exportMesh("obj"));
@@ -3631,27 +3647,35 @@ async function exportPngMap(kind) {
 async function exportRasterMap(format, kind) {
   if (!state.ready) { setMessage("Generate terrain first", true); return; }
   const bake = Boolean(state.exportBakeLayers) && kind === "height";
+  const formats = {
+    png16: { label: "PNG16", busy: "16-bit PNG", name: `terrane-${kind}-16bit.png`, mime: "image/png" },
+    exr16: { label: "EXR16", busy: "EXR", name: `terrane-${kind}${bake ? "-layers" : ""}.exr`, mime: "image/x-exr" },
+    exr32: { label: "EXR32", busy: "EXR", name: `terrane-${kind}${bake ? "-layers" : ""}.exr`, mime: "image/x-exr" },
+    tiff16: { label: "TIFF16", busy: "16-bit TIFF", name: `terrane-${kind}-16bit.tiff`, mime: "image/tiff" },
+    tiff32: { label: "TIFF32", busy: "32-bit TIFF", name: `terrane-${kind}-32bit.tiff`, mime: "image/tiff" },
+    geotiff16: { label: "GEOTIFF16", busy: "16-bit GeoTIFF", name: `terrane-${kind}-geotiff16.tif`, mime: "image/tiff" },
+    geotiff32: { label: "GEOTIFF32", busy: "32-bit GeoTIFF", name: `terrane-${kind}-geotiff32.tif`, mime: "image/tiff" },
+  };
+  const info = formats[format] || { label: format.toUpperCase(), busy: format.toUpperCase(), name: `terrane-${kind}.${format}`, mime: "application/octet-stream" };
   try {
-    setBusy(`Writing ${kind} ${format === "exr16" ? "EXR" : "16-bit PNG"}…`);
+    setBusy(`Writing ${kind} ${info.busy}…`);
     await new Promise((r) => setTimeout(r, 20));
     const t0 = performance.now();
     const bytes = await state.engine.exportRaster({ format, map: kind, bake });
     const ms = performance.now() - t0;
     recordExportResident(bytes.length);
-    const name = format === "exr16" ? `terrane-${kind}${bake ? "-layers" : ""}.exr` : `terrane-${kind}-16bit.png`;
-    const mime = format === "exr16" ? "image/x-exr" : "image/png";
-    download(name, new Blob([bytes], { type: mime }));
+    download(info.name, new Blob([bytes], { type: info.mime }));
     const a = state.aux;
     const layerNames = [...(a.masks || []).map((m) => `mask:${m.name}`), ...((a.splat && a.splat.materials) || []).map((m) => `splat:${m}`)];
     let note = "";
     if (bake) {
-      if (format === "exr16") {
+      if (format === "exr16" || format === "exr32") {
         note = ` with ${1 + layerNames.length} channels (height${layerNames.length ? " + " + layerNames.join(", ") : ""})`;
       } else if (layerNames.length) {
-        note = `; PNG16 drops ${layerNames.length} mask/splat layer(s): ${layerNames.join(", ")} (use Height EXR to bake them)`;
+        note = `; ${info.label} drops ${layerNames.length} mask/splat layer(s): ${layerNames.join(", ")} (use Height EXR to bake them)`;
       }
     }
-    setMessage(`${format === "exr16" ? "EXR16" : "PNG16"} ${kind} exported${note}: ${bytes.length.toLocaleString("en-US")} bytes in ${ms.toFixed(0)} ms`);
+    setMessage(`${info.label} ${kind} exported${note}: ${bytes.length.toLocaleString("en-US")} bytes in ${ms.toFixed(0)} ms`);
   } catch (err) {
     setMessage(String((err && err.message) || err), true);
   } finally {
@@ -3793,6 +3817,33 @@ $("file-heightmap").addEventListener("change", async (ev) => {
   }
 });
 
+// Import an OBJ or STL mesh as a placed object through the worker.
+$("file-mesh").addEventListener("change", async (ev) => {
+  const file = ev.target.files && ev.target.files[0];
+  ev.target.value = "";
+  if (!file) return;
+  const ext = (file.name.toLowerCase().split(".").pop() || "");
+  if (ext !== "obj" && ext !== "stl") {
+    setMessage(`Mesh import failed: unsupported file type '.${ext || "?"}' (supported: .obj and .stl)`, true);
+    return;
+  }
+  setBusy("Importing mesh…");
+  await new Promise((r) => setTimeout(r, 20));
+  try {
+    const buf = new Uint8Array(await file.arrayBuffer());
+    const stem = file.name.replace(/\.[^.]+$/, "");
+    const res = await state.engine.importMesh(buf, { format: ext, name: stem });
+    setMessage(res.message || "Mesh imported");
+    const info = $("mesh-import-info");
+    if (info) { info.hidden = false; info.textContent = res.message || ""; }
+    await applyStats(res);
+  } catch (err) {
+    setMessage(String((err && err.message) || err), true);
+  } finally {
+    setBusy(null);
+  }
+});
+
 // ---------------------------------------------------------------------------
 // Status dialog and theme
 // ---------------------------------------------------------------------------
@@ -3810,8 +3861,8 @@ function buildStatusBody() {
       <li><strong>Brush:</strong> raise, lower, smooth, flatten and erode with radius and strength, painted by dragging on the Terrain or Map view; undo and redo. The erode brush runs a deterministic local erosion simulation and writes the terrain height layer plus the erosion and deposition maps; each drag is one undo step in the same history stack as path edits.</li>
       <li><strong>Rivers, roads and pads:</strong> polyline paths edited on the viewport (click to add a point, drag a point to move it, select and delete a point, delete the path). Rivers take width, depth, bed slope, meander noise, meander frequency and bank falloff; roads take width, shoulder, cut/fill mode, max cut slope, max fill slope and crown. Carving runs <code>terrane-core</code> <code>carve_rivers</code> / <code>carve_roads</code> as one undoable edit and stores the carved-river and road masks, shown in the Map view. Pads (switch Edit paths to Pads) are placed with a viewport click, dragged to move, edited for radius, falloff and target height, or removed; <code>flatten_pads</code> levels each pad into the terrain as one undo step and pads are stored in <code>project.pads</code> for the project protect mask. Paths, pads and parameters are saved in the <code>.terrane</code> project and <code>.tses</code> sessions and restored on open.</li>
       <li><strong>Views:</strong> lit 3D terrain mesh, 3D wireframe mesh, and 2D map layers (shaded, height, normal, colour, flow, sediment, erosion, deposition, wetness) in WebGL 2, with a WebGL 1 fallback (<code>?gl=1</code>).</li>
-      <li><strong>Export:</strong> PNG map from <code>terrane-core</code>, 16-bit grayscale PNG and uncompressed half-float OpenEXR of the height and erosion maps (also flow, deposition, wetness, sediment and shaded; 16-bit PNG and EXR written by <code>terrane-core</code>), PNG viewport snapshot, OBJ and binary STL meshes, <code>.terrane</code> project save (schema v2) and open.</li>
-      <li><strong>Import:</strong> heightfield import from a 16-bit or 8-bit grayscale PNG, uncompressed single-channel OpenEXR (half or float), uncompressed single-channel TIFF or GeoTIFF (16-bit unsigned or 32-bit float) and RAW (raw16/raw32 with width and height) through the Generate panel; the grid must be 64–4096 per side and the import is priced against the resident memory plan (including the last export buffer) before the terrain is replaced.</li>
+      <li><strong>Export:</strong> PNG map from <code>terrane-core</code>, 16-bit grayscale PNG and uncompressed half-float OpenEXR of the height and erosion maps (also flow, deposition, wetness, sediment and shaded), 16-bit TIFF and GeoTIFF (<code>raster_bytes_with_georef</code> with <code>GeoRef::from_heightfield</code> for height, shaded, colour and normal maps), PNG viewport snapshot, OBJ, binary STL, glTF and GLB meshes, <code>.terrane</code> project save (schema v2) and open.</li>
+      <li><strong>Import:</strong> heightfield import from a 16-bit or 8-bit grayscale PNG, uncompressed single-channel OpenEXR (half or float), uncompressed single-channel TIFF or GeoTIFF (16-bit unsigned or 32-bit float) and RAW (raw16/raw32 with width and height) through the Generate panel; the grid must be 64–4096 per side and the import is priced against the resident memory plan (including the last export buffer) before the terrain is replaced. OBJ and binary or ASCII STL meshes import through the Export panel (<code>parse_obj</code>/<code>parse_stl</code> and <code>validate_objects</code>) as placed objects in <code>project.objects</code>, one undo step, with clear refusals for empty, malformed, too-large or unsupported files.</li>
       <li><strong>Masks and splat:</strong> mask layers from <code>terrane-core</code>'s generators (slope, height, curvature, flow, wetness, noise, painted) with invert, blur, erode, dilate, levels and combine operations and a painted dab, plus a splat map with one normalized weight plane per material (assign from a mask, paint dabs) and an 8-bit PNG splat export (RGB8 preview or grayscale8 material plane). Masks and splat are priced against the 1,024 MiB resident budget before allocation, show in the Map view, are saved in <code>.terrane</code> envelope 7 and <code>.tses</code> version 3, and are cleared when the grid changes.</li>
       <li><strong>Project library:</strong> folders and tags over the named local save slots. Create, rename and delete folders; put tags on a slot; search slots by name or tag; filter by folder and by exact tag; rename a slot, move it between folders and delete it inside its folder. Folders and tags are additive meta records in this browser's IndexedDB, so old slot records load with no folder and no tags and the 512 MiB per-slot session budget is unchanged.</li>
       <li><strong>Local save:</strong> the current terrain and its undo/redo stacks are encoded snapshot by snapshot by the worker (<code>tw_session_part</code>) and stored as separate IndexedDB records in a named slot (slots 1–3 exist by default; extra named slots can be created, renamed or deleted). Each slot has a 512 MiB budget, priced by <code>tw_session_plan</code> before encoding; a session over budget is refused with a message and the last saved session is kept. A session can be exported to a part-based <code>.tses</code> file (format version 3: a header plus separate snapshot parts, same 512 MiB budget, part-by-part encode and restore) and imported back; old part-based version 2 files and single-blob version 1 <code>.tses</code> files (128 MiB cap) still import and migrate to version 3 on the next export. Quota or read errors are shown, not hidden.</li>
@@ -3822,7 +3873,6 @@ function buildStatusBody() {
       <li>wgpu offscreen renderer (colour render with materials and objects) and the tile render farm.</li>
       <li>Node graph editor, material layers, colour/albedo stack, textures and painted protect mask layers.</li>
       <li>WASM plugins.</li>
-      <li>Still-image render, raster (TIFF/GeoTIFF) export and multi-channel EXR export; OBJ/STL/glTF import; native file dialogs. Heightfield import covers grayscale PNG, uncompressed EXR, uncompressed single-channel TIFF/GeoTIFF and RAW (raw16/raw32 with width and height).</li>
       <li>8192 grid: the browser ceiling is 4096×4096 with 1 undo step (memory plan in <code>web/README.md</code>; 8192×8192 needs about 3,200 MiB and is refused by the plan with a clear message under the 1,024 MiB resident ceiling). One Web Worker runs the core, with no shared-memory threads.</li>
       <li>Local saves synced between browsers or devices: folders, tags, search and filter work over the named slots in this browser profile, with <code>.tses</code> export/import for moving a session; slots, folders and tags stay in one browser profile. Importing a bad file shows an error and keeps the current terrain.</li>
     </ul>
