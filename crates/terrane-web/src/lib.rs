@@ -12,9 +12,12 @@ use std::sync::Mutex;
 use terrane_core::carve::{
     carve_rivers, carve_roads, validate_rivers, validate_roads, RiverSpec, RoadSpec,
 };
+use terrane_core::csg::{csg_mesh_objects, csg_terrain_heightfield, CsgOp};
 use terrane_core::format::encode_project;
 use terrane_core::generator::{FbmParams, Generator, Pipeline};
 use terrane_core::heightfield::{Heightfield, Meta};
+use terrane_core::objects::{validate_objects, MeshObject, MeshObjectKind};
+use terrane_core::protect::{flatten_pads, validate_pads, PadSpec};
 use terrane_core::{
     apply_mask_op_sized, erosion, maps, paint_mask, presets, MaskGenerator, MaskLayer, MaskOp,
     Project, SplatMap,
@@ -262,6 +265,15 @@ impl State {
             "redo": self.redo.len(),
             "riverCount": self.project.rivers.len(),
             "roadCount": self.project.roads.len(),
+            "objectCount": self.project.objects.len(),
+            "objectNames": self
+                .project
+                .objects
+                .iter()
+                .map(|o| o.name.clone())
+                .collect::<Vec<_>>(),
+            "padCount": self.project.pads.len(),
+            "padNames": self.project.pads.iter().map(|p| p.name.clone()).collect::<Vec<_>>(),
             "maskCount": self.project.masks.len(),
             "maskNames": self
                 .project
@@ -1026,6 +1038,10 @@ fn paths_state(state: &State) -> Value {
             serde_json::to_value(&state.project.roads).unwrap_or(Value::Null),
         );
         obj.insert(
+            "pads".to_string(),
+            serde_json::to_value(&state.project.pads).unwrap_or(Value::Null),
+        );
+        obj.insert(
             "masks".to_string(),
             Value::Array(
                 state
@@ -1038,6 +1054,69 @@ fn paths_state(state: &State) -> Value {
         );
     }
     out
+}
+
+fn parse_pads_value(v: &Value) -> Result<Vec<PadSpec>, String> {
+    serde_json::from_value::<Vec<PadSpec>>(v.clone()).map_err(|e| format!("pad input error: {e}"))
+}
+
+fn unique_pad_name(pads: &[PadSpec], base: &str) -> String {
+    if !pads.iter().any(|p| p.name == base) {
+        return base.to_string();
+    }
+    let mut n = 2usize;
+    loop {
+        let name = format!("{base}_{n}");
+        if !pads.iter().any(|p| p.name == name) {
+            return name;
+        }
+        n += 1;
+    }
+}
+
+fn pad_from_input(input: &Value, existing: Option<&PadSpec>) -> Result<PadSpec, String> {
+    let center = match input.get("center").and_then(Value::as_array) {
+        Some(a) if a.len() == 2 => [
+            a[0].as_f64().unwrap_or(0.5) as f32,
+            a[1].as_f64().unwrap_or(0.5) as f32,
+        ],
+        _ => existing.map(|p| p.center).unwrap_or([0.5, 0.5]),
+    };
+    let radius_m = if input.get("radius_m").is_some() {
+        f32_of(input, "radius_m", 120.0)
+    } else {
+        existing.map(|p| p.radius_m).unwrap_or(120.0)
+    };
+    let falloff_m = if input.get("falloff_m").is_some() {
+        f32_of(input, "falloff_m", 40.0)
+    } else {
+        existing.map(|p| p.falloff_m).unwrap_or(40.0)
+    };
+    let height_m = if let Some(v) = input.get("height_m") {
+        if v.is_null() {
+            None
+        } else {
+            v.as_f64().map(|h| h as f32)
+        }
+    } else {
+        existing.and_then(|p| p.height_m)
+    };
+    let name = match input.get("name").and_then(Value::as_str) {
+        Some(n) if !n.trim().is_empty() => n.trim().to_string(),
+        _ => match existing {
+            Some(p) => p.name.clone(),
+            None => "pad".to_string(),
+        },
+    };
+    let pad = PadSpec {
+        name,
+        center,
+        radius_m,
+        falloff_m,
+        height_m,
+    };
+    pad.validate().map_err(|e| format!("pad error: {e}"))?;
+    Ok(pad)
 }
 
 fn paths_action(state: &mut State, input: &Value) -> Result<Value, String> {
@@ -1066,6 +1145,128 @@ fn paths_action(state: &mut State, input: &Value) -> Result<Value, String> {
             state.project.rivers = rivers;
             state.project.roads = roads;
             state.message = format!("Paths saved: {nr} river(s), {nd} road(s)");
+        }
+        "setPads" => {
+            let pads = match input.get("pads") {
+                Some(v) => parse_pads_value(v)?,
+                None => state.project.pads.clone(),
+            };
+            validate_pads(&pads).map_err(|e| format!("pad error: {e}"))?;
+            let changed = pads != state.project.pads;
+            if changed {
+                state.snapshot();
+            }
+            let n = pads.len();
+            state.project.pads = pads;
+            state.message = format!("Pads saved: {n} pad(s)");
+        }
+        "addPad" => {
+            if let Some(h) = input.get("height_m").filter(|v| !v.is_null()) {
+                if !h.is_f64() && !h.is_i64() {
+                    return Err("pad height_m must be a number or null".to_string());
+                }
+            }
+            let base = format!("pad{}", state.project.pads.len() + 1);
+            let auto = unique_pad_name(&state.project.pads, &base);
+            let mut pad = pad_from_input(input, None)?;
+            if input.get("name").and_then(Value::as_str).map(|n| n.trim().is_empty()).unwrap_or(true) {
+                pad.name = auto;
+            }
+            let mut next = state.project.pads.clone();
+            next.push(pad.clone());
+            validate_pads(&next).map_err(|e| format!("pad error: {e}"))?;
+            state.snapshot();
+            let changed = match flatten_pads(&mut state.project.heightfield, std::slice::from_ref(&pad)) {
+                Ok(n) => n,
+                Err(e) => {
+                    state.undo.pop();
+                    return Err(format!("pad flatten failed: {e}"));
+                }
+            };
+            state.project.pads = next;
+            state.message = format!(
+                "Pad {}: {} cells flattened ({} m radius, {} m falloff), protected from erosion and carving",
+                pad.name, changed, pad.radius_m, pad.falloff_m
+            );
+            let mut out = paths_state(state);
+            if let Some(obj) = out.as_object_mut() {
+                obj.insert("report".to_string(), json!({
+                    "name": pad.name, "changedCells": changed,
+                    "radiusM": pad.radius_m, "falloffM": pad.falloff_m
+                }));
+            }
+            return Ok(out);
+        }
+        "updatePad" => {
+            let name = input
+                .get("name")
+                .or_else(|| input.get("pad"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| "pad update needs a name".to_string())?
+                .to_string();
+            let existing = state
+                .project
+                .pads
+                .iter()
+                .find(|p| p.name == name)
+                .cloned()
+                .ok_or_else(|| format!("no pad '{name}'"))?;
+            let updated = pad_from_input(input, Some(&existing))?;
+            if updated == existing {
+                state.message = format!("Pad '{name}' unchanged");
+                return Ok(paths_state(state));
+            }
+            let mut next = state.project.pads.clone();
+            let idx = next.iter().position(|p| p.name == name).unwrap();
+            next[idx] = updated.clone();
+            validate_pads(&next).map_err(|e| format!("pad error: {e}"))?;
+            let flatten = input
+                .get("flatten")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            state.snapshot();
+            let changed = if flatten {
+                match flatten_pads(&mut state.project.heightfield, std::slice::from_ref(&updated)) {
+                    Ok(n) => n,
+                    Err(e) => {
+                        state.undo.pop();
+                        return Err(format!("pad flatten failed: {e}"));
+                    }
+                }
+            } else {
+                0
+            };
+            state.project.pads = next;
+            state.message = if flatten {
+                format!(
+                    "Pad {} updated: {} cells flattened ({} m radius, {} m falloff)",
+                    updated.name, changed, updated.radius_m, updated.falloff_m
+                )
+            } else {
+                format!("Pad {} updated", updated.name)
+            };
+            let mut out = paths_state(state);
+            if let Some(obj) = out.as_object_mut() {
+                obj.insert("report".to_string(), json!({
+                    "name": updated.name, "changedCells": changed,
+                    "radiusM": updated.radius_m, "falloffM": updated.falloff_m
+                }));
+            }
+            return Ok(out);
+        }
+        "removePad" => {
+            let name = input
+                .get("name")
+                .or_else(|| input.get("pad"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| "pad remove needs a name".to_string())?
+                .to_string();
+            if !state.project.pads.iter().any(|p| p.name == name) {
+                return Err(format!("no pad '{name}'"));
+            }
+            state.snapshot();
+            state.project.pads.retain(|p| p.name != name);
+            state.message = format!("Pad '{name}' removed; terrain left as it is and pad no longer protected");
         }
         "carveRivers" => {
             let rivers = state.project.rivers.clone();
@@ -1196,7 +1397,7 @@ fn paths_action(state: &mut State, input: &Value) -> Result<Value, String> {
         }
         other => {
             return Err(format!(
-                "unknown paths action '{other}' (use get, set, carveRivers, carveRoads, mask or clearMasks)"
+                "unknown paths action '{other}' (use get, set, setPads, addPad, updatePad, removePad, carveRivers, carveRoads, mask or clearMasks)"
             ))
         }
     }
@@ -1208,6 +1409,432 @@ pub extern "C" fn tw_paths() -> u32 {
     let r = with_state(|s| {
         let input = read_input(s)?;
         paths_action(s, &input)
+    });
+    finish_json(r)
+}
+
+// ---------------------------------------------------------------------------
+// Mesh objects and CSG (core csg_terrain_heightfield / csg_mesh_objects).
+// ---------------------------------------------------------------------------
+
+/// Shape returned by every `tw_objects` action: the usual stats plus the
+/// object list so the page can redraw and re-edit.
+fn objects_state(state: &State) -> Value {
+    let mut out = state.stats();
+    if let Some(obj) = out.as_object_mut() {
+        obj.insert("ok".to_string(), Value::Bool(true));
+        obj.insert(
+            "objects".to_string(),
+            serde_json::to_value(&state.project.objects).unwrap_or(Value::Null),
+        );
+    }
+    out
+}
+
+fn unique_object_name(objects: &[MeshObject], base: &str) -> String {
+    if !objects.iter().any(|o| o.name == base) {
+        return base.to_string();
+    }
+    let mut n = 2usize;
+    loop {
+        let name = format!("{base}{n}");
+        if !objects.iter().any(|o| o.name == name) {
+            return name;
+        }
+        n += 1;
+    }
+}
+
+fn unique_csg_name(objects: &[MeshObject], base: &str, a: &str, b: &str) -> String {
+    if base != a && base != b && !objects.iter().any(|o| o.name == base) {
+        return base.to_string();
+    }
+    let mut n = 2usize;
+    loop {
+        let name = format!("{base}_{n}");
+        if name != a && name != b && !objects.iter().any(|o| o.name == name) {
+            return name;
+        }
+        n += 1;
+    }
+}
+
+fn object_kind_from_input(kind_name: &str, input: &Value) -> Result<MeshObjectKind, String> {
+    match kind_name.to_ascii_lowercase().as_str() {
+        "box" | "cube" => Ok(MeshObjectKind::Box {
+            width: f32_of(input, "width", 60.0),
+            depth: f32_of(input, "depth", 60.0),
+            height: f32_of(input, "height", 40.0),
+        }),
+        "cylinder" | "cyl" => Ok(MeshObjectKind::Cylinder {
+            radius: f32_of(input, "radius", 20.0),
+            height: f32_of(input, "height", 60.0),
+            segments: u32_of(input, "segments", 16),
+        }),
+        "cone" => Ok(MeshObjectKind::Cone {
+            radius: f32_of(input, "radius", 25.0),
+            height: f32_of(input, "height", 50.0),
+            segments: u32_of(input, "segments", 16),
+        }),
+        other => Err(format!(
+            "unknown object kind '{other}' (use box, cylinder or cone)"
+        )),
+    }
+}
+
+fn object_from_input(
+    state: &State,
+    input: &Value,
+    existing: Option<&MeshObject>,
+) -> Result<MeshObject, String> {
+    let kind_name = match input.get("kind").and_then(Value::as_str) {
+        Some(k) => k.to_string(),
+        None => match existing {
+            Some(o) => o.kind.as_str().to_string(),
+            None => "box".to_string(),
+        },
+    };
+    let kind = match existing {
+        Some(o)
+            if o.kind.as_str() == kind_name
+                && matches!(
+                    o.kind,
+                    MeshObjectKind::Box { .. }
+                        | MeshObjectKind::Cylinder { .. }
+                        | MeshObjectKind::Cone { .. }
+                ) =>
+        {
+            // Keep unspecified dimensions from the existing object.
+            match o.kind.clone() {
+                MeshObjectKind::Box {
+                    width,
+                    depth,
+                    height,
+                } => MeshObjectKind::Box {
+                    width: if input.get("width").is_some() {
+                        f32_of(input, "width", width)
+                    } else {
+                        width
+                    },
+                    depth: if input.get("depth").is_some() {
+                        f32_of(input, "depth", depth)
+                    } else {
+                        depth
+                    },
+                    height: if input.get("height").is_some() {
+                        f32_of(input, "height", height)
+                    } else {
+                        height
+                    },
+                },
+                MeshObjectKind::Cylinder {
+                    radius,
+                    height,
+                    segments,
+                } => MeshObjectKind::Cylinder {
+                    radius: if input.get("radius").is_some() {
+                        f32_of(input, "radius", radius)
+                    } else {
+                        radius
+                    },
+                    height: if input.get("height").is_some() {
+                        f32_of(input, "height", height)
+                    } else {
+                        height
+                    },
+                    segments: if input.get("segments").is_some() {
+                        u32_of(input, "segments", segments)
+                    } else {
+                        segments
+                    },
+                },
+                MeshObjectKind::Cone {
+                    radius,
+                    height,
+                    segments,
+                } => MeshObjectKind::Cone {
+                    radius: if input.get("radius").is_some() {
+                        f32_of(input, "radius", radius)
+                    } else {
+                        radius
+                    },
+                    height: if input.get("height").is_some() {
+                        f32_of(input, "height", height)
+                    } else {
+                        height
+                    },
+                    segments: if input.get("segments").is_some() {
+                        u32_of(input, "segments", segments)
+                    } else {
+                        segments
+                    },
+                },
+                other => other,
+            }
+        }
+        _ => object_kind_from_input(&kind_name, input)?,
+    };
+    let pos = match input.get("position").and_then(Value::as_array) {
+        Some(a) if a.len() == 2 => [
+            a[0].as_f64().unwrap_or(0.5) as f32,
+            a[1].as_f64().unwrap_or(0.5) as f32,
+        ],
+        _ => existing.map(|o| o.position).unwrap_or([0.5, 0.5]),
+    };
+    let name = match input.get("name").and_then(Value::as_str) {
+        Some(n) if !n.trim().is_empty() => n.trim().to_string(),
+        _ => match existing {
+            Some(o) => o.name.clone(),
+            None => unique_object_name(&state.project.objects, kind_name.as_str()),
+        },
+    };
+    let base = existing;
+    let mut obj = MeshObject::new(name, kind, pos);
+    obj.rotation_deg = if input.get("rotation_deg").is_some() {
+        f32_of(input, "rotation_deg", 0.0)
+    } else {
+        base.map(|o| o.rotation_deg).unwrap_or(0.0)
+    };
+    obj.rotation_x_deg = if input.get("rotation_x_deg").is_some() {
+        f32_of(input, "rotation_x_deg", 0.0)
+    } else {
+        base.map(|o| o.rotation_x_deg).unwrap_or(0.0)
+    };
+    obj.rotation_z_deg = if input.get("rotation_z_deg").is_some() {
+        f32_of(input, "rotation_z_deg", 0.0)
+    } else {
+        base.map(|o| o.rotation_z_deg).unwrap_or(0.0)
+    };
+    obj.scale = if input.get("scale").is_some() {
+        f32_of(input, "scale", 1.0)
+    } else {
+        base.map(|o| o.scale).unwrap_or(1.0)
+    };
+    obj.scale_x = if input.get("scale_x").is_some() {
+        f32_of(input, "scale_x", 1.0)
+    } else {
+        base.map(|o| o.scale_x).unwrap_or(1.0)
+    };
+    obj.scale_y = if input.get("scale_y").is_some() {
+        f32_of(input, "scale_y", 1.0)
+    } else {
+        base.map(|o| o.scale_y).unwrap_or(1.0)
+    };
+    obj.scale_z = if input.get("scale_z").is_some() {
+        f32_of(input, "scale_z", 1.0)
+    } else {
+        base.map(|o| o.scale_z).unwrap_or(1.0)
+    };
+    obj.snap_to_terrain = match input.get("snap_to_terrain").and_then(Value::as_bool) {
+        Some(v) => v,
+        None => base.map(|o| o.snap_to_terrain).unwrap_or(true),
+    };
+    obj.offset_m = if input.get("offset_m").is_some() {
+        f32_of(input, "offset_m", 0.0)
+    } else {
+        base.map(|o| o.offset_m).unwrap_or(0.0)
+    };
+    obj.validate().map_err(|e| format!("object error: {e}"))?;
+    Ok(obj)
+}
+
+fn objects_action(state: &mut State, input: &Value) -> Result<Value, String> {
+    if !state.ready {
+        return Err("no terrain yet: generate one first".to_string());
+    }
+    let action = input.get("action").and_then(Value::as_str).unwrap_or("get");
+    match action {
+        "get" => {}
+        "add" => {
+            let obj = object_from_input(state, input, None)?;
+            let name = obj.name.clone();
+            let mut next: Vec<MeshObject> = state
+                .project
+                .objects
+                .iter()
+                .filter(|o| o.name != name)
+                .cloned()
+                .collect();
+            next.push(obj);
+            validate_objects(&next).map_err(|e| format!("object error: {e}"))?;
+            state.snapshot();
+            let count = next.len();
+            state.project.objects = next;
+            state.message = format!("Object '{name}' saved ({count} object(s))");
+            let mut out = objects_state(state);
+            if let Some(o) = out.as_object_mut() {
+                o.insert("name".to_string(), Value::String(name));
+            }
+            return Ok(out);
+        }
+        "update" | "move" => {
+            let name = input
+                .get("name")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "object update needs a name".to_string())?
+                .to_string();
+            let existing = state
+                .project
+                .objects
+                .iter()
+                .find(|o| o.name == name)
+                .cloned()
+                .ok_or_else(|| format!("no object '{name}'"))?;
+            let updated = object_from_input(state, input, Some(&existing))?;
+            if updated == existing {
+                state.message = format!("Object '{name}' unchanged");
+                return Ok(objects_state(state));
+            }
+            let mut next = state.project.objects.clone();
+            let idx = next.iter().position(|o| o.name == name).unwrap();
+            next[idx] = updated;
+            validate_objects(&next).map_err(|e| format!("object error: {e}"))?;
+            state.snapshot();
+            state.project.objects = next;
+            state.message = format!("Object '{name}' updated");
+        }
+        "remove" => {
+            let name = input
+                .get("name")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "object remove needs a name".to_string())?
+                .to_string();
+            if !state.project.objects.iter().any(|o| o.name == name) {
+                return Err(format!("no object '{name}'"));
+            }
+            state.snapshot();
+            state.project.objects.retain(|o| o.name != name);
+            state.message = format!("Object '{name}' removed");
+        }
+        "clear" => {
+            if state.project.objects.is_empty() {
+                state.message = "No objects to remove".to_string();
+                return Ok(objects_state(state));
+            }
+            let n = state.project.objects.len();
+            state.snapshot();
+            state.project.objects.clear();
+            state.message = format!("Removed {n} object(s)");
+        }
+        "terrain" => {
+            let name = input
+                .get("name")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "terrain CSG needs an object name".to_string())?;
+            let op_name = input.get("op").and_then(Value::as_str).unwrap_or("union");
+            let op = CsgOp::parse(op_name)
+                .ok_or_else(|| format!("unknown CSG operation '{op_name}' (use union, subtract or intersect)"))?;
+            let obj = state
+                .project
+                .objects
+                .iter()
+                .find(|o| o.name == name)
+                .cloned()
+                .ok_or_else(|| format!("no object '{name}'"))?;
+            state.snapshot();
+            let report = match csg_terrain_heightfield(&mut state.project.heightfield, &obj, op) {
+                Ok(r) => r,
+                Err(e) => {
+                    state.undo.pop();
+                    return Err(format!("terrain CSG failed: {e}"));
+                }
+            };
+            state.message = format!(
+                "Terrain CSG {}: {name}, {} covered cells, {} changed, max delta {:.3} m",
+                op.as_str(),
+                report.covered_cells,
+                report.changed_cells,
+                report.max_delta_m
+            );
+            let mut out = objects_state(state);
+            if let Some(o) = out.as_object_mut() {
+                o.insert(
+                    "report".to_string(),
+                    json!({
+                        "op": report.op.as_str(),
+                        "coveredCells": report.covered_cells,
+                        "changedCells": report.changed_cells,
+                        "maxDeltaM": report.max_delta_m
+                    }),
+                );
+            }
+            return Ok(out);
+        }
+        "mesh" => {
+            let a_name = input
+                .get("a")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "mesh CSG needs object a".to_string())?;
+            let b_name = input
+                .get("b")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "mesh CSG needs object b".to_string())?;
+            if a_name == b_name {
+                return Err("CSG needs two different mesh objects".to_string());
+            }
+            let op_name = input.get("op").and_then(Value::as_str).unwrap_or("union");
+            let op = CsgOp::parse(op_name)
+                .ok_or_else(|| format!("unknown CSG operation '{op_name}' (use union, subtract or intersect)"))?;
+            let a = state
+                .project
+                .objects
+                .iter()
+                .find(|o| o.name == a_name)
+                .cloned()
+                .ok_or_else(|| format!("no object '{a_name}'"))?;
+            let b = state
+                .project
+                .objects
+                .iter()
+                .find(|o| o.name == b_name)
+                .cloned()
+                .ok_or_else(|| format!("no object '{b_name}'"))?;
+            let base = match input.get("name").and_then(Value::as_str) {
+                Some(n) if !n.trim().is_empty() => n.trim().to_string(),
+                _ => format!("{a_name}_{}_{b_name}", op.as_str()),
+            };
+            let name = unique_csg_name(&state.project.objects, &base, a_name, b_name);
+            let result = csg_mesh_objects(&state.project.heightfield, &a, &b, op, &name)
+                .map_err(|e| format!("mesh CSG failed: {e}"))?;
+            let (vertices, triangles) = match &result.kind {
+                MeshObjectKind::Obj { vertices, triangles } | MeshObjectKind::Stl { vertices, triangles } => (vertices.len(), triangles.len()),
+                _ => (0, 0),
+            };
+            let mut next = state.project.objects.clone();
+            next.push(result);
+            validate_objects(&next).map_err(|e| format!("mesh CSG failed: {e}"))?;
+            state.snapshot();
+            state.project.objects = next;
+            state.message = format!(
+                "Mesh CSG {}: {a_name} + {b_name} -> {name} ({triangles} triangles, {vertices} vertices)",
+                op.as_str()
+            );
+            let mut out = objects_state(state);
+            if let Some(o) = out.as_object_mut() {
+                o.insert(
+                    "report".to_string(),
+                    json!({
+                        "op": op.as_str(), "a": a_name, "b": b_name, "name": name,
+                        "vertices": vertices, "triangles": triangles
+                    }),
+                );
+            }
+            return Ok(out);
+        }
+        other => {
+            return Err(format!(
+                "unknown objects action '{other}' (use get, add, update, remove, clear, terrain or mesh)"
+            ))
+        }
+    }
+    Ok(objects_state(state))
+}
+
+#[no_mangle]
+pub extern "C" fn tw_objects() -> u32 {
+    let r = with_state(|s| {
+        let input = read_input(s)?;
+        objects_action(s, &input)
     });
     finish_json(r)
 }
@@ -1644,12 +2271,14 @@ pub extern "C" fn tw_load_project() -> u32 {
         s.ready = true;
         s.last_export_bytes = 0;
         s.message = format!(
-            "Project loaded: {}x{}, schema v2, {} mask(s), {} river(s), {} road(s)",
+            "Project loaded: {}x{}, schema v2, {} mask(s), {} river(s), {} road(s), {} object(s), {} pad(s)",
             s.height().width,
             s.height().height,
             s.project.masks.len(),
             path_summary.0,
-            path_summary.1
+            path_summary.1,
+            s.project.objects.len(),
+            s.project.pads.len()
         );
         Ok(s.stats())
     });
@@ -5345,5 +5974,232 @@ mod tests {
         assert_eq!(st["erosion"]["usedHardness"], true);
         assert_eq!(st["erosion"]["strata"]["layers"], 6);
         assert_eq!(st["erosion"]["strata"]["seed"], 2);
+    }
+
+    #[test]
+    fn pads_flatten_protect_undo_and_survive_project_roundtrip() {
+        let _guard = lock_tests();
+        send(r#"{"preset":"alpine","size":128,"seed":9,"name":"Pads"}"#);
+        assert_eq!(tw_new(), 0);
+        let base = with_state(|s| Ok(s.height().data.clone())).unwrap();
+        let base_undo = out()["undo"].as_u64().unwrap();
+
+        // Add a pad: flatten_pads changes the heightfield and stores the pad.
+        send_json(json!({
+            "action": "addPad", "center": [0.5, 0.5],
+            "radius_m": 200.0, "falloff_m": 60.0
+        }));
+        assert_eq!(tw_paths(), 0, "{}", message());
+        let st = out();
+        assert_eq!(st["padCount"], 1);
+        assert_eq!(st["padNames"][0], "pad1");
+        assert_eq!(st["pads"][0]["radius_m"], 200.0);
+        assert!(
+            st["report"]["changedCells"].as_u64().unwrap() > 0,
+            "cells flattened"
+        );
+        assert_eq!(st["undo"].as_u64().unwrap(), base_undo + 1);
+        let after_pad = with_state(|s| Ok(s.height().data.clone())).unwrap();
+        assert_ne!(after_pad, base, "pad changed the terrain");
+        assert!(
+            message().contains("protected from erosion and carving"),
+            "{}",
+            message()
+        );
+
+        // Protect path: thermal erosion with project protect uses the pad.
+        send(
+            r#"{"thermal":{"talusAngleDeg":36,"iterations":4,"rate":0.35},"protect":{"rivers":true,"roads":true,"marginM":0,"featherM":12}}"#,
+        );
+        assert_eq!(tw_erode(), 0, "{}", message());
+        let eroded = out();
+        assert_eq!(eroded["erosion"]["protect"], true);
+
+        // Add a second pad with an absolute height.
+        send_json(json!({
+            "action": "addPad", "center": [0.2, 0.25],
+            "radius_m": 120.0, "falloff_m": 30.0, "height_m": 50.0
+        }));
+        assert_eq!(tw_paths(), 0, "{}", message());
+        let st = out();
+        assert_eq!(st["padCount"], 2);
+        assert_eq!(st["pads"][1]["height_m"], 50.0);
+        assert!(st["pads"][1]["name"].as_str().unwrap().starts_with("pad"));
+
+        // Update the second pad: move it, widen the radius and clear height_m.
+        send_json(json!({
+            "action": "updatePad", "name": "pad2",
+            "center": [0.3, 0.35], "radius_m": 180.0, "falloff_m": 40.0, "height_m": null
+        }));
+        assert_eq!(tw_paths(), 0, "{}", message());
+        let st = out();
+        let pad2 = &st["pads"][1];
+        assert!((pad2["center"][0].as_f64().unwrap() - 0.3).abs() < 1e-5);
+        assert_eq!(pad2["radius_m"], 180.0);
+        assert!(pad2["height_m"].is_null(), "height cleared");
+        assert!(st["report"]["changedCells"].as_u64().unwrap() > 0);
+
+        // Refusals: duplicate names and bad radius.
+        send_json(json!({"action": "setPads", "pads": [
+            {"name": "p", "center": [0.5, 0.5], "radius_m": 100.0},
+            {"name": "p", "center": [0.4, 0.4], "radius_m": 100.0}
+        ]}));
+        assert_eq!(tw_paths(), 1);
+        assert!(
+            message().to_lowercase().contains("duplicate"),
+            "{}",
+            message()
+        );
+        send_json(json!({"action": "addPad", "center": [0.5, 0.5], "radius_m": -5.0}));
+        assert_eq!(tw_paths(), 1);
+        assert_eq!(out()["padCount"], 2);
+
+        // Remove pad2: terrain stays as it is; undo brings the pad back.
+        let before_remove = with_state(|s| Ok(s.height().data.clone())).unwrap();
+        let undo_before = with_state(|s| Ok(s.undo.len())).unwrap();
+        send_json(json!({"action": "removePad", "name": "pad2"}));
+        assert_eq!(tw_paths(), 0, "{}", message());
+        let st = out();
+        assert_eq!(st["padCount"], 1);
+        assert_eq!(st["padNames"][0], "pad1");
+        assert_eq!(
+            with_state(|s| Ok(s.height().data.clone())).unwrap(),
+            before_remove
+        );
+        send_json(json!({"action": "get"}));
+        assert_eq!(tw_paths(), 0);
+        assert_eq!(tw_undo(), 0);
+        let after_undo = out();
+        assert_eq!(with_state(|s| Ok(s.undo.len())).unwrap(), undo_before);
+        send_json(json!({"action": "get"}));
+        assert_eq!(tw_paths(), 0);
+        assert_eq!(out()["padCount"], 2, "undo restores pad2");
+        let _ = after_undo;
+
+        // .terrane save -> load keeps pads and their parameters.
+        assert_eq!(tw_save_project(), 0, "{}", message());
+        let project_bytes = with_state(|s| Ok(s.output.clone())).unwrap();
+        send(r#"{"preset":"island","size":64,"seed":2,"name":"Other"}"#);
+        assert_eq!(tw_new(), 0);
+        with_state(|s| {
+            s.input = project_bytes;
+            Ok(())
+        });
+        assert_eq!(tw_load_project(), 0, "{}", message());
+        send(r#"{"action":"get"}"#);
+        assert_eq!(tw_paths(), 0);
+        let got = out();
+        assert_eq!(got["padCount"], 2);
+        assert_eq!(got["pads"][0]["name"], "pad1");
+        assert!((got["pads"][1]["center"][1].as_f64().unwrap() - 0.35).abs() < 1e-5);
+        assert_eq!(got["pads"][1]["radius_m"], 180.0);
+    }
+
+    #[test]
+    fn objects_and_csg_work_through_core() {
+        let _guard = lock_tests();
+        send(r#"{"preset":"alpine","size":128,"seed":5,"name":"Objects"}"#);
+        assert_eq!(tw_new(), 0);
+        // Add a box and a cylinder at the tile centre.
+        send_json(json!({
+            "action": "add", "kind": "box", "name": "box",
+            "width": 80.0, "depth": 80.0, "height": 60.0,
+            "position": [0.5, 0.5]
+        }));
+        assert_eq!(tw_objects(), 0);
+        let st = out();
+        assert_eq!(st["objectCount"], 1);
+        assert_eq!(st["objectNames"][0], "box");
+        assert_eq!(st["objects"][0]["kind"]["type"], "box");
+        send_json(json!({
+            "action": "add", "kind": "cylinder", "name": "cyl",
+            "radius": 30.0, "height": 80.0, "segments": 16,
+            "position": [0.5, 0.5]
+        }));
+        assert_eq!(tw_objects(), 0);
+        assert_eq!(out()["objectCount"], 2);
+
+        // Terrain CSG: union, subtract and intersect each change the heightfield,
+        // report cells and undo cleanly.
+        let mean0 = out()["mean"].as_f64().unwrap();
+        for (op, expect_mean_dir) in [("union", 1i32), ("subtract", -1i32), ("intersect", 0i32)] {
+            send_json(json!({"action": "terrain", "name": "box", "op": op}));
+            assert_eq!(tw_objects(), 0, "terrain {op}");
+            let st = out();
+            let report = &st["report"];
+            assert_eq!(report["op"], op);
+            assert!(report["coveredCells"].as_u64().unwrap() > 0, "{op} covered");
+            assert!(report["changedCells"].as_u64().unwrap() > 0, "{op} changed");
+            let mean = st["mean"].as_f64().unwrap();
+            if expect_mean_dir > 0 {
+                assert!(mean > mean0, "union raises mean: {mean} > {mean0}");
+            } else if expect_mean_dir < 0 {
+                assert!(mean < mean0, "subtract lowers mean: {mean} < {mean0}");
+            } else {
+                assert!((mean - mean0).abs() > 1e-6, "intersect changes mean");
+            }
+            assert_eq!(tw_undo(), 0);
+            let back = out();
+            assert!(
+                (back["mean"].as_f64().unwrap() - mean0).abs() < 1e-5,
+                "undo restores height after {op}"
+            );
+            assert_eq!(back["objectCount"], 2, "undo leaves objects");
+        }
+
+        // Refusals: same object twice and an unknown name.
+        send_json(json!({"action": "mesh", "a": "box", "b": "box", "op": "union"}));
+        assert_eq!(tw_objects(), 1);
+        send_json(json!({"action": "terrain", "name": "missing", "op": "union"}));
+        assert_eq!(tw_objects(), 1);
+        assert_eq!(out()["objectCount"], 2);
+
+        // Mesh CSG: union, subtract and intersect between two overlapping solids.
+        for op in ["union", "subtract", "intersect"] {
+            send_json(json!({"action": "mesh", "a": "box", "b": "cyl", "op": op}));
+            assert_eq!(tw_objects(), 0, "mesh {op}");
+            let st = out();
+            let report = &st["report"];
+            assert_eq!(report["op"], op);
+            assert!(
+                report["triangles"].as_u64().unwrap() >= 12,
+                "{op} triangles"
+            );
+            assert!(report["vertices"].as_u64().unwrap() >= 8, "{op} vertices");
+            let name = report["name"].as_str().unwrap().to_string();
+            assert!(st["objectNames"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|n| n == &Value::String(name.clone())));
+        }
+        assert_eq!(out()["objectCount"], 5);
+
+        // Update moves the selected object and remove drops it.
+        send_json(
+            json!({"action": "update", "name": "cyl", "position": [0.25, 0.25], "rotation_deg": 45.0, "scale": 1.5}),
+        );
+        assert_eq!(tw_objects(), 0);
+        let st = out();
+        let cyl = st["objects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["name"] == "cyl")
+            .unwrap();
+        assert_eq!(cyl["position"][0], 0.25);
+        assert_eq!(cyl["rotation_deg"], 45.0);
+        send_json(json!({"action": "remove", "name": "cyl"}));
+        assert_eq!(tw_objects(), 0);
+        assert_eq!(out()["objectCount"], 4);
+        assert_eq!(
+            out()["objectNames"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|n| **n == "cyl")
+                .count(),
+            0
+        );
     }
 }
