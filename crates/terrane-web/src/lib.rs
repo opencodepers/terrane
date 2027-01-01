@@ -6543,7 +6543,7 @@ mod tests {
         });
         assert_eq!(tw_import_mesh(), 1);
         assert!(
-            message().contains("unsupported mesh format 'glb'"),
+            message().contains("mesh import failed:") && message().contains("not a GLB file"),
             "{}",
             message()
         );
