@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.8.0] - 2027-01-01
+
 ### Added (2027-01-01, v1.8.0 round 4)
 
 - **Item 1 triage:** repo start `4bcdfc3`: 0 open issues, 0 open PRs, bot-only
