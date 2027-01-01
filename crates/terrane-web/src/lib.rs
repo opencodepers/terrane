@@ -20,8 +20,9 @@ use terrane_core::heightfield::{Heightfield, Meta};
 use terrane_core::objects::{validate_objects, MeshObject, MeshObjectKind};
 use terrane_core::protect::{flatten_pads, validate_pads, PadSpec};
 use terrane_core::{
-    apply_mask_op_sized, erosion, maps, paint_mask, presets, Connection, Endpoint, MaskGenerator,
-    MaskLayer, MaskOp, Node, NodeGraph, NodeKind, Project, SplatMap,
+    apply_mask_op_sized, auto_weights, default_material_layers, ensure_materials, erosion, maps,
+    paint_mask, presets, Connection, Endpoint, MaskGenerator, MaskLayer, MaskOp, MaterialLayer,
+    Node, NodeGraph, NodeKind, Project, SplatMap,
 };
 
 const MIN_GRID: usize = 64;
@@ -4815,6 +4816,291 @@ fn export_splat(state: &mut State, input: &Value) -> Result<(), String> {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Material layers: shared core MaterialLayer stack + auto_weights on the
+// project splat planes. Weights live in project.splat (saved in .terrane and
+// .tses); layer metadata lives in project.materials.
+// ---------------------------------------------------------------------------
+
+/// Deterministic FNV-1a digest over every weight sample in layer order, so the
+/// desktop/core test and the browser check can compare the same fixture.
+fn material_digest(splat: &SplatMap) -> String {
+    // Digest weights at 1e-3 resolution so a fixture reads the same across
+    // native (x86-64) and wasm32 builds, where f32 rounding can differ in the
+    // last bits without changing any weight by more than 1e-6.
+    let mut h: u64 = 0xcbf29ce484222325;
+    for plane in &splat.weights {
+        for &v in plane {
+            let q = (v as f64 * 1_000.0).round() as i64 as u64;
+            h ^= q.wrapping_add(0x9e3779b97f4a7c15);
+            h = h.wrapping_mul(0x100000001b3);
+        }
+    }
+    format!("{h:016x}")
+}
+
+fn materials_reply(state: &State, preview: Option<Value>) -> Value {
+    let mut out = match preview {
+        Some(p) => merge_aux_status(state, p),
+        None => aux_status(state),
+    };
+    let layers: Vec<Value> = state
+        .project
+        .materials
+        .iter()
+        .map(|l| {
+            json!({
+                "name": l.name,
+                "colour": l.colour,
+                "roughness": l.roughness,
+                "muted": l.muted,
+                "slopeMinDeg": l.slope_min_deg,
+                "slopeMaxDeg": l.slope_max_deg,
+                "heightMin": l.height_min,
+                "heightMax": l.height_max,
+                "curvatureMin": l.curvature_min,
+                "curvatureMax": l.curvature_max,
+                "tiling": l.tiling,
+            })
+        })
+        .collect();
+    let splat = state.project.splat.as_ref();
+    let means: Vec<f64> = splat
+        .map(|s| {
+            s.weights
+                .iter()
+                .map(|p| {
+                    if p.is_empty() {
+                        0.0
+                    } else {
+                        p.iter().map(|&v| v as f64).sum::<f64>() / p.len() as f64
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let digest = splat.map(material_digest).unwrap_or_default();
+    let bytes: usize = splat
+        .map(|s| s.weights.iter().map(|p| p.len() * 4).sum())
+        .unwrap_or(0);
+    let cells = splat
+        .and_then(|s| s.weights.first())
+        .map(|p| p.len())
+        .unwrap_or(0);
+    if let Some(obj) = out.as_object_mut() {
+        obj.insert(
+            "materialsView".to_string(),
+            json!({
+                "layers": layers,
+                "names": state.project.materials.iter().map(|l| l.name.clone()).collect::<Vec<_>>(),
+                "means": means,
+                "digest": digest,
+                "bytes": bytes,
+                "cells": cells,
+            }),
+        );
+    }
+    out
+}
+
+fn layer_mut<'a>(
+    layers: &'a mut [MaterialLayer],
+    name: &str,
+) -> Result<&'a mut MaterialLayer, String> {
+    layers
+        .iter_mut()
+        .find(|l| l.name == name)
+        .ok_or_else(|| format!("material layer '{name}' does not exist"))
+}
+
+fn materials_action(state: &mut State, input: &Value) -> Result<Value, String> {
+    if !state.ready {
+        return Err("no terrain yet: generate one first".to_string());
+    }
+    let action = input
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("status")
+        .to_ascii_lowercase();
+    let (w, h) = {
+        let hf = state.height();
+        (hf.width, hf.height)
+    };
+    let cells = w * h;
+    let want_preview = input
+        .get("preview")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let preview_plane = input_name(input, "plane");
+    match action.as_str() {
+        "status" | "list" => {
+            ensure_materials(&mut state.project);
+        }
+        "auto" => {
+            let layers: Vec<MaterialLayer> = match input.get("layers").and_then(Value::as_array) {
+                Some(arr) => {
+                    let names: Vec<String> = arr
+                        .iter()
+                        .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    if names.is_empty() {
+                        return Err("material auto weights need at least one layer name".to_string());
+                    }
+                    default_material_layers(&names)
+                }
+                None if !state.project.materials.is_empty() => state.project.materials.clone(),
+                None => default_material_layers(&[
+                    "grass".to_string(),
+                    "rock".to_string(),
+                    "sand".to_string(),
+                    "snow".to_string(),
+                ]),
+            };
+            for layer in &layers {
+                layer
+                    .validate(&state.project.textures)
+                    .map_err(|e| format!("material layer error: {e}"))?;
+            }
+            let names: Vec<String> = layers.iter().map(|l| l.name.clone()).collect();
+            guard_aux_bytes(state, cells * 4 * layers.len(), "material weights")?;
+            let splat = auto_weights(state.height(), &layers)
+                .map_err(|e| format!("material weights failed: {e}"))?;
+            state.snapshot();
+            state.project.materials = layers;
+            state.project.splat = Some(splat);
+            state.message = format!(
+                "Material weights computed for {} layer(s): {} ({w}x{h})",
+                names.len(),
+                names.join(", ")
+            );
+        }
+        "add" => {
+            let name = input_name(input, "name")
+                .ok_or_else(|| "material layer name must not be empty".to_string())?;
+            guard_aux_bytes(state, cells * 4, "material add layer")?;
+            let mut next = state.project.clone();
+            next.add_material(&name)
+                .map_err(|e| format!("material add failed: {e}"))?;
+            terrane_core::apply_auto_weights(&mut next)
+                .map_err(|e| format!("material weights failed: {e}"))?;
+            state.snapshot();
+            state.project = next;
+            state.message = format!("Material layer '{name}' added; weights recomputed");
+        }
+        "remove" => {
+            let name = input_name(input, "name")
+                .ok_or_else(|| "material layer name must not be empty".to_string())?;
+            let mut next = state.project.clone();
+            next.remove_material(&name)
+                .map_err(|e| format!("material remove failed: {e}"))?;
+            terrane_core::apply_auto_weights(&mut next)
+                .map_err(|e| format!("material weights failed: {e}"))?;
+            state.snapshot();
+            state.project = next;
+            state.message = format!("Material layer '{name}' removed; weights recomputed");
+        }
+        "move" => {
+            let name = input_name(input, "name")
+                .ok_or_else(|| "material layer name must not be empty".to_string())?;
+            let to = u32_of(input, "to", 0) as usize;
+            let mut next = state.project.clone();
+            let to = next
+                .move_material(&name, to)
+                .map_err(|e| format!("material move failed: {e}"))?;
+            terrane_core::apply_auto_weights(&mut next)
+                .map_err(|e| format!("material weights failed: {e}"))?;
+            state.snapshot();
+            state.project = next;
+            state.message = format!("Material layer '{name}' moved to position {}", to + 1);
+        }
+        "mute" => {
+            let name = input_name(input, "name")
+                .ok_or_else(|| "material layer name must not be empty".to_string())?;
+            let muted = input
+                .get("muted")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let mut next = state.project.clone();
+            next.set_material_muted(&name, muted)
+                .map_err(|e| format!("material mute failed: {e}"))?;
+            terrane_core::apply_auto_weights(&mut next)
+                .map_err(|e| format!("material weights failed: {e}"))?;
+            state.snapshot();
+            state.project = next;
+            state.message = format!(
+                "Material layer '{name}' {}; weights recomputed",
+                if muted { "muted" } else { "unmuted" }
+            );
+        }
+        "update" => {
+            let name = input_name(input, "name")
+                .ok_or_else(|| "material layer name must not be empty".to_string())?;
+            let mut next = state.project.clone();
+            {
+                let layer = layer_mut(&mut next.materials, &name)?;
+                if let Some(c) = input.get("colour").and_then(Value::as_array) {
+                    if c.len() >= 3 {
+                        layer.colour = [
+                            c[0].as_u64().unwrap_or(128).min(255) as u8,
+                            c[1].as_u64().unwrap_or(128).min(255) as u8,
+                            c[2].as_u64().unwrap_or(128).min(255) as u8,
+                        ];
+                    }
+                }
+                if input.get("roughness").is_some() {
+                    layer.roughness = f32_of(input, "roughness", layer.roughness).clamp(0.0, 1.0);
+                }
+                if input.get("slopeMinDeg").is_some() {
+                    layer.slope_min_deg = f32_of(input, "slopeMinDeg", layer.slope_min_deg);
+                }
+                if input.get("slopeMaxDeg").is_some() {
+                    layer.slope_max_deg = f32_of(input, "slopeMaxDeg", layer.slope_max_deg);
+                }
+                if input.get("heightMin").is_some() {
+                    layer.height_min = f32_of(input, "heightMin", layer.height_min);
+                }
+                if input.get("heightMax").is_some() {
+                    layer.height_max = f32_of(input, "heightMax", layer.height_max);
+                }
+                layer
+                    .validate(&next.textures)
+                    .map_err(|e| format!("material layer error: {e}"))?;
+            }
+            terrane_core::apply_auto_weights(&mut next)
+                .map_err(|e| format!("material weights failed: {e}"))?;
+            state.snapshot();
+            state.project = next;
+            state.message = format!("Material layer '{name}' updated; weights recomputed");
+        }
+        "preview" => {
+            if state.project.materials.is_empty() {
+                ensure_materials(&mut state.project);
+            }
+        }
+        other => {
+            return Err(format!(
+                "unknown materials action '{other}' (choose status, auto, add, remove, move, mute, update or preview)"
+            ))
+        }
+    }
+    let preview = if want_preview {
+        Some(build_splat_preview(state, preview_plane.as_deref())?)
+    } else {
+        None
+    };
+    Ok(materials_reply(state, preview))
+}
+
+#[no_mangle]
+pub extern "C" fn tw_materials() -> u32 {
+    let r = with_state(|s| {
+        let input = read_input(s)?;
+        materials_action(s, &input)
+    });
+    finish_json(r)
+}
+
 #[no_mangle]
 pub extern "C" fn tw_mask() -> u32 {
     let r = with_state(|s| {
@@ -6939,6 +7225,101 @@ mod tests {
                 .count(),
             0
         );
+    }
+
+    #[test]
+    fn material_fixture_auto_weights_match_core_and_survive_project_roundtrip() {
+        let _guard = lock_tests();
+        let raw = include_str!("../../../web/checks/fixtures/material-fixture.json");
+        let fx: Value = serde_json::from_str(raw).unwrap();
+        // Same request shape as the browser Generate panel: world settings
+        // travel inside the generator object.
+        let mut gen = fx["generator"].clone();
+        gen["worldSizeM"] = fx["worldSizeM"].clone();
+        gen["heightScaleM"] = fx["heightScaleM"].clone();
+        gen["seaLevelM"] = fx["seaLevelM"].clone();
+        let req = json!({
+            "name": fx["name"],
+            "size": fx["size"],
+            "seed": fx["seed"],
+            "generator": gen,
+        });
+        send_json(req);
+        assert_eq!(tw_new(), 0, "{}", message());
+        send_json(json!({"action": "auto", "layers": fx["layers"], "preview": false}));
+        assert_eq!(tw_materials(), 0, "{}", message());
+        let st = out();
+        let view = &st["materialsView"];
+        let digest = view["digest"].as_str().unwrap().to_string();
+        let means: Vec<f64> = view["means"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_f64().unwrap())
+            .collect();
+        assert_eq!(
+            view["names"],
+            json!(["grass", "rock", "sand", "snow"]),
+            "layer order"
+        );
+        assert_eq!(view["cells"], 4096);
+        assert_eq!(view["bytes"], 4 * 4096 * 4);
+        let expect_digest = fx["expectDigest"].as_str().unwrap();
+        assert_eq!(digest, expect_digest, "digest mismatch; means={means:?}");
+        let expect_means: Vec<f64> = fx["expectMeans"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_f64().unwrap())
+            .collect();
+        assert_eq!(means.len(), expect_means.len());
+        for (a, b) in means.iter().zip(&expect_means) {
+            assert!((a - b).abs() < 1e-6, "mean {a} vs {b}");
+        }
+        // Weights are normalized at every cell.
+        let sum_means: f64 = means.iter().sum();
+        assert!((sum_means - 1.0).abs() < 1e-4, "sum of means {sum_means}");
+
+        // .terrane save + load keeps the layers, weights and digest bit for bit.
+        send("");
+        assert_eq!(tw_save_project(), 0, "{}", message());
+        let bytes = with_state(|s| Ok(s.output.clone())).unwrap();
+        with_state(|s| {
+            s.input = bytes;
+            Ok(())
+        });
+        assert_eq!(tw_load_project(), 0, "{}", message());
+        send_json(json!({"action": "status"}));
+        assert_eq!(tw_materials(), 0, "{}", message());
+        let after = out();
+        assert_eq!(after["materialsView"]["digest"], digest);
+        assert_eq!(after["materialsView"]["names"], view["names"]);
+        assert_eq!(
+            after["materialsView"]["layers"].as_array().unwrap().len(),
+            4
+        );
+
+        // Mute a layer and recompute: it gets zero weight, others renormalize.
+        send_json(json!({"action": "mute", "name": "snow", "muted": true}));
+        assert_eq!(tw_materials(), 0, "{}", message());
+        let muted = out();
+        assert_eq!(muted["materialsView"]["means"][3].as_f64().unwrap(), 0.0);
+        assert_ne!(muted["materialsView"]["digest"], digest);
+        // Adding and removing layers updates both the stack and weight planes.
+        send_json(json!({"action": "add", "name": "lava"}));
+        assert_eq!(tw_materials(), 0, "{}", message());
+        let added = out();
+        assert_eq!(added["materialsView"]["names"].as_array().unwrap().len(), 5);
+        send_json(json!({"action": "remove", "name": "lava"}));
+        assert_eq!(tw_materials(), 0, "{}", message());
+        assert_eq!(out()["materialsView"]["names"].as_array().unwrap().len(), 4);
+        // The last layer cannot be removed; refusals keep the project intact.
+        send_json(json!({"action": "auto", "layers": ["only"]}));
+        assert_eq!(tw_materials(), 0, "{}", message());
+        send_json(json!({"action": "remove", "name": "only"}));
+        assert_eq!(tw_materials(), 1);
+        assert!(message().contains("cannot remove the last material"));
+        assert_eq!(out()["materialsView"]["names"], json!(["only"]));
     }
 
     fn pack_import(spec: Value, bytes: &[u8]) -> Vec<u8> {
