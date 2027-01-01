@@ -8,6 +8,7 @@
 //! page wraps in typed array views over the module memory.
 
 use serde_json::{json, Value};
+use std::path::Path;
 use std::sync::Mutex;
 use terrane_core::carve::{
     carve_rivers, carve_roads, validate_rivers, validate_roads, RiverSpec, RoadSpec,
@@ -867,10 +868,10 @@ fn export_png(state: &mut State, kind_name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Export a 16-bit PNG, EXR or TIFF/GeoTIFF of one map (height, shaded, flow,
-/// erosion, deposition, wetness, sediment; colour and normal maps also work in
-/// TIFF/GeoTIFF). Input JSON:
-/// `{"format":"png16"|"exr16"|"exr32"|"tiff16"|"tiff32"|"geotiff16"|"geotiff32","map":"<name>"}`
+/// Export a 16-bit PNG, EXR, TIFF/GeoTIFF or RAW32 of one map (height,
+/// shaded, flow, erosion, deposition, wetness, sediment; colour and normal
+/// maps also work in TIFF/GeoTIFF; RAW32 writes height only). Input JSON:
+/// `{"format":"png16"|"exr16"|"exr32"|"tiff16"|"tiff32"|"geotiff16"|"geotiff32"|"raw32","map":"<name>"}`
 /// with optional `originX`/`originY` in metres for GeoTIFF (default 0,0).
 /// Bytes go to `output`.
 fn export_raster(state: &mut State, input: &Value) -> Result<(), String> {
@@ -894,6 +895,33 @@ fn export_raster(state: &mut State, input: &Value) -> Result<(), String> {
             "map '{}' has no 16-bit grayscale form (choose height, shaded, flow, erosion, deposition, wetness or sediment)",
             kind.name()
         ));
+    }
+    if format == "raw32" {
+        if kind != maps::MapKind::Height {
+            return Err(format!(
+                "raw32 export writes the height map only; map '{}' needs png16, exr16, exr32, tiff16, tiff32, geotiff16 or geotiff32",
+                kind.name()
+            ));
+        }
+        let (w, h) = (state.height().width, state.height().height);
+        let cells = w * h;
+        guard_aux_bytes(
+            state,
+            cells.saturating_mul(4).saturating_add(1 << 20),
+            "RAW32 export",
+        )?;
+        // Same layout as maps::save_raw32: little-endian float32 normalized grid heights.
+        let mut bytes = Vec::with_capacity(cells * 4);
+        for v in &state.height().data {
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+        state.last_export_bytes = bytes.len();
+        state.output = bytes;
+        state.message = format!(
+            "RAW32 height exported ({w}x{h}, {} bytes, little-endian float32)",
+            state.output.len()
+        );
+        return Ok(());
     }
     let hf = state.height();
     let (w, h) = (hf.width, hf.height);
@@ -1005,7 +1033,7 @@ fn export_raster(state: &mut State, input: &Value) -> Result<(), String> {
         }
         other => {
             return Err(format!(
-                "unknown raster format '{other}' (choose png16, exr16, exr32, tiff16, tiff32, geotiff16 or geotiff32)"
+                "unknown raster format '{other}' (choose png16, exr16, exr32, tiff16, tiff32, geotiff16, geotiff32 or raw32)"
             ))
         }
     };
@@ -2456,11 +2484,12 @@ fn import_heightmap_ex(state: &mut State) -> Result<Value, String> {
     }
 }
 
-/// Import an OBJ or STL mesh as a placed mesh object in the project through
-/// the shared core parsers (`parse_obj`, `parse_stl`), validate it with
-/// `validate_objects` and store it as one undo step. Input is packed like
-/// `tw_import_heightmap_ex`: 4-byte LE JSON header length, JSON spec
-/// (`{"format":"obj"|"stl"|"auto","name":"<stem>"}`), file bytes.
+/// Import an OBJ, STL, glTF or GLB mesh as a placed mesh object in the project
+/// through the shared core parsers (`parse_obj`, `parse_stl`, `parse_gltf`,
+/// `parse_glb`), validate it with `validate_objects` and store it as one undo
+/// step. Input is packed like `tw_import_heightmap_ex`: 4-byte LE JSON header
+/// length, JSON spec (`{"format":"obj"|"stl"|"gltf"|"glb"|"auto","name":"<stem>"}`),
+/// file bytes.
 fn import_mesh(state: &mut State) -> Result<Value, String> {
     if !state.ready {
         return Err("no terrain yet: generate one first".to_string());
@@ -2485,9 +2514,19 @@ fn import_mesh(state: &mut State) -> Result<Value, String> {
     let format = match requested.as_str() {
         "obj" | "wavefront" => "obj",
         "stl" => "stl",
+        "gltf" => "gltf",
+        "glb" => "glb",
         "auto" => {
-            let head = String::from_utf8_lossy(&bytes[..bytes.len().min(512)]).to_ascii_lowercase();
-            if head.contains("solid") && head.contains("facet") {
+            let head = String::from_utf8_lossy(&bytes[..bytes.len().min(512)]);
+            let lower = head.to_ascii_lowercase();
+            if bytes.len() >= 4 && &bytes[..4] == b"glTF" {
+                "glb"
+            } else if head.trim_start().starts_with('{')
+                && lower.contains("\"asset\"")
+                && (lower.contains("\"scenes\"") || lower.contains("\"meshes\""))
+            {
+                "gltf"
+            } else if lower.contains("solid") && lower.contains("facet") {
                 "stl"
             } else {
                 "obj"
@@ -2495,7 +2534,7 @@ fn import_mesh(state: &mut State) -> Result<Value, String> {
         }
         other => {
             return Err(format!(
-                "mesh import failed: unsupported mesh format '{other}' (supported: OBJ and STL)"
+                "mesh import failed: unsupported mesh format '{other}' (supported: OBJ, STL, glTF and GLB)"
             ))
         }
     };
@@ -2506,7 +2545,17 @@ fn import_mesh(state: &mut State) -> Result<Value, String> {
             terrane_core::objects::parse_obj(text)
                 .map_err(|e| format!("mesh import failed: {e}"))?
         }
-        _ => terrane_core::objects::parse_stl(&bytes)
+        "stl" => terrane_core::objects::parse_stl(&bytes)
+            .map_err(|e| format!("mesh import failed: {e}"))?,
+        "gltf" => {
+            let text = std::str::from_utf8(&bytes)
+                .map_err(|_| "mesh import failed: glTF file is not valid UTF-8 text".to_string())?;
+            let kind = terrane_core::gltf::parse_gltf(text, Path::new("."), None).map_err(|e| {
+                format!("mesh import failed: {e} (browser glTF import supports self-contained .gltf with embedded buffers and .glb; external .bin buffers cannot be read)")
+            })?;
+            kind
+        }
+        _ => terrane_core::gltf::parse_glb(&bytes, Path::new("."))
             .map_err(|e| format!("mesh import failed: {e}"))?,
     };
     let (vertices, triangles) = match &kind {
@@ -2515,6 +2564,10 @@ fn import_mesh(state: &mut State) -> Result<Value, String> {
             triangles,
         }
         | MeshObjectKind::Stl {
+            vertices,
+            triangles,
+        }
+        | MeshObjectKind::Gltf {
             vertices,
             triangles,
         } => (vertices.len(), triangles.len()),
@@ -6418,7 +6471,7 @@ mod tests {
         });
         assert_eq!(tw_import_mesh(), 1);
         assert!(
-            message().contains("unsupported mesh format 'glb'"),
+            message().contains("mesh import failed:") && message().contains("not a GLB file"),
             "{}",
             message()
         );
@@ -6909,5 +6962,99 @@ mod tests {
         assert_eq!(tw_materials(), 1);
         assert!(message().contains("cannot remove the last material"));
         assert_eq!(out()["materialsView"]["names"], json!(["only"]));
+    }
+
+    fn pack_import(spec: Value, bytes: &[u8]) -> Vec<u8> {
+        let header = serde_json::to_vec(&spec).unwrap();
+        let mut packed = Vec::with_capacity(4 + header.len() + bytes.len());
+        packed.extend_from_slice(&(header.len() as u32).to_le_bytes());
+        packed.extend_from_slice(&header);
+        packed.extend_from_slice(bytes);
+        packed
+    }
+
+    #[test]
+    fn raw32_export_and_gltf_glb_import_roundtrip_with_refusals() {
+        let _guard = lock_tests();
+        send(r#"{"preset":"alpine","size":64,"seed":7,"name":"Interchange"}"#);
+        assert_eq!(tw_new(), 0);
+        let h0 = with_state(|s| Ok(s.height().data.clone())).unwrap();
+
+        // RAW32 export is little-endian float32 height, exactly the core convention.
+        send_json(json!({"format":"raw32","map":"height"}));
+        assert_eq!(tw_export_raster(), 0, "{}", message());
+        let raw = with_state(|s| Ok(s.output.clone())).unwrap();
+        assert_eq!(raw.len(), 4096 * 4);
+        assert_eq!(&raw[..4], &h0[0].to_le_bytes());
+
+        // Round trip: import the exported bytes with width and height.
+        let spec = json!({"format":"raw32","width":64,"height":64});
+        with_state(|s| {
+            s.input = pack_import(spec.clone(), &raw);
+            Ok(())
+        });
+        assert_eq!(tw_import_heightmap_ex(), 0, "{}", message());
+        let h1 = with_state(|s| Ok(s.height().data.clone())).unwrap();
+        assert_eq!(h0, h1);
+        assert_eq!(out()["width"], 64);
+
+        // RAW32 refuses maps other than height.
+        send_json(json!({"format":"raw32","map":"flow"}));
+        assert_eq!(tw_export_raster(), 1);
+        assert!(message().contains("raw32 export writes the height map only"));
+
+        // Committed glTF fixture: one triangle, node translation baked in.
+        let gltf_text = include_str!("../../../web/checks/fixtures/triangle.gltf");
+        with_state(|s| {
+            s.input = pack_import(json!({"format":"gltf","name":"tri"}), gltf_text.as_bytes());
+            Ok(())
+        });
+        assert_eq!(tw_import_mesh(), 0, "{}", message());
+        let st = out();
+        assert_eq!(st["objectCount"], 1);
+        assert_eq!(st["format"], "gltf");
+        assert_eq!(st["triangles"], 1);
+        assert_eq!(st["vertices"], 3);
+        let verts = st["objects"][0]["kind"]["vertices"].clone();
+        assert_eq!(verts[0][0], 10.0);
+        assert_eq!(verts[0][1], 2.0);
+        assert_eq!(verts[0][2], -3.0);
+
+        // Committed GLB fixture through parse_glb.
+        let glb = include_bytes!("../../../web/checks/fixtures/triangle.glb");
+        with_state(|s| {
+            s.input = pack_import(json!({"format":"glb","name":"tri_glb"}), glb);
+            Ok(())
+        });
+        assert_eq!(tw_import_mesh(), 0, "{}", message());
+        let st = out();
+        assert_eq!(st["objectCount"], 2);
+        assert_eq!(st["format"], "glb");
+        assert_eq!(st["triangles"], 1);
+        assert_eq!(st["vertices"], 3);
+
+        // External .bin buffer is refused with a clear browser message.
+        let external = include_str!("../../../web/checks/fixtures/external-buffer.gltf");
+        with_state(|s| {
+            s.input = pack_import(json!({"format":"gltf","name":"ext"}), external.as_bytes());
+            Ok(())
+        });
+        assert_eq!(tw_import_mesh(), 1);
+        assert!(
+            message().contains("browser glTF import supports self-contained"),
+            "{}",
+            message()
+        );
+        assert_eq!(out()["objectCount"], 2);
+
+        // Malformed glTF (no meshes) is refused and leaves objects untouched.
+        let bad = include_str!("../../../web/checks/fixtures/bad.gltf");
+        with_state(|s| {
+            s.input = pack_import(json!({"format":"gltf","name":"bad"}), bad.as_bytes());
+            Ok(())
+        });
+        assert_eq!(tw_import_mesh(), 1);
+        assert!(message().starts_with("mesh import failed:"));
+        assert_eq!(out()["objectCount"], 2);
     }
 }
