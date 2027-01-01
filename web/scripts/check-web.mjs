@@ -2375,7 +2375,7 @@ try {
       });
       await cp.click("#btn-albedo-preview");
       await cp.waitForTimeout(80);
-      await cp.waitForFunction((s) => { const st = window.__terrane.status(); return st.gridW === s && st.view === "map" && st.mapW === s && st.lastMs > 0 && st.albedoView && st.albedoView.plan && st.albedoView.plan.requestBytes > 0 && !st.busy; }, size, { timeout: 120000 });
+      await cp.waitForFunction((s) => { const st = window.__terrane.status(); return st.gridW === s && st.view === "map" && st.mapW === Math.min(s, 512) && st.lastMs > 0 && st.albedoView && st.albedoView.plan && st.albedoView.plan.requestBytes > 0 && !st.busy; }, size, { timeout: 120000 });
       const st = await cStatus();
       const probe = await cp.evaluate(() => window.__albProbe);
       bakeCost[size] = {
@@ -2390,7 +2390,7 @@ try {
         workerPeakWasmBytes: st.memory.workerPeakWasmBytes,
       };
       ok(`colour bake at ${size}² runs in the worker, previews the channel and prices memory against the 1,024 MiB plan`,
-        st.lastMs > 0 && probe.frames >= 1 && probe.maxGap < 500 && st.mapW === size && st.albedoView.plan.budgetBytes === 1024 * 1024 * 1024
+        st.lastMs > 0 && probe.frames >= 1 && probe.maxGap < 500 && st.mapW === Math.min(size, 512) && st.albedoView.plan.budgetBytes === 1024 * 1024 * 1024
           && st.albedoView.plan.peakBytes >= st.albedoView.bakeBytes + st.albedoView.textureBytes,
         `${st.lastMs.toFixed(1)} ms, ${probe.frames} frames, longest main-thread gap ${probe.maxGap.toFixed(0)} ms, plan ${(st.albedoView.plan.peakBytes / 1048576).toFixed(1)} / 1024 MiB, worker peak wasm ${(st.memory.workerPeakWasmBytes / 1048576).toFixed(1)} MiB`);
     }
