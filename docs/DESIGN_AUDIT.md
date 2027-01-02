@@ -332,3 +332,22 @@ phone check was done here (software rendering only).
   the shot. No product UI change was needed.
 - Desktop UI code did not change in this item; desktop workbench goldens remain
   current and CI checks them. No hardware-GPU visual check was done here.
+
+
+## Round 5, v1.9.0 item 4: browser plugin nodes
+
+- Browser Node graph panel adds the `Plugin (sandboxed WASM)` kind, a Plugin
+  file picker accepting `.wasm`/`.wat`, a loaded-plugin picker showing byte
+  size and ABI version, and a session-only note. Controls use the existing S2
+  field, picker, button and inline alert primitives.
+- Workbench case `graph-plugin` added to `web/src/workbench.js` (all four
+  panes) with the file field, loaded-plugin picker, plugin node row, loaded and
+  refused alerts.
+- Fresh captures: `docs/measurements/plugin-panel-1440-{dark,light}.png` and
+  `plugin-panel-390-{dark,light}.png`, captured by `check-web.mjs`. At 390 px
+  the layout scan reports scroll width 390/390 and no clipped or overflowing
+  controls; the capture now scrolls the plugin file field into view after each
+  theme change.
+- No product UI defect was found in the captures. Desktop UI code did not
+  change; desktop workbench goldens remain current and CI checks them. No
+  hardware-GPU or physical-phone visual check was done here.

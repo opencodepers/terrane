@@ -3829,7 +3829,9 @@ try {
     await pp.click('.tw-rail-btn[data-panel="export"]');
     await pp.waitForTimeout(200);
     const padTses = await grabDownload(pp, () => pp.click("#btn-export-session"));
+    await pIdle(200);
     await pp.click('.tw-rail-btn[data-panel="generate"]');
+    await pp.waitForFunction(() => { const b = document.getElementById("btn-generate"); return b && !b.disabled && !window.__terrane.status().busy; }, null, { timeout: 30000 });
     await pp.selectOption("#gen-size", "512");
     await pp.click("#btn-generate");
     await waitStats(pp, () => /^Generated 512/.test(window.__terrane.status().message) && !window.__terrane.status().busy, 120000);
