@@ -89,6 +89,7 @@ export async function createEngine(workerUrl = new URL("./engine-worker.js", imp
     mask: (payload) => call("mask", payload),
     splat: (payload) => call("splat", payload),
     graph: (payload) => call("graph", payload),
+    graphPlugin: (buf, spec) => call("graphPlugin", buf, spec),
     materials: (payload) => call("materials", payload),
     albedo: (payload) => call("albedo", payload),
     albedoImport: (buf, spec) => call("albedoImport", buf, spec),

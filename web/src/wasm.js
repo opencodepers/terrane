@@ -257,6 +257,18 @@ export async function loadEngine(url) {
       call(ex.tw_graph());
       return JSON.parse(outputText());
     },
+    // Pick a .wasm/.wat plugin file: packed 4-byte LE JSON header, JSON spec,
+    // plugin bytes. The core validates it through the shared wasmi sandbox.
+    graphPlugin(bytes, spec) {
+      const header = encoder.encode(JSON.stringify(spec || {}));
+      const packed = new Uint8Array(4 + header.length + bytes.length);
+      new DataView(packed.buffer).setUint32(0, header.length, true);
+      packed.set(header, 4);
+      packed.set(bytes, 4 + header.length);
+      writeInput(packed);
+      call(ex.tw_graph());
+      return JSON.parse(outputText());
+    },
     // Albedo colour layer stack, PNG textures and baked material channels.
     albedo(payload) {
       writeInput(JSON.stringify(payload));

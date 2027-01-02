@@ -293,6 +293,31 @@ function pane(mode, density) {
         </div>
       </div>
     </div>
+    <div class="wb-sec" data-wb-case="graph-plugin"><h3 class="wb-sec-title">Node graph plugin: plugin kind selected, picked .wasm/.wat file field, loaded plugin picker with ABI version, plugin node row, loaded and refused alerts</h3>
+      <div class="wb-grid">
+        <div class="wb-col">
+          <div class="wb-field"><label class="s2-Field-label" for="gp-kind-${id}">Kind</label><div class="s2-Picker"><select class="s2-Picker-input" id="gp-kind-${id}" aria-label="Graph node kind"><option>Generator (fBm)</option><option>Operation (blend 0.5)</option><option selected>Plugin (sandboxed WASM)</option><option>Output</option></select></div></div>
+          <div class="wb-field"><label class="s2-Field-label" for="gp-file-${id}">Plugin file</label><input class="s2-TextField" id="gp-file-${id}" type="file" accept=".wasm,.wat" aria-label="Plugin file"></div>
+          <div class="wb-field"><label class="s2-Field-label" for="gp-loaded-${id}">Loaded plugin</label><div class="s2-Picker"><select class="s2-Picker-input" id="gp-loaded-${id}" aria-label="Loaded plugin"><option selected>terrain_terrace.wasm · ABI v1</option></select></div></div>
+          <div class="wb-row">
+            <button class="s2-Button s2-Button--secondary s2-Button--S" type="button">${icon("plus", 16)}Add node</button>
+            <button class="s2-Button s2-Button--primary s2-Button--S" type="button">${icon("play", 16)}Evaluate graph</button>
+            <button class="s2-Button s2-Button--secondary s2-Button--S" type="button" disabled>Remove node</button>
+          </div>
+        </div>
+        <div class="wb-col">
+          <div class="s2-InlineAlert">Digest 7f0e1a2b3c4d5e6f · 3 nodes · 2 connections · valid</div>
+          <ul class="s2-List" aria-label="Graph nodes">
+            <li class="s2-ListItem" aria-selected="true"><span>plg1 · plugin · plugin terrain_terrace.wasm</span><span class="s2-Badge s2-Badge--accent">selected</span></li>
+            <li class="s2-ListItem"><span>gen1 · generator · heightfield</span><span>output root</span></li>
+            <li class="s2-ListItem"><span>out1 · output · output</span><span>required</span></li>
+          </ul>
+          <div class="s2-InlineAlert">Plugin 'terrain_terrace.wasm' loaded: 560 bytes, ABI v1; runs through the shared core sandbox</div>
+          <div class="s2-InlineAlert" role="alert">Refused: plugin load failed: plugin rejected: invalid WebAssembly or WAT</div>
+          <p class="s2-Section-note">Plugin bytes stay in this browser session. Desktop runs the same ABI from a file path; the browser sends picked bytes to <code>terrane_core::plugin::apply_plugin_bytes</code> with the same fuel and memory limits.</p>
+        </div>
+      </div>
+    </div>
     <div class="wb-sec" data-wb-case="brush-erode"><h3 class="wb-sec-title">Erosion brush: Erode (simulation) selected in the Brush panel, radius and strength fields, Undo/Redo, last-dab report with the map layers</h3>
       <div class="wb-grid">
         <div class="wb-col">
