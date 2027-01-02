@@ -95,7 +95,8 @@ const state = {
   },
   splatCfg: { material: "rock", fromMask: "", weight: 0.7, replace: false, previewPlane: false, newMaterial: "" },
   graphView: null,
-  graphCfg: { addKind: "generator", from: "", to: "", selected: "" },
+  graphPlugins: [],
+  graphCfg: { addKind: "generator", from: "", to: "", selected: "", pluginName: "" },
   materialsCfg: { newName: "", paintBrush: "", paintRadius: 0.08, paintStrength: 0.8 },
   materialsView: null,
   albedoView: null,
@@ -2468,6 +2469,12 @@ async function refreshGraph() {
     const res = await state.engine.graph({ action: "status" });
     if (res && res.graphView) {
       state.graphView = res.graphView;
+      if (Array.isArray(res.plugins)) {
+        state.graphPlugins = res.plugins;
+        if (!state.graphCfg.pluginName || !res.plugins.some((p) => p.name === state.graphCfg.pluginName)) {
+          state.graphCfg.pluginName = res.plugins[0] ? res.plugins[0].name : "";
+        }
+      }
       const { graphCfg } = state;
       const names = res.graphView.nodes.map((n) => n.id);
       if (!graphCfg.selected || !names.includes(graphCfg.selected)) graphCfg.selected = res.graphView.output || names[0] || "";
@@ -2507,6 +2514,12 @@ async function graphCall(payload, label) {
     state.lastMs = performance.now() - t0;
     state.graphRefused = "";
     if (res.graphView) state.graphView = res.graphView;
+    if (Array.isArray(res.plugins)) {
+      state.graphPlugins = res.plugins;
+      if (!state.graphCfg.pluginName || !res.plugins.some((p) => p.name === state.graphCfg.pluginName)) {
+        state.graphCfg.pluginName = res.plugins[0] ? res.plugins[0].name : "";
+      }
+    }
     if (res.added) state.graphCfg.selected = res.added;
     if (res.message) setMessage(res.message);
     if (payload.action === "evaluate") {
@@ -2528,6 +2541,26 @@ async function graphCall(payload, label) {
   }
 }
 
+async function graphPluginLoad(file) {
+  if (!state.ready) { setMessage("Generate terrain first", true); return; }
+  if (!file) return;
+  setBusy("Loading plugin file");
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const res = await state.engine.graphPlugin(bytes, { name: file.name });
+    if (Array.isArray(res.plugins)) state.graphPlugins = res.plugins;
+    if (res.loaded) state.graphCfg.pluginName = res.loaded;
+    state.graphRefused = "";
+    if (res.message) setMessage(res.message);
+  } catch (err) {
+    state.graphRefused = String((err && err.message) || err);
+    setMessage(state.graphRefused, true);
+  } finally {
+    setBusy(null);
+    if (state.panel === "graph") renderGraphPanel();
+  }
+}
+
 function renderGraphPanel(body = $("panel-body")) {
   const gv = state.graphView;
   const c = state.graphCfg;
@@ -2535,7 +2568,7 @@ function renderGraphPanel(body = $("panel-body")) {
   const conns = gv ? gv.connections : [];
   const eps = gv ? graphEndpoints(gv) : { outputs: [], inputs: [] };
   const nodeRows = nodes.map((n) => `<div class="s2-ListItem tw-graph-row" data-graph-node="${esc(n.id)}">
-      <div class="tw-graph-info"><strong>${esc(n.id)}</strong> · ${esc(n.kind)} (${esc(n.type)})${gv && gv.output === n.id ? " · output" : ""}
+      <div class="tw-graph-info"><strong>${esc(n.id)}</strong> · ${esc(n.kind)} (${esc(n.type)})${n.plugin ? " · plugin " + esc(n.plugin) : ""}${gv && gv.output === n.id ? " · output" : ""}
       <div class="tw-graph-detail">inputs: ${(n.inputs || []).map((p) => esc(p.name + ":" + p.type)).join(", ") || "none"} · outputs: ${(n.outputs || []).map((p) => esc(p.name + ":" + p.type)).join(", ") || "none"}</div></div>
       <div class="tw-btn-row">
         <button class="s2-Button s2-Button--secondary s2-Button--S" type="button" data-graph-select="${esc(n.id)}">${c.selected === n.id ? "Selected" : "Select"}</button>
@@ -2562,7 +2595,10 @@ function renderGraphPanel(body = $("panel-body")) {
     </div>
     <div class="tw-section">
       <div class="s2-Section-header"><span data-icon="plus"></span> Add a node</div>
-      ${rowSelect("graph-add-kind", "Kind", c.addKind, [["generator", "Generator (fBm)"], ["tile", "Tile generator (2×2)"], ["operation", "Operation (blend 0.5)"], ["erosion", "Hydraulic erosion"], ["thermal", "Thermal erosion"], ["process", "Process (fluvial)"], ["mask-generator", "Mask generator (noise)"], ["mask-operation", "Mask operation (invert)"], ["mask", "Mask (0.5)"], ["scalar", "Scalar (1.0)"], ["output", "Output"]], "plugin nodes need a file and are refused in the browser")}
+      ${rowSelect("graph-add-kind", "Kind", c.addKind, [["generator", "Generator (fBm)"], ["tile", "Tile generator (2×2)"], ["operation", "Operation (blend 0.5)"], ["erosion", "Hydraulic erosion"], ["thermal", "Thermal erosion"], ["process", "Process (fluvial)"], ["plugin", "Plugin (sandboxed WASM)"], ["mask-generator", "Mask generator (noise)"], ["mask-operation", "Mask operation (invert)"], ["mask", "Mask (0.5)"], ["scalar", "Scalar (1.0)"], ["output", "Output"]], "shared core types")}
+      <div class="s2-Field tw-row"><label class="s2-Field-label" for="graph-plugin-file">Plugin file</label><input class="s2-TextField" id="graph-plugin-file" type="file" accept=".wasm,.wat"></div>
+      <p class="s2-Section-note" id="graph-plugin-status">${state.graphPlugins.length ? `Loaded session plugins: ${state.graphPlugins.map((p) => `${esc(p.name)} (${Number(p.sizeBytes).toLocaleString()} bytes, ABI v${esc(p.abiVersion)})`).join("; ")}. Plugin bytes stay in this browser session; a saved project keeps the node, and you pick the file again after reload.` : "No plugin loaded. Pick a .wasm or .wat file; it is validated with the shared core sandbox before use."}</p>
+      ${state.graphPlugins.length ? rowSelect("graph-add-plugin", "Loaded plugin", c.pluginName, state.graphPlugins.map((p) => [p.name, `${p.name} · ABI v${p.abiVersion}`]), "runs via terrane-core") : ""}
       <div class="tw-btn-row"><button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-graph-add" type="button">Add node</button></div>
     </div>
     <div class="tw-section">
@@ -2583,7 +2619,13 @@ function renderGraphPanel(body = $("panel-body")) {
   $("graph-add-kind").addEventListener("change", (ev) => { c.addKind = ev.target.value; });
   $("graph-from").addEventListener("change", (ev) => { c.from = ev.target.value; });
   $("graph-to").addEventListener("change", (ev) => { c.to = ev.target.value; });
-  $("btn-graph-add").addEventListener("click", () => graphCall({ action: "add", kind: c.addKind }, "Adding graph node"));
+  $("graph-add-plugin")?.addEventListener("change", (ev) => { c.pluginName = ev.target.value; });
+  $("graph-plugin-file").addEventListener("change", async (ev) => {
+    const file = ev.target.files && ev.target.files[0];
+    ev.target.value = "";
+    await graphPluginLoad(file);
+  });
+  $("btn-graph-add").addEventListener("click", () => graphCall({ action: "add", kind: c.addKind, plugin: c.pluginName }, "Adding graph node"));
   $("btn-graph-connect").addEventListener("click", () => {
     const from = graphEndpointValue(c.from), to = graphEndpointValue(c.to);
     if (!from || !to) { setMessage("Select a source output and a target input first", true); return; }
@@ -3879,7 +3921,7 @@ function renderPanel() {
         <div class="tw-btn-row">
           <button class="s2-Button s2-Button--secondary s2-Button--S" id="btn-copy-stats" type="button"><span data-icon="code"></span> Copy status JSON</button>
         </div>
-        <p class="s2-Section-note">Mesh objects and CSG (union, subtract, intersect with the heightfield and between objects) run through the shared core in the Objects and CSG panel. Not in the browser build: still images, general multi-channel EXR (baking masks and splats into Height EXR is supported), WASM plugins and node graph.</p>
+        <p class="s2-Section-note">Mesh objects and CSG (union, subtract, intersect with the heightfield and between objects) run through the shared core in the Objects and CSG panel. Not in the browser build: still images and general multi-channel EXR (baking masks and splats into Height EXR is supported). WASM plugins and the node graph run in the browser through the shared core.</p>
       </div>
       <div class="tw-section">
         <div class="s2-Section-header"><span data-icon="file-binary"></span> Local save</div>
@@ -4686,7 +4728,6 @@ function buildStatusBody() {
     <ul>
       <li>wgpu offscreen renderer (colour render with materials and objects) and the tile render farm.</li>
       <li>Node graph editor, material layers, colour/albedo stack, textures and painted protect mask layers.</li>
-      <li>WASM plugins.</li>
       <li>8192 grid: the browser ceiling is 4096×4096 with 1 undo step (memory plan in <code>web/README.md</code>; 8192×8192 needs about 3,200 MiB and is refused by the plan with a clear message under the 1,024 MiB resident ceiling). One Web Worker runs the core, with no shared-memory threads.</li>
       <li>Local saves synced between browsers or devices: folders, tags, search and filter work over the named slots in this browser profile, with <code>.tses</code> export/import for moving a session; slots, folders and tags stay in one browser profile. Importing a bad file shows an error and keeps the current terrain.</li>
     </ul>
@@ -4939,6 +4980,7 @@ window.__terrane = {
     paths: pathsStatus(),
     objects: objectsStatus(),
     graphView: state.graphView ? JSON.parse(JSON.stringify(state.graphView)) : null,
+    graphPlugins: (state.graphPlugins || []).map((p) => ({ ...p })),
     graphRefused: state.graphRefused || "",
     graphCfg: { ...state.graphCfg },
     lastGraphEval: state.lastGraphEval ? JSON.parse(JSON.stringify(state.lastGraphEval)) : null,

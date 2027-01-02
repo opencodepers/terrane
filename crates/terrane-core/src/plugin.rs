@@ -272,7 +272,8 @@ fn plugin_name(path: &Path) -> String {
 }
 
 /// Validate plugin bytes and return ABI information. A hostile start function
-/// only burns the bounded validation fuel.
+/// only burns the bounded validation fuel. `Module::new` accepts both binary
+/// `.wasm` and text `.wat` input through wasmi's `wat` feature.
 pub fn validate_plugin_bytes(wasm: &[u8]) -> Result<u32> {
     let loaded = load_module(wasm)?;
     let fuel = PLUGIN_FUEL_BASE.max(2_000_000);

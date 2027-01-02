@@ -8,6 +8,7 @@
 //! page wraps in typed array views over the module memory.
 
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::sync::Mutex;
 use terrane_core::carve::{
     carve_rivers, carve_roads, validate_rivers, validate_roads, RiverSpec, RoadSpec,
@@ -162,6 +163,9 @@ struct State {
     last_export_bytes: usize,
     /// Mask layer selected for operations and preview.
     active_mask: Option<String>,
+    /// Picked `.wasm`/`.wat` plugin files, keyed by basename, for this browser
+    /// session. Plugin bytes never touch the project file or wasm filesystem.
+    plugins: HashMap<String, Vec<u8>>,
 }
 
 impl State {
@@ -189,6 +193,7 @@ impl State {
             stage_target: None,
             last_export_bytes: 0,
             active_mask: None,
+            plugins: HashMap::new(),
         }
     }
 
@@ -4369,12 +4374,30 @@ fn graph_kind_name(kind: &NodeKind) -> &'static str {
     }
 }
 
+fn graph_plugins_view(state: &State) -> Value {
+    let mut names: Vec<&String> = state.plugins.keys().collect();
+    names.sort();
+    Value::Array(
+        names
+            .into_iter()
+            .map(|name| {
+                let bytes = &state.plugins[name];
+                json!({
+                    "name": name,
+                    "sizeBytes": bytes.len(),
+                    "abiVersion": 1,
+                })
+            })
+            .collect(),
+    )
+}
+
 fn graph_view(g: &NodeGraph) -> Value {
     let nodes: Vec<Value> = g
         .nodes
         .iter()
         .map(|n| {
-            json!({
+            let mut node = json!({
                 "id": n.id,
                 "kind": graph_kind_name(&n.kind),
                 "type": n.kind.type_name(),
@@ -4382,7 +4405,11 @@ fn graph_view(g: &NodeGraph) -> Value {
                 "y": n.y,
                 "inputs": n.kind.inputs().into_iter().map(|p| json!({"name": p.name, "type": p.ty.name()})).collect::<Vec<_>>(),
                 "outputs": n.kind.outputs().into_iter().map(|p| json!({"name": p.name, "type": p.ty.name()})).collect::<Vec<_>>(),
-            })
+            });
+            if let NodeKind::Plugin { plugin, .. } = &n.kind {
+                node["plugin"] = json!(plugin);
+            }
+            node
         })
         .collect();
     let connections: Vec<Value> = g
@@ -4444,7 +4471,48 @@ fn graph_action(state: &mut State, input: &Value) -> Result<Value, String> {
             let g = ensure_graph(state);
             Ok(json!({
                 "graphView": graph_view(&g),
+                "plugins": graph_plugins_view(state),
                 "message": format!("Node graph: {} nodes, {} connections", g.nodes.len(), g.connections.len()),
+            }))
+        }
+        "load-plugin" => {
+            let packed = state.input.clone();
+            let (spec, bytes) =
+                parse_packed_input(&packed).map_err(|e| format!("plugin load failed: {e}"))?;
+            let name = input_name(&spec, "name").ok_or_else(|| {
+                "plugin load failed: plugin file name must not be empty".to_string()
+            })?;
+            if name.contains('/') || name.contains('\\') || name.contains("..") {
+                return Err(
+                    "plugin load failed: plugin file name must be a plain file name".to_string(),
+                );
+            }
+            let lower = name.to_ascii_lowercase();
+            if !lower.ends_with(".wasm") && !lower.ends_with(".wat") {
+                return Err(format!(
+                    "plugin load failed: plugin file must be .wasm or .wat, got '{name}'"
+                ));
+            }
+            if bytes.is_empty() {
+                return Err("plugin load failed: plugin file is empty".to_string());
+            }
+            if bytes.len() > 16 << 20 {
+                return Err(format!(
+                    "plugin load failed: plugin is too large ({} bytes; maximum 16 MiB)",
+                    bytes.len()
+                ));
+            }
+            let abi = terrane_core::plugin::validate_plugin_bytes(&bytes)
+                .map_err(|e| format!("plugin load failed: {e}"))?;
+            let size = bytes.len();
+            state.plugins.insert(name.clone(), bytes);
+            state.message = format!(
+                "Plugin '{name}' loaded: {size} bytes, ABI v{abi}; runs through the shared core sandbox"
+            );
+            Ok(json!({
+                "plugins": graph_plugins_view(state),
+                "loaded": name,
+                "message": state.message,
             }))
         }
         "add" => {
@@ -4544,14 +4612,35 @@ fn graph_action(state: &mut State, input: &Value) -> Result<Value, String> {
                     ("out", NodeKind::Output)
                 }
                 "plugin" => {
-                    return Err(
-                        "graph: plugin nodes need a .wasm or .wat file on disk and cannot run in the browser"
-                            .to_string(),
+                    let name = input_name(input, "plugin")
+                        .or_else(|| input_name(input, "name"))
+                        .or_else(|| {
+                            if state.plugins.len() == 1 {
+                                state.plugins.keys().next().cloned()
+                            } else {
+                                None
+                            }
+                        })
+                        .ok_or_else(|| {
+                            "graph: pick a .wasm or .wat plugin file first, then add the plugin node"
+                                .to_string()
+                        })?;
+                    if !state.plugins.contains_key(&name) {
+                        return Err(format!(
+                            "graph: plugin '{name}' is not loaded; pick its .wasm or .wat file first"
+                        ));
+                    }
+                    (
+                        "plg",
+                        NodeKind::Plugin {
+                            plugin: name,
+                            params: terrane_core::plugin::PluginParams::default(),
+                        },
                     )
                 }
                 other => {
                     return Err(format!(
-                        "graph: unknown node kind '{other}' (browser supports generator, tile, operation, erosion, thermal, process, mask-generator, mask-operation, mask, scalar and output; plugin is refused)"
+                        "graph: unknown node kind '{other}' (browser supports generator, tile, operation, erosion, thermal, process, plugin, mask-generator, mask-operation, mask, scalar and output)"
                     ))
                 }
             };
@@ -4700,14 +4789,16 @@ fn graph_action(state: &mut State, input: &Value) -> Result<Value, String> {
             };
             // No std::time::Instant here: wasm32-unknown-unknown has no clock
             // and calling it traps. The page measures wall time around the call.
+            let plugins = &state.plugins;
             let out = g
-                .run_with_context(
+                .run_with_context_and_plugins(
                     w,
                     h,
                     meta,
                     &state.project.masks,
                     &state.project.rivers,
                     &state.project.roads,
+                    &|name: &str| plugins.get(name).cloned(),
                 )
                 .map_err(|e| format!("graph evaluation failed: {e}"))?;
             state.snapshot();
@@ -4731,9 +4822,10 @@ fn graph_action(state: &mut State, input: &Value) -> Result<Value, String> {
 
 #[no_mangle]
 pub extern "C" fn tw_graph() -> u32 {
-    let r = with_state(|s| {
-        let input = read_input(s)?;
-        graph_action(s, &input)
+    let r = with_state(|s| match read_input(s) {
+        Ok(Value::Null) => graph_action(s, &json!({"action": "status"})),
+        Ok(input) => graph_action(s, &input),
+        Err(_) => graph_action(s, &json!({"action": "load-plugin"})),
     });
     finish_json(r)
 }
@@ -8810,10 +8902,14 @@ mod tests {
         assert_eq!(new_id, "gen2");
         assert_eq!(added["graphView"]["valid"], true);
         assert_eq!(added["graphView"]["nodes"].as_array().unwrap().len(), 3);
-        // Unsupported node kinds are refused with a clear message.
+        // A plugin node needs a picked plugin file first.
         send_json(json!({"action": "add", "kind": "plugin"}));
         assert_eq!(tw_graph(), 1);
-        assert!(message().contains("plugin nodes"), "{}", message());
+        assert!(
+            message().contains("pick a .wasm or .wat plugin file first"),
+            "{}",
+            message()
+        );
         for (kind, prefix) in [
             ("operation", "op"),
             ("erosion", "ero"),
@@ -8912,5 +9008,155 @@ mod tests {
         send_json(json!({"action": "reset"}));
         assert_eq!(tw_graph(), 0, "{}", message());
         assert_eq!(out()["graphView"]["digest"], d0);
+    }
+
+    #[test]
+    fn browser_plugin_load_validate_evaluate_and_undo() {
+        let _guard = lock_tests();
+        send(r#"{"preset":"alpine","size":64,"seed":7,"name":"PluginFixture"}"#);
+        assert_eq!(tw_new(), 0, "{}", message());
+        let before = with_state(|s| Ok(s.height().data.clone())).unwrap();
+        let sum0 = before.iter().map(|&v| v as f64).sum::<f64>();
+        // Broken bytes are refused before anything is stored or changed.
+        let broken = include_bytes!("../../../web/checks/fixtures/broken-plugin.wasm");
+        with_state(|s| {
+            s.input = pack_import(json!({"name":"broken-plugin.wasm"}), broken);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(tw_graph(), 1);
+        assert!(message().contains("plugin load failed"), "{}", message());
+        assert!(message().contains("plugin rejected"), "{}", message());
+        assert!(with_state(|s| Ok(s.plugins.is_empty())).unwrap());
+        assert_eq!(with_state(|s| Ok(s.height().data.clone())).unwrap(), before);
+        // Wrong ABI version in a .wat file is refused with a readable message.
+        let wrong = include_bytes!("../../../web/checks/fixtures/wrong-abi-plugin.wat");
+        with_state(|s| {
+            s.input = pack_import(json!({"name":"wrong-abi-plugin.wat"}), wrong);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(tw_graph(), 1);
+        assert!(
+            message().contains("unsupported ABI version 2"),
+            "{}",
+            message()
+        );
+        assert!(with_state(|s| Ok(s.plugins.is_empty())).unwrap());
+        // The shipped example plugin loads as .wasm and .wat.
+        let good = include_bytes!("../../../examples/plugins/terrain_terrace.wasm");
+        with_state(|s| {
+            s.input = pack_import(json!({"name":"terrain_terrace.wasm"}), good);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(tw_graph(), 0, "{}", message());
+        let loaded = out();
+        assert_eq!(loaded["loaded"], "terrain_terrace.wasm");
+        assert_eq!(loaded["plugins"].as_array().unwrap().len(), 1);
+        assert_eq!(loaded["plugins"][0]["abiVersion"], 1);
+        let wat = include_str!("../../../examples/plugins/terrain_terrace.wat").as_bytes();
+        with_state(|s| {
+            s.input = pack_import(json!({"name":"terrain_terrace.wat"}), wat);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(tw_graph(), 0, "{}", message());
+        assert_eq!(out()["plugins"].as_array().unwrap().len(), 2);
+        // Add a plugin node referring to the loaded wasm file, wire it in and evaluate.
+        send_json(json!({"action": "add", "kind": "plugin", "plugin": "terrain_terrace.wasm"}));
+        assert_eq!(tw_graph(), 0, "{}", message());
+        let added = out();
+        let pid = added["added"].as_str().unwrap().to_string();
+        assert_eq!(pid, "plg1");
+        let node = added["graphView"]["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["id"] == pid)
+            .unwrap();
+        assert_eq!(node["plugin"], "terrain_terrace.wasm");
+        send_json(
+            json!({"action": "disconnect", "from": {"node": "gen1", "port": "height"}, "to": {"node": "out1", "port": "height"}}),
+        );
+        assert_eq!(tw_graph(), 0, "{}", message());
+        send_json(
+            json!({"action": "connect", "from": {"node": "gen1", "port": "height"}, "to": {"node": pid, "port": "height"}}),
+        );
+        assert_eq!(tw_graph(), 0, "{}", message());
+        send_json(
+            json!({"action": "connect", "from": {"node": pid, "port": "height"}, "to": {"node": "out1", "port": "height"}}),
+        );
+        assert_eq!(tw_graph(), 0, "{}", message());
+        let undo0 = with_state(|s| Ok(s.undo.len())).unwrap();
+        send_json(json!({"action": "evaluate"}));
+        assert_eq!(tw_graph(), 0, "{}", message());
+        let ev = out();
+        assert_eq!(ev["order"], json!(["gen1", "plg1", "out1"]));
+        assert_eq!(ev["evaluatedNodes"], 3);
+        assert!(ev["graphView"]["valid"].as_bool().unwrap());
+        let undo1 = with_state(|s| Ok(s.undo.len())).unwrap();
+        assert_eq!(undo1, undo0 + 1, "plugin evaluation is one undo step");
+        let after = with_state(|s| Ok(s.height().data.clone())).unwrap();
+        let sum1 = after.iter().map(|&v| v as f64).sum::<f64>();
+        assert!(
+            (sum1 - sum0).abs() > 0.1,
+            "plugin evaluation must change heights: {sum0} -> {sum1}"
+        );
+        // The result matches the shared core apply_plugin path bit for bit.
+        let meta = with_state(|s| Ok(s.height().meta.clone())).unwrap();
+        let base_hf = terrane_core::Generator::Fbm(terrane_core::generator::FbmParams {
+            seed: meta.seed,
+            frequency: 2.6,
+            octaves: 8,
+            lacunarity: 2.0,
+            gain: 0.5,
+            offset: 0.0,
+        })
+        .generate(64, 64, meta)
+        .unwrap();
+        let direct = base_hf.data.clone();
+        let mut direct_hf = base_hf;
+        terrane_core::plugin::apply_plugin_bytes(
+            &mut direct_hf,
+            good,
+            "terrain_terrace",
+            "terrain_terrace.wasm",
+            &terrane_core::plugin::PluginParams::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            after, direct_hf.data,
+            "browser plugin result must match core"
+        );
+        assert_ne!(after, direct);
+        // Undo returns exactly to the pre-evaluation terrain.
+        assert_eq!(tw_undo(), 0, "{}", message());
+        assert_eq!(with_state(|s| Ok(s.height().data.clone())).unwrap(), before);
+        // A project round trip keeps the plugin node and label.
+        let encoded =
+            with_state(|s| encode_project(&s.project).map_err(|e| e.to_string())).unwrap();
+        let parsed = terrane_core::format::parse_project(&encoded).unwrap();
+        assert_eq!(
+            parsed
+                .graph
+                .unwrap()
+                .nodes
+                .iter()
+                .filter(|n| matches!(n.kind, NodeKind::Plugin { .. }))
+                .count(),
+            1
+        );
+        // After loading a project into a fresh state (no session plugin bytes), evaluation refuses clearly.
+        send_json(json!({"action": "reset"}));
+        assert_eq!(tw_graph(), 0, "{}", message());
+        with_state(|s| {
+            s.plugins.clear();
+            Ok(())
+        })
+        .unwrap();
+        send_json(json!({"action": "add", "kind": "plugin", "plugin": "missing.wasm"}));
+        assert_eq!(tw_graph(), 1);
+        assert!(message().contains("is not loaded"), "{}", message());
     }
 }
