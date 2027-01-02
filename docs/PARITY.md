@@ -50,6 +50,7 @@ listed as a known gap. It is not a marketing comparison.
 | Primer Material layers panel: layer list with weight-map thumbnails, add, reorder, mute, delete, texture controls, auto weights, export | Yes | `draw_materials_panel`, `--materials-panel`, `--select-material`, panel layout tests and showcase snapshots |
 | Export per-layer weight PNGs, preview, packed RGBA splat maps (four layers each), baked albedo, roughness and combined normal map | Yes | `export_material_maps`, `terrane material export`, `tests/v13.rs` |
 | Texture-based normal/roughness combination in the renderer | Yes for baked maps and renderer blending; no for arbitrary shader graphs | `bake_material_*`, `MaterialMaps`; custom PBR shader graphs are not built |
+| Browser colour/albedo stack, PNG textures and material channel previews | Yes | `tw_albedo` over shared `terrane_core::color`; colour/slope/height/noise/splat-mask/texture layers, tiling/scale/rotation/triplanar, albedo/roughness/normal Map view previews, core bake, `.terrane` round trip; `docs/measurements/v1.9.0-item2.md` (2D previews, not 3D PBR shading) |
 | Vegetation or object scattering driven by masks | **No** | Objects are placed individually or imported; no instanced scatter system |
 | Road/rail network routing and traffic simulation | **No** | Roads are explicit polylines, one at a time |
 
@@ -59,7 +60,8 @@ listed as a known gap. It is not a marketing comparison.
 | --- | --- | --- |
 | Primitive mesh objects (box, cylinder, cone) with position, rotation and per-axis scale | Yes | `terrane object`, `tests/objects.rs`, `tests/v13.rs` |
 | OBJ and binary/ASCII STL import as terrain objects | Yes | `load_obj_file`, `load_stl_file`, `tests/objects.rs` |
-| glTF 2.0 and GLB import as terrain objects (node transforms, buffers and embedded/external data) | Yes | `load_gltf_file`, `parse_gltf`/`parse_glb`, `terrane object add --kind gltf --gltf`, `tests/v13.rs` |
+| glTF 2.0 and GLB import as terrain objects (node transforms, buffers and embedded/external data) | Yes | `load_gltf_file`, `parse_gltf`/`parse_glb`, `terrane object add --kind gltf --gltf`, `tests/v13.rs`; browser also reads multi-file glTF external buffers/images from a picked folder or ZIP (`docs/measurements/v1.9.0-item3.md`, refusals in `docs/INTERCHANGE.md`) |
+| RAW32 normal, colour, shaded and scalar auxiliary map export in the browser | Yes | Shared core raster writer through wasm export; 256² normal RAW32 786,432 bytes; missing erosion maps refused; `docs/measurements/v1.9.0-item3.md` |
 | glTF/GLB export of the whole scene: terrain mesh, terrain PBR material, baked albedo/roughness/normal, splat weight and packed splat PNG images, placed objects as nodes/meshes | Yes | `export_gltf_scene`, `export_glb_scene`, `terrane export --format gltf|glb`, `tests/v13.rs` |
 | Round-trip tests comparing geometry and materials | Yes | `tests/v13.rs`: exported glTF buffers/images and re-imported glTF/GLB geometry and material maps checked against the source project |
 | OBJ/STL whole-scene export | Yes | `export_obj_scene`, `export_stl_scene` |
@@ -76,7 +78,7 @@ listed as a known gap. It is not a marketing comparison.
 | Undo/redo for edits, including material layer actions, pads, protect painting, carving and glTF import | Yes | Editor snapshot undo tests |
 | CLI with JSON output, batch jobs and presets | Yes | `terrane`, 29 top-level commands, 67 CLI tests |
 | MCP server over stdio with typed JSON schemas | Yes | `terrane-mcp`, 61 tools, 57 protocol tests |
-| Sandboxed WASM plugin nodes | Yes | `terrane plugin`, ABI v1, `tests/process_plugin.rs` |
+| Sandboxed WASM plugin nodes | Yes | `terrane plugin`, ABI v1, `tests/process_plugin.rs`; browser picks `.wasm`/`.wat` bytes and runs the same `apply_plugin_bytes` sandbox (`docs/measurements/v1.9.0-item4.md`) |
 | Native OS file dialogs on all three platforms | Yes in code and unit tests; not clicked on a real desktop from this VM | `rfd` 0.17.2; Windows/macOS archives built by CI, not run here |
 | Real display / hardware GPU interaction test | **No** | Editor verified with offscreen snapshots and synthetic GPU tests on llvmpipe only |
 | Public formula/manifest install on a real Mac/Windows machine | **No** | Formula and manifest are checked in and refreshed from release hashes; installs were not run here |

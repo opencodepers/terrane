@@ -334,6 +334,24 @@ phone check was done here (software rendering only).
   current and CI checks them. No hardware-GPU visual check was done here.
 
 
+## Round 5, v1.9.0 item 3: RAW32 map and glTF folder/ZIP controls
+
+- The Generate panel adds `Import glTF folder` and `Import glTF ZIP` file
+  fields/buttons; the Export panel adds the `RAW32 map` picker and
+  `Download RAW32 map` button. All use existing S2 button, field, picker and
+  inline alert primitives.
+- Workbench case `interchange-maps` added to `web/src/workbench.js` (all four
+  panes) with the map picker, RAW32 button, both glTF file fields, import
+  buttons, imported alert and refused alert.
+- Fresh captures: `docs/measurements/interchange-workbench-1440-{dark,light}.png`
+  and `interchange-workbench-390-{dark,light}.png` (workbench specimen
+  captured in headless Chromium at 1440×900 and 390×844). The 390 layout wraps
+  the fields and keeps buttons and alerts readable with no clipping.
+- No product UI defect was found in the captures. Desktop UI code did not
+  change; desktop workbench goldens remain current and CI checks them. No
+  hardware-GPU or physical-phone visual check was done here.
+
+
 ## Round 5, v1.9.0 item 4: browser plugin nodes
 
 - Browser Node graph panel adds the `Plugin (sandboxed WASM)` kind, a Plugin
