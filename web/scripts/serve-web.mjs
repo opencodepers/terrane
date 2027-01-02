@@ -24,9 +24,15 @@ const MIME = {
   ".md": "text/plain; charset=utf-8",
 };
 
-export function createStaticServer(root = DIST) {
+export function createStaticServer(root = DIST, options = {}) {
+  const isolated = options.coopCoep === true || process.env.TERRANE_COOP_COEP === "1";
   return http.createServer((req, res) => {
     try {
+      if (isolated) {
+        res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
+        res.setHeader("Cross-Origin-Embedder-Policy", "require-corp");
+        res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
+      }
       const url = new URL(req.url, "http://localhost");
       let rel = decodeURIComponent(url.pathname);
       if (rel.endsWith("/")) rel += "index.html";
@@ -49,8 +55,8 @@ export function createStaticServer(root = DIST) {
   });
 }
 
-export function startServer(port = 0, root = DIST) {
-  const server = createStaticServer(root);
+export function startServer(port = 0, root = DIST, options = {}) {
+  const server = createStaticServer(root, options);
   return new Promise((resolve, reject) => {
     server.once("error", reject);
     server.listen(port, "127.0.0.1", () => resolve({ server, port: server.address().port }));
@@ -59,12 +65,20 @@ export function startServer(port = 0, root = DIST) {
 
 const invoked = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (invoked) {
-  const port = Number(process.argv[2]) || 4173;
-  if (!fs.existsSync(path.join(DIST, "index.html"))) {
-    console.error("web/dist is missing. Run: node web/scripts/build-web.mjs");
+  const args = process.argv.slice(2);
+  let port = 4173;
+  let root = DIST;
+  let coopCoep = false;
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--coop-coep") coopCoep = true;
+    else if (args[i] === "--root") root = path.resolve(args[++i]);
+    else if (/^\d+$/.test(args[i])) port = Number(args[i]);
+  }
+  if (!fs.existsSync(path.join(root, "index.html"))) {
+    console.error(`web dist missing at ${root}. Run: node web/scripts/build-web.mjs (or build-threaded.mjs for the preview)`);
     process.exit(1);
   }
-  startServer(port).then(({ server }) => {
-    console.log(`Terrane Web: http://127.0.0.1:${server.address().port}/ (serving ${DIST})`);
+  startServer(port, root, { coopCoep }).then(({ server }) => {
+    console.log(`Terrane Web: http://127.0.0.1:${server.address().port}/ (serving ${root}${coopCoep ? ", COOP/COEP isolated" : ""})`);
   });
 }

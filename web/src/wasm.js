@@ -1,19 +1,53 @@
 // Loader for the Terrane WebAssembly core (crates/terrane-web).
 //
-// Plain Rust compiled to wasm32-unknown-unknown with no imports and no
-// wasm-bindgen. JSON requests go in through a shared input buffer; results
-// come back as bytes or text in the output buffer. Views are copied right
-// after each call because a growing memory detaches old ArrayBuffers.
+// The stable build is plain Rust compiled to wasm32-unknown-unknown with no
+// imports. The optional threaded preview build uses the same raw `tw_*` C ABI
+// through wasm-bindgen-rayon glue (only used under COOP/COEP). JSON requests
+// go in through a shared input buffer; results come back as bytes or text in
+// the output buffer. Views are copied right after each call because a growing
+// memory detaches old ArrayBuffers.
 
 export async function loadEngine(url) {
   const response = await fetch(url);
   if (!response.ok) throw new Error(`could not load terrane-core (${response.status} ${response.statusText})`);
   const bytes = await response.arrayBuffer();
   const { instance } = await WebAssembly.instantiate(bytes, {});
-  const ex = instance.exports;
+  return makeEngine(instance.exports, bytes.byteLength, 1);
+}
+
+// Load the nightly threaded build through its wasm-bindgen glue and start the
+// rayon pool. The glue exposes the same raw tw_* exports as the stable module.
+export async function loadThreadedEngine(moduleUrl, numThreads) {
+  const glue = await import(moduleUrl);
+  const wasmUrl = new URL("./terrane_web_bg.wasm", moduleUrl).href;
+  const response = await fetch(wasmUrl);
+  if (!response.ok) throw new Error(`could not load threaded terrane-core (${response.status} ${response.statusText})`);
+  const bytes = await response.arrayBuffer();
+  const ex = await glue.default(bytes);
+  const threads = Math.max(1, Math.min(Number(numThreads) || 1, 4));
+  await glue.initThreadPool(threads);
+  return makeEngine(ex, bytes.byteLength, threads);
+}
+
+function makeEngine(ex, byteLength, threads = 1) {
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
   const memory = () => ex.memory.buffer;
+
+  // Shared wasm memory (threaded preview) rejects shared views in TextDecoder
+  // and cannot be transferred to the page. Copy into plain typed arrays.
+  function readBytes(ptr, len) {
+    const src = new Uint8Array(memory(), ptr, len);
+    const out = new Uint8Array(len);
+    out.set(src);
+    return out;
+  }
+  function readFloats(ptr, len) {
+    const src = new Float32Array(memory(), ptr, len);
+    const out = new Float32Array(len);
+    out.set(src);
+    return out;
+  }
 
   function writeInput(data) {
     const buf = typeof data === "string" ? encoder.encode(data) : data;
@@ -28,11 +62,11 @@ export async function loadEngine(url) {
   function message() {
     const len = ex.tw_message_len();
     if (!len) return "";
-    return decoder.decode(new Uint8Array(memory(), ex.tw_message_ptr(), len));
+    return decoder.decode(readBytes(ex.tw_message_ptr(), len));
   }
 
   function outputBytes() {
-    return new Uint8Array(memory(), ex.tw_output_ptr(), ex.tw_output_len()).slice();
+    return readBytes(ex.tw_output_ptr(), ex.tw_output_len());
   }
 
   function outputText() {
@@ -49,10 +83,11 @@ export async function loadEngine(url) {
     return JSON.parse(outputText());
   }
 
-  const version = decoder.decode(new Uint8Array(memory(), ex.tw_version_ptr(), ex.tw_version_len()));
+  const version = decoder.decode(readBytes(ex.tw_version_ptr(), ex.tw_version_len()));
 
   return {
-    wasmBytes: bytes.byteLength,
+    wasmBytes: byteLength,
+    threads,
     version,
     memoryBytes() {
       return ex.memory.buffer.byteLength;
@@ -90,7 +125,7 @@ export async function loadEngine(url) {
     paths(input) {
       const meta = jsonCall(ex.tw_paths, JSON.stringify(input || {}));
       if (meta && meta.hasRaster) {
-        return { ...meta, raster: new Uint8Array(memory(), ex.tw_raster_ptr(), ex.tw_raster_len()).slice() };
+        return { ...meta, raster: readBytes(ex.tw_raster_ptr(), ex.tw_raster_len()) };
       }
       return meta;
     },
@@ -102,12 +137,12 @@ export async function loadEngine(url) {
       writeInput(name);
       call(ex.tw_map());
       const meta = JSON.parse(outputText());
-      const raster = new Uint8Array(memory(), ex.tw_raster_ptr(), ex.tw_raster_len()).slice();
+      const raster = readBytes(ex.tw_raster_ptr(), ex.tw_raster_len());
       return { ...meta, raster };
     },
     height() {
       const n = ex.tw_height_len();
-      return new Float32Array(memory(), ex.tw_height_ptr(), n).slice();
+      return readFloats(ex.tw_height_ptr(), n);
     },
     stats() {
       return jsonCall(ex.tw_stats);
@@ -246,7 +281,7 @@ export async function loadEngine(url) {
       call(ex.tw_mask());
       const meta = JSON.parse(outputText());
       if (meta.preview) {
-        const raster = new Uint8Array(memory(), ex.tw_raster_ptr(), ex.tw_raster_len()).slice();
+        const raster = readBytes(ex.tw_raster_ptr(), ex.tw_raster_len());
         return { ...meta, raster };
       }
       return meta;
@@ -275,7 +310,7 @@ export async function loadEngine(url) {
       call(ex.tw_albedo());
       const meta = JSON.parse(outputText());
       if (meta.preview) {
-        const raster = new Uint8Array(memory(), ex.tw_raster_ptr(), ex.tw_raster_len()).slice();
+        const raster = readBytes(ex.tw_raster_ptr(), ex.tw_raster_len());
         return { ...meta, raster };
       }
       return meta;
@@ -298,7 +333,7 @@ export async function loadEngine(url) {
       call(ex.tw_materials());
       const meta = JSON.parse(outputText());
       if (meta.preview) {
-        const raster = new Uint8Array(memory(), ex.tw_raster_ptr(), ex.tw_raster_len()).slice();
+        const raster = readBytes(ex.tw_raster_ptr(), ex.tw_raster_len());
         return { ...meta, raster };
       }
       return meta;
@@ -308,7 +343,7 @@ export async function loadEngine(url) {
       call(ex.tw_splat());
       const meta = JSON.parse(outputText());
       if (meta.preview) {
-        const raster = new Uint8Array(memory(), ex.tw_raster_ptr(), ex.tw_raster_len()).slice();
+        const raster = readBytes(ex.tw_raster_ptr(), ex.tw_raster_len());
         return { ...meta, raster };
       }
       return meta;

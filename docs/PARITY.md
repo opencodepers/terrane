@@ -149,6 +149,7 @@ The feature checklist above records individual terrain capabilities. This sectio
 | Erosion/process | Progress/controls | Browser-supported execution | Process commands | Process tools | Distributed where supported |
 | Maps/materials | Viewer/panels | Browser viewer/controls | Map/material commands | Map tools | Tile maps/manifests |
 | Import/export | Native dialogs | Picker/download | Paths/flags | Bounded paths | Artifacts/combine |
+| Wasm erosion threads | Rayon CPU threads | Optional COOP/COEP preview, 4-thread pool, clean single-thread fallback; stable Pages single-threaded | N/A | N/A | N/A |
 | Plugins | Native documented path | Sandboxed browser subset only | Plugin commands | Permissioned tools | Worker restrictions |
 | Local AI | Explicit opt-in native | Separately verify browser support | Prompt command | Prompt tools where exposed | N/A |
 
