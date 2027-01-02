@@ -1745,6 +1745,12 @@ async function applyImportedLibrary(slot, library) {
 async function importSession(file) {
   const p = state.persist;
   if (!p.supported) { setMessage("Session import needs IndexedDB", true); return null; }
+  // A previous import may have scheduled a worker recycle. Cancel a pending
+  // timer and wait for a running recycle so it cannot replace the worker or
+  // overwrite the status while this import validates the picked file.
+  const rec = state.recycle;
+  if (rec.timer) { clearTimeout(rec.timer); rec.timer = null; }
+  try { await rec.chain; } catch (err) {}
   await waitIdle();
   setBusy("Importing session…");
   await new Promise((r) => setTimeout(r, 20));
