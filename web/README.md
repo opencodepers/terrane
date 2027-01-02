@@ -483,7 +483,7 @@ Plainly: this browser build does not do the desktop's wgpu offscreen renderer
 and tile farm, node graph editor, material layers, colour stacks, textures,
 plugins, GPU erosion, 32-bit TIFF/GeoTIFF and RAW raster export, glTF import,
 native file dialogs, prompt plans, CLI or MCP server, grids above 4096×4096
-(8192×8192 is refused by the memory plan), wasm threads, or local saves synced
+(8192×8192 is refused by the memory plan), wasm threads in the stable channel (available in the optional COOP/COEP preview), or local saves synced
 between browsers or devices (named slots with folders and tags, and `.tses`
 export/import files with library metadata exist in this browser only).
 
@@ -515,9 +515,15 @@ export/import files with library metadata exist in this browser only).
   same-worker export-then-import stress case is 996.3 MiB (1,044,709,376
   bytes), 27.7 MiB under the 1,024 MiB budget (996.3 MiB in 1.3.0-web.8,
   1,044.5 MiB in 1.3.0-web.7).
-- Multi-threaded wasm erosion: needs nightly `-Z build-std` + `rust-src` and
-  `SharedArrayBuffer` with COOP/COEP headers, which GitHub Pages cannot send;
-  the worker moves work off the main thread but the core is single-threaded.
+- Multi-threaded wasm erosion is in an optional COOP/COEP preview only:
+  `npm run build:threaded` writes `web/dist-threaded` and `npm run
+  serve:threaded` serves it with COOP/COEP on port 4175. The preview carries
+  the stable single-thread module for fallback; the worker selects the
+  4-thread module only when `crossOriginIsolated` and `SharedArrayBuffer` are
+  present, and falls back with no console errors otherwise. GitHub Pages
+  cannot send COOP/COEP, so the stable channel stays single-threaded. The
+  preview build needs nightly Rust with `rust-src` and wasm-bindgen-cli
+  0.2.130; measurements are in `docs/measurements/v1.9.0-item5.md`.
 - Undo history and terrains persist in this browser's IndexedDB in named
   slots (slots 1–3 plus extra named slots; 512 MiB budget each, priced before
   encoding so an over-budget session is refused and the last save kept) and
@@ -551,6 +557,22 @@ The browser check needs Playwright's Chromium once:
 cd web && npx playwright install chromium && cd ..
 node web/scripts/check-web.mjs
 ```
+
+Optional threaded preview (stable `web/dist` is not changed by this):
+
+```sh
+rustup toolchain install nightly --profile minimal --component rust-src --target wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130
+cd web
+npm run build:threaded   # writes web/dist-threaded with stable + threaded wasm
+npm run serve:threaded   # http://127.0.0.1:4175/ with COOP/COEP headers
+node scripts/check-threads.mjs --runs 3 --droplets 100000
+```
+
+`check-threads.mjs` checks the plain-server fallback, the COOP/COEP threaded
+run and a forced `?threads=single` baseline, asserts identical erosion output
+and writes `web/checks/threads.json`. Measured figures are in
+`docs/measurements/v1.9.0-item5.md`.
 
 `check-web.mjs` serves `web/dist` and drives headless Chromium with real
 pointer, keyboard and download events at 1440×900 and 390×844 in dark and
@@ -836,7 +858,9 @@ terrain drawn at 1440×900).
   before any allocation. One Web Worker runs the single-threaded wasm core
   (the worker result: the freeze is gone, wall time unchanged), so the page
   stays responsive. Erosion progress comes from the core (hydraulic droplets
-  and waves, then the thermal phase); no wasm threads and no grids above 4096.
+  and waves, then the thermal phase). The stable channel has no wasm threads
+  and no grids above 4096; the optional COOP/COEP preview runs hydraulic
+  erosion on a 4-thread wasm pool (see `docs/measurements/v1.9.0-item5.md`).
 - Hydraulic, thermal and extended erosion processes (fluvial, coastal, wind,
   glacial, snow, debris) with mask layers, protect masks and stratification
   hardness for thermal erosion; no GPU erosion or plugins.

@@ -1,0 +1,148 @@
+{
+  "browser": "Chromium (Playwright)",
+  "runs": 3,
+  "droplets": 100000,
+  "fallback": {
+    "mode": {
+      "mode": "single-thread",
+      "threads": 1,
+      "isolated": false,
+      "sab": false
+    },
+    "sizes": {
+      "512": {
+        "times": [
+          2327,
+          1399.9,
+          1336.9
+        ],
+        "medianMs": 1399.9,
+        "last": {
+          "ms": 1336.8999999994412,
+          "sum": 124060.3876459524,
+          "hash": "a25feff1",
+          "maxErosion": 0.37970080971717834,
+          "mean": 0.4732528328895569,
+          "cells": 262144
+        },
+        "peakWasmBytes": 17104896,
+        "wasmBytes": 2516608
+      },
+      "1024": {
+        "times": [
+          1815.6,
+          2079.5,
+          1817.4
+        ],
+        "medianMs": 1817.4,
+        "last": {
+          "ms": 1817.3999999994412,
+          "sum": 496356.7718524419,
+          "hash": "6e738a43",
+          "maxErosion": 0.07974397391080856,
+          "mean": 0.4733627140522003,
+          "cells": 1048576
+        },
+        "peakWasmBytes": 59703296,
+        "wasmBytes": 2516608
+      }
+    }
+  },
+  "threaded": {
+    "mode": {
+      "mode": "threaded",
+      "threads": 4,
+      "isolated": true,
+      "sab": true
+    },
+    "sizes": {
+      "512": {
+        "times": [
+          1758,
+          1163.1,
+          1396.2
+        ],
+        "medianMs": 1396.2,
+        "last": {
+          "ms": 1396.1900000004098,
+          "sum": 124060.3876459524,
+          "hash": "a25feff1",
+          "maxErosion": 0.37970080971717834,
+          "mean": 0.4732528328895569,
+          "cells": 262144
+        },
+        "peakWasmBytes": 25559040,
+        "wasmBytes": 2198429
+      },
+      "1024": {
+        "times": [
+          1719.5,
+          1853.6,
+          2067.7
+        ],
+        "medianMs": 1853.6,
+        "last": {
+          "ms": 2067.6749999998137,
+          "sum": 496356.7718524419,
+          "hash": "6e738a43",
+          "maxErosion": 0.07974397391080856,
+          "mean": 0.4733627140522003,
+          "cells": 1048576
+        },
+        "peakWasmBytes": 63242240,
+        "wasmBytes": 2198429
+      }
+    }
+  },
+  "single": {
+    "mode": {
+      "mode": "single-thread",
+      "threads": 1,
+      "isolated": true,
+      "sab": true
+    },
+    "sizes": {
+      "512": {
+        "times": [
+          2564.4,
+          1427,
+          1497.7
+        ],
+        "medianMs": 1497.7,
+        "last": {
+          "ms": 1497.695000000298,
+          "sum": 124060.3876459524,
+          "hash": "a25feff1",
+          "maxErosion": 0.37970080971717834,
+          "mean": 0.4732528328895569,
+          "cells": 262144
+        },
+        "peakWasmBytes": 17104896,
+        "wasmBytes": 2516608
+      },
+      "1024": {
+        "times": [
+          2002.2,
+          1822.8,
+          1951.1
+        ],
+        "medianMs": 1951.1,
+        "last": {
+          "ms": 1951.1200000001118,
+          "sum": 496356.7718524419,
+          "hash": "6e738a43",
+          "maxErosion": 0.07974397391080856,
+          "mean": 0.4733627140522003,
+          "cells": 1048576
+        },
+        "peakWasmBytes": 59703296,
+        "wasmBytes": 2516608
+      }
+    }
+  },
+  "errors": {
+    "fallback": [],
+    "threaded": [],
+    "single": []
+  }
+}

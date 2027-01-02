@@ -28,6 +28,8 @@ use terrane_core::{
     paint_mask, presets, Connection, Endpoint, MaskGenerator, MaskLayer, MaskOp, MaterialLayer,
     Node, NodeGraph, NodeKind, Project, SplatMap,
 };
+#[cfg(all(target_arch = "wasm32", feature = "threads"))]
+pub use wasm_bindgen_rayon::init_thread_pool;
 
 const MIN_GRID: usize = 64;
 /// Raised from 2048 to 4096 in v1.4.0 under the written memory plan: 4096x4096

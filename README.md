@@ -38,7 +38,7 @@ WebAssembly and draws with WebGL 2 (WebGL 1 fallback with
 (fluvial, coastal, wind, glacial, snow, debris) with mask layers and protect
 masks, brush edits with undo/redo, rivers and roads, masks and splat, folders
 and tags over named browser-local slots with library metadata in `.tses`, map
-layers, mesh views, rivers, roads and pad editing, mesh objects with CSG, stratification hardness, PNG/EXR/TIFF/GeoTIFF/RAW import, OBJ/STL import, PNG/EXR/TIFF/GeoTIFF16/OBJ/STL/glTF/GLB export and `.terrane` project save/open. A separate preview workflow builds a not-stable artifact for dispatches without touching the stable Pages deploy; build steps and the honest missing list: [web/README.md](web/README.md).
+layers, mesh views, rivers, roads and pad editing, mesh objects with CSG, stratification hardness, PNG/EXR/TIFF/GeoTIFF/RAW import, OBJ/STL import, PNG/EXR/TIFF/GeoTIFF16/OBJ/STL/glTF/GLB export and `.terrane` project save/open. A separate preview workflow builds a not-stable artifact for dispatches without touching the stable Pages deploy; an optional local COOP/COEP preview runs erosion on wasm threads with a clean single-thread fallback (`docs/measurements/v1.9.0-item5.md`). Build steps and the honest missing list: [web/README.md](web/README.md).
 
 ![Terrane Web in the dark theme: the generation panel, the 3D terrain viewport and the status line with solver version, grid, renderer and limits](web/checks/desktop-dark-1440.png)
 

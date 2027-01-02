@@ -7,7 +7,9 @@
 
 export async function createEngine(workerUrl = new URL("./engine-worker.js", import.meta.url)) {
   if (typeof Worker === "undefined") throw new Error("this browser has no Web Worker support");
-  const worker = new Worker(workerUrl, { type: "module" });
+  const url = new URL(workerUrl);
+  if (typeof location !== "undefined" && location.search) url.search = location.search;
+  const worker = new Worker(url, { type: "module" });
   let nextId = 1;
   const pending = new Map();
   worker.onmessage = (ev) => {
@@ -47,6 +49,8 @@ export async function createEngine(workerUrl = new URL("./engine-worker.js", imp
     version: meta.version,
     wasmBytes: meta.wasmBytes,
     worker: true,
+    threads: meta.threads || 1,
+    mode: meta.mode || "single-thread",
     memory: () => call("memory"),
     generate: (params) => call("generate", params),
     erode: (params) => call("erode", params),

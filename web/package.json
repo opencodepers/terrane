@@ -7,7 +7,9 @@
   "scripts": {
     "build": "node scripts/build-web.mjs",
     "serve": "node scripts/serve-web.mjs 4174",
-    "check": "node scripts/check-web.mjs"
+    "check": "node scripts/check-web.mjs",
+    "build:threaded": "node scripts/build-threaded.mjs",
+    "serve:threaded": "node scripts/serve-web.mjs 4175 --coop-coep --root dist-threaded"
   },
   "devDependencies": {
     "playwright": "1.66.1"
