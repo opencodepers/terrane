@@ -2736,6 +2736,143 @@ try {
       gBack.digest === evalDigest && gBack.nodes.length === 2 && gBack.connections.length === 1 && gBack.valid && gFresh.digest !== evalDigest,
       `saved digest ${evalDigest}, restored ${gBack.digest}, links ${gBack.connections.length}${gFresh.digest !== evalDigest ? "" : " (fresh graph matched, check weak)"}`);
     numbers.graph.tses = { name: gDl.name, bytes: gDl.buf.length, restoredDigest: gBack.digest };
+    // Browser plugin nodes: the user picks a .wasm/.wat file; the core validates
+    // and runs it through the same sandboxed wasmi ABI as the desktop app.
+    const pluginWasm = path.resolve(here, "..", "..", "examples", "plugins", "terrain_terrace.wasm");
+    await gp.setInputFiles("#graph-plugin-file", path.join(CHECKS, "fixtures", "broken-plugin.wasm"));
+    await gp.waitForFunction(() => /plugin load failed/.test(window.__terrane.status().graphRefused) && !window.__terrane.status().busy, null, { timeout: 30000 });
+    const pBroken = await gStatus();
+    ok("broken plugin file is refused with a readable message and nothing changes",
+      /plugin rejected/.test(pBroken.graphRefused) && (pBroken.graphPlugins || []).length === 0 && pBroken.graphView.digest === evalDigest && pBroken.graphView.nodes.length === 2,
+      `refused "${pBroken.graphRefused.slice(0, 120)}", digest ${pBroken.graphView.digest}`);
+    await gp.setInputFiles("#graph-plugin-file", path.join(CHECKS, "fixtures", "wrong-abi-plugin.wat"));
+    await gp.waitForFunction(() => /unsupported ABI version 2/.test(window.__terrane.status().graphRefused) && !window.__terrane.status().busy, null, { timeout: 30000 });
+    const pWrong = await gStatus();
+    ok("wrong-version .wat plugin is refused with the supported ABI version in the message",
+      /unsupported ABI version 2/.test(pWrong.graphRefused) && (pWrong.graphPlugins || []).length === 0,
+      pWrong.graphRefused.slice(0, 120));
+    await gp.setInputFiles("#graph-plugin-file", pluginWasm);
+    await gp.waitForFunction(() => (window.__terrane.status().graphPlugins || []).length === 1 && window.__terrane.status().graphPlugins[0].name === "terrain_terrace.wasm" && !window.__terrane.status().busy, null, { timeout: 30000 });
+    const pLoaded = await gStatus();
+    ok("picked terrain_terrace.wasm plugin loads in the browser and reports ABI v1",
+      pLoaded.graphPlugins.length === 1 && pLoaded.graphPlugins[0].abiVersion === 1 && pLoaded.graphPlugins[0].sizeBytes > 100 && /Plugin 'terrain_terrace.wasm' loaded/.test(pLoaded.message),
+      `${pLoaded.graphPlugins[0].name}, ${pLoaded.graphPlugins[0].sizeBytes} bytes, ABI v${pLoaded.graphPlugins[0].abiVersion}`);
+    await gp.selectOption("#graph-add-kind", "plugin");
+    await gp.waitForTimeout(100);
+    await gp.selectOption("#graph-add-plugin", "terrain_terrace.wasm");
+    await gp.click("#btn-graph-add");
+    await gp.waitForFunction(() => { const g = window.__terrane.status().graphView; return g && g.nodes.length === 3 && g.nodes.some((n) => n.id === "plg1" && n.kind === "plugin" && n.plugin === "terrain_terrace.wasm") && !window.__terrane.status().busy; }, null, { timeout: 30000 });
+    await gp.selectOption("#graph-from", "gen1:height");
+    await gp.selectOption("#graph-to", "out1:height");
+    await gp.click("#btn-graph-disconnect");
+    await gp.waitForFunction(() => window.__terrane.status().graphView.connections.length === 0 && !window.__terrane.status().busy, null, { timeout: 30000 });
+    await gp.selectOption("#graph-from", "gen1:height");
+    await gp.selectOption("#graph-to", "plg1:height");
+    await gp.click("#btn-graph-connect");
+    await gp.waitForFunction(() => window.__terrane.status().graphView.connections.length === 1 && !window.__terrane.status().busy, null, { timeout: 30000 });
+    await gp.selectOption("#graph-from", "plg1:height");
+    await gp.selectOption("#graph-to", "out1:height");
+    await gp.click("#btn-graph-connect");
+    await gp.waitForFunction(() => window.__terrane.status().graphView.connections.length === 2 && window.__terrane.status().graphView.valid && !window.__terrane.status().busy, null, { timeout: 30000 });
+    const pSumBefore = await gp.evaluate(() => window.__terrane.heightSum());
+    const pUndoBefore = (await gStatus()).stats.undo;
+    await gp.evaluate(() => {
+      window.__graphProbe = { frames: 0, maxGap: 0, last: performance.now() };
+      const loop = () => { const p = window.__graphProbe; const now = performance.now(); p.frames++; const gap = now - p.last; if (gap > p.maxGap) p.maxGap = gap; p.last = now; requestAnimationFrame(loop); };
+      requestAnimationFrame(loop);
+    });
+    await gp.click("#btn-graph-evaluate");
+    await gp.waitForFunction(() => /^Node graph evaluated: 3 nodes/.test(window.__terrane.status().message) && window.__terrane.status().lastGraphEval && window.__terrane.status().lastGraphEval.nodes === 3 && !window.__terrane.status().busy, null, { timeout: 180000 });
+    await gp.waitForTimeout(150);
+    const pProbe = await gp.evaluate(() => window.__graphProbe);
+    const pEval = await gStatus();
+    const pSumAfter = await gp.evaluate(() => window.__terrane.heightSum());
+    await gp.click("#btn-undo");
+    await gp.waitForFunction((s0) => !window.__terrane.status().busy && Math.abs(window.__terrane.heightSum() - s0) < 1e-3, pSumBefore, { timeout: 60000 });
+    const pSumUndo = await gp.evaluate(() => window.__terrane.heightSum());
+    await gp.click("#btn-redo");
+    await gp.waitForFunction((s1) => !window.__terrane.status().busy && Math.abs(window.__terrane.heightSum() - s1) < 1e-3, pSumAfter, { timeout: 60000 });
+    const pSumRedo = await gp.evaluate(() => window.__terrane.heightSum());
+    ok("plugin node runs terrain_terrace.wasm through the shared core at 1024², changes heights and is one undo step",
+      pEval.gridW === 1024 && pEval.lastGraphEval.nodes === 3 && pEval.lastGraphEval.order.join(",") === "gen1,plg1,out1"
+        && Math.abs(pSumUndo - pSumBefore) < 1e-3 && Math.abs(pSumRedo - pSumAfter) < 1e-3 && Math.abs(pSumAfter - pSumBefore) > 0.1,
+      `wall ${pEval.lastMs.toFixed(1)} ms, core ${pEval.lastGraphEval.ms.toFixed(1)} ms, order ${pEval.lastGraphEval.order.join(" → ")}, ${pProbe.frames} frames, longest gap ${pProbe.maxGap.toFixed(0)} ms, height sum ${pSumBefore.toFixed(1)} → ${pSumAfter.toFixed(1)}, undo count ${pUndoBefore} → ${pEval.stats.undo}`);
+    numbers.graph.plugin1024 = { wallMs: Number(pEval.lastMs.toFixed(2)), coreMs: Number(pEval.lastGraphEval.ms.toFixed(2)), frames: pProbe.frames, maxGapMs: Number(pProbe.maxGap.toFixed(2)), order: pEval.lastGraphEval.order, pluginBytes: pLoaded.graphPlugins[0].sizeBytes, sumBefore: Number(pSumBefore.toFixed(2)), sumAfter: Number(pSumAfter.toFixed(2)) };
+    // Fresh plugin panel screenshots at 1440 and 390 px, dark and light.
+    const pluginShot = async () => {
+      await gp.evaluate(() => {
+        const el = document.getElementById("graph-plugin-file");
+        if (el) el.scrollIntoView({ block: "center", inline: "nearest" });
+      });
+      await gp.waitForTimeout(120);
+    };
+    await setTheme(gp, "dark");
+    await pluginShot();
+    await gp.screenshot({ path: path.join(CHECKS, "plugin-panel-1440-dark.png") });
+    await setTheme(gp, "light");
+    await pluginShot();
+    await gp.screenshot({ path: path.join(CHECKS, "plugin-panel-1440-light.png") });
+    await gp.setViewportSize({ width: 390, height: 844 });
+    await gp.waitForTimeout(250);
+    await setTheme(gp, "dark");
+    await pluginShot();
+    await gp.screenshot({ path: path.join(CHECKS, "plugin-panel-390-dark.png") });
+    await setTheme(gp, "light");
+    await pluginShot();
+    await gp.screenshot({ path: path.join(CHECKS, "plugin-panel-390-light.png") });
+    const pScan = await layoutScan(gp);
+    ok("plugin panel has no clipped or overflowing controls at 390 px",
+      pScan.scrollWidth <= pScan.innerWidth + 1 && pScan.bad.length === 0,
+      `scrollWidth ${pScan.scrollWidth}/${pScan.innerWidth}, issues ${pScan.bad.join(" | ") || "none"}`);
+    await gp.setViewportSize({ width: 1440, height: 900 });
+    // Repeat the plugin run at 512² for the measured comparison.
+    await gp.click('.tw-rail-btn[data-panel="generate"]');
+    await gp.waitForTimeout(150);
+    await gp.selectOption("#gen-size", "512");
+    await setNumber(gp, "gen-seed", 7);
+    await gp.fill("#gen-name", "Plugin512");
+    await gp.dispatchEvent("#gen-name", "input");
+    await gp.click("#btn-generate");
+    await waitStats(gp, () => /^Generated 512/.test(window.__terrane.status().message) && window.__terrane.status().gridW === 512 && !window.__terrane.status().busy, 180000);
+    await gp.click("#btn-graph-edit");
+    await gp.waitForFunction(() => window.__terrane.status().panel === "graph" && window.__terrane.status().graphView && window.__terrane.status().graphView.nodes.length === 2 && !window.__terrane.status().busy, null, { timeout: 30000 });
+    await gp.setInputFiles("#graph-plugin-file", pluginWasm);
+    await gp.waitForFunction(() => (window.__terrane.status().graphPlugins || []).length === 1 && !window.__terrane.status().busy, null, { timeout: 30000 });
+    await gp.selectOption("#graph-add-kind", "plugin");
+    await gp.waitForTimeout(100);
+    await gp.selectOption("#graph-add-plugin", "terrain_terrace.wasm");
+    await gp.click("#btn-graph-add");
+    await gp.waitForFunction(() => window.__terrane.status().graphView.nodes.some((n) => n.id === "plg1") && !window.__terrane.status().busy, null, { timeout: 30000 });
+    await gp.selectOption("#graph-from", "gen1:height");
+    await gp.selectOption("#graph-to", "out1:height");
+    await gp.click("#btn-graph-disconnect");
+    await gp.waitForFunction(() => window.__terrane.status().graphView.connections.length === 0 && !window.__terrane.status().busy, null, { timeout: 30000 });
+    await gp.selectOption("#graph-from", "gen1:height");
+    await gp.selectOption("#graph-to", "plg1:height");
+    await gp.click("#btn-graph-connect");
+    await gp.waitForFunction(() => window.__terrane.status().graphView.connections.length === 1 && !window.__terrane.status().busy, null, { timeout: 30000 });
+    await gp.selectOption("#graph-from", "plg1:height");
+    await gp.selectOption("#graph-to", "out1:height");
+    await gp.click("#btn-graph-connect");
+    await gp.waitForFunction(() => window.__terrane.status().graphView.connections.length === 2 && window.__terrane.status().graphView.valid && !window.__terrane.status().busy, null, { timeout: 30000 });
+    const p512Before = await gp.evaluate(() => window.__terrane.heightSum());
+    const p512Undo = (await gStatus()).stats.undo;
+    await gp.evaluate(() => {
+      window.__graphProbe = { frames: 0, maxGap: 0, last: performance.now() };
+      const loop = () => { const p = window.__graphProbe; const now = performance.now(); p.frames++; const gap = now - p.last; if (gap > p.maxGap) p.maxGap = gap; p.last = now; requestAnimationFrame(loop); };
+      requestAnimationFrame(loop);
+    });
+    await gp.click("#btn-graph-evaluate");
+    await gp.waitForFunction(() => /^Node graph evaluated: 3 nodes/.test(window.__terrane.status().message) && window.__terrane.status().lastGraphEval && window.__terrane.status().lastGraphEval.nodes === 3 && !window.__terrane.status().busy, null, { timeout: 180000 });
+    await gp.waitForTimeout(150);
+    const p512Probe = await gp.evaluate(() => window.__graphProbe);
+    const p512Eval = await gStatus();
+    const p512After = await gp.evaluate(() => window.__terrane.heightSum());
+    ok("plugin node runs terrain_terrace.wasm through the shared core at 512², changes heights and is one undo step",
+      p512Eval.gridW === 512 && p512Eval.lastGraphEval.nodes === 3 && p512Eval.lastGraphEval.order.join(",") === "gen1,plg1,out1"
+        && p512Eval.stats.undo >= 1 && Math.abs(p512After - p512Before) > 0.1,
+      `wall ${p512Eval.lastMs.toFixed(1)} ms, core ${p512Eval.lastGraphEval.ms.toFixed(1)} ms, order ${p512Eval.lastGraphEval.order.join(" → ")}, ${p512Probe.frames} frames, longest gap ${p512Probe.maxGap.toFixed(0)} ms, height sum ${p512Before.toFixed(1)} → ${p512After.toFixed(1)}, undo count ${p512Undo} → ${p512Eval.stats.undo}`);
+    numbers.graph.plugin512 = { wallMs: Number(p512Eval.lastMs.toFixed(2)), coreMs: Number(p512Eval.lastGraphEval.ms.toFixed(2)), frames: p512Probe.frames, maxGapMs: Number(p512Probe.maxGap.toFixed(2)), order: p512Eval.lastGraphEval.order, sumBefore: Number(p512Before.toFixed(2)), sumAfter: Number(p512After.toFixed(2)) };
     ok("node graph page has no console errors", gErrors.length === 0, gErrors.join(" | ").slice(0, 220));
     await gCtx.close();
   }
@@ -3692,7 +3829,9 @@ try {
     await pp.click('.tw-rail-btn[data-panel="export"]');
     await pp.waitForTimeout(200);
     const padTses = await grabDownload(pp, () => pp.click("#btn-export-session"));
+    await pIdle(200);
     await pp.click('.tw-rail-btn[data-panel="generate"]');
+    await pp.waitForFunction(() => { const b = document.getElementById("btn-generate"); return b && !b.disabled && !window.__terrane.status().busy; }, null, { timeout: 30000 });
     await pp.selectOption("#gen-size", "512");
     await pp.click("#btn-generate");
     await waitStats(pp, () => /^Generated 512/.test(window.__terrane.status().message) && !window.__terrane.status().busy, 120000);

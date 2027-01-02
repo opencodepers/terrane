@@ -16,9 +16,11 @@ use crate::heightfield::{Heightfield, Meta};
 use crate::mask::{
     apply_mask_op_sized, blend_generated_with_mask, MaskGenerator, MaskLayer, MaskOp,
 };
-use crate::plugin::{apply_plugin, PluginParams};
+use crate::plugin::{apply_plugin, apply_plugin_bytes, PluginParams};
 use crate::tile::combine_heightfield_tiles;
 use crate::{Result, TerraneError};
+
+type PluginBytes<'a> = &'a dyn Fn(&str) -> Option<Vec<u8>>;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 
@@ -628,6 +630,48 @@ impl NodeGraph {
         rivers: &[RiverSpec],
         roads: &[RoadSpec],
     ) -> Result<GraphOutput> {
+        self.run_with_context_inner(width, height, meta, masks, rivers, roads, None)
+    }
+
+    /// Evaluate the graph with plugin bytes supplied by the caller instead of
+    /// plugin files on disk. `plugin_bytes` receives the node's `plugin` label
+    /// and returns the `.wasm` or `.wat` bytes, or `None` when that plugin is
+    /// not loaded. This is the browser path; desktop evaluation keeps using
+    /// [`Self::run_with_context`] on files. Real plugins still run through the
+    /// same sandboxed `wasmi` ABI, fuel and memory checks.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_with_context_and_plugins(
+        &self,
+        width: usize,
+        height: usize,
+        meta: Meta,
+        masks: &[MaskLayer],
+        rivers: &[RiverSpec],
+        roads: &[RoadSpec],
+        plugin_bytes: &dyn Fn(&str) -> Option<Vec<u8>>,
+    ) -> Result<GraphOutput> {
+        self.run_with_context_inner(
+            width,
+            height,
+            meta,
+            masks,
+            rivers,
+            roads,
+            Some(plugin_bytes),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_with_context_inner(
+        &self,
+        width: usize,
+        height: usize,
+        meta: Meta,
+        masks: &[MaskLayer],
+        rivers: &[RiverSpec],
+        roads: &[RoadSpec],
+        plugin_bytes: Option<PluginBytes<'_>>,
+    ) -> Result<GraphOutput> {
         self.validate()?;
         Heightfield::validate_size(width, height)?;
         meta.validate()?;
@@ -865,14 +909,27 @@ impl NodeGraph {
                     let mut hf = height_input("height")?;
                     let mask = mask_field_input("mask")?;
                     let before = hf.data.clone();
-                    apply_plugin(&mut hf, std::path::Path::new(plugin), params).map_err(
-                        |e| match e {
-                            TerraneError::Invalid(m) => {
-                                TerraneError::Invalid(format!("graph: node '{}': {m}", node.id))
-                            }
-                            other => other,
-                        },
-                    )?;
+                    let report = match plugin_bytes {
+                        Some(lookup) => {
+                            let bytes = lookup(plugin).ok_or_else(|| {
+                                TerraneError::Invalid(format!(
+                                    "graph: node '{}': plugin '{plugin}' is not loaded; pick its .wasm or .wat file again", node.id
+                                ))
+                            })?;
+                            let name = std::path::Path::new(plugin)
+                                .file_stem()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("plugin");
+                            apply_plugin_bytes(&mut hf, &bytes, name, plugin, params)
+                        }
+                        None => apply_plugin(&mut hf, std::path::Path::new(plugin), params),
+                    };
+                    report.map_err(|e| match e {
+                        TerraneError::Invalid(m) => {
+                            TerraneError::Invalid(format!("graph: node '{}': {m}", node.id))
+                        }
+                        other => other,
+                    })?;
                     if let Some(m) = &mask {
                         for (i, v) in hf.data.iter_mut().enumerate() {
                             let m = m.data[i].clamp(0.0, 1.0);

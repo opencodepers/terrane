@@ -719,3 +719,88 @@ fn list_plugins_validates_every_wasm_in_a_folder() {
     );
     assert!(validate_plugin_bytes(b"bad").is_err());
 }
+
+#[test]
+fn plugin_wat_file_and_bytes_resolver_match_wasm() {
+    let wasm_path = plugin_path();
+    let wat_path = wasm_path.with_extension("wat");
+    let params = PluginParams::default();
+    let mut from_wasm = terrain(24, 24);
+    let mut from_wat = terrain(24, 24);
+    let base = from_wasm.data.clone();
+    let a = apply_plugin(&mut from_wasm, &wasm_path, &params).unwrap();
+    let b = apply_plugin(&mut from_wat, &wat_path, &params).unwrap();
+    assert_eq!(a.plugin, "terrain_terrace");
+    assert_eq!(b.abi_version, 1);
+    assert_ne!(from_wasm.data, base, "wasm plugin changes heights");
+    assert_ne!(from_wat.data, base, "wat plugin changes heights");
+    assert_eq!(
+        validate_plugin(&wat_path).unwrap().abi_version,
+        Some(1),
+        "desktop .wat plugin validation"
+    );
+    // The resolver path used by the browser runs the same sandboxed ABI from bytes.
+    let mut graph = NodeGraph::new();
+    graph.nodes.push(Node::new(
+        "gen1",
+        NodeKind::Generator {
+            generator: Generator::Fbm(FbmParams::default()),
+        },
+        0.0,
+        0.0,
+    ));
+    graph.nodes.push(Node::new(
+        "plugin1",
+        NodeKind::Plugin {
+            plugin: "virtual.wat".to_string(),
+            params: params.clone(),
+        },
+        100.0,
+        0.0,
+    ));
+    graph
+        .nodes
+        .push(Node::new("out", NodeKind::Output, 200.0, 0.0));
+    graph.connections.push(terrane_core::Connection::new(
+        terrane_core::Endpoint::new("gen1", "height"),
+        terrane_core::Endpoint::new("plugin1", "height"),
+    ));
+    graph.connections.push(terrane_core::Connection::new(
+        terrane_core::Endpoint::new("plugin1", "height"),
+        terrane_core::Endpoint::new("out", "height"),
+    ));
+    let wat_bytes = std::fs::read(&wat_path).unwrap();
+    let out = graph
+        .run_with_context_and_plugins(24, 24, meta(), &[], &[], &[], &|name: &str| {
+            if name == "virtual.wat" {
+                Some(wat_bytes.clone())
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    let mut graph_file = graph.clone();
+    if let NodeKind::Plugin { plugin, .. } = &mut graph_file.nodes[1].kind {
+        *plugin = wat_path.display().to_string();
+    }
+    let file_out = graph_file.run(24, 24, meta()).unwrap();
+    assert_eq!(
+        out.heightfield.data, file_out.heightfield.data,
+        "wat resolver matches the desktop file path"
+    );
+    let mut direct = terrain(24, 24);
+    apply_plugin_bytes(
+        &mut direct,
+        &wat_bytes,
+        "terrain_terrace",
+        "virtual.wat",
+        &params,
+    )
+    .unwrap();
+    assert_eq!(from_wat.data, direct.data, "wat file and byte paths match");
+    let err = graph
+        .run_with_context_and_plugins(24, 24, meta(), &[], &[], &[], &|_| None)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("is not loaded"), "{err}");
+}
