@@ -943,3 +943,56 @@ fn gltf_scene_export_contains_terrain_material_splat_maps_and_objects_round_trip
         .unwrap()
         .starts_with("data:application/octet-stream;base64,"));
 }
+
+#[test]
+fn gltf_multi_file_loader_reads_external_buffer_and_image_and_refuses_bad_uris() {
+    use terrane_core::gltf::{parse_gltf_with_loader, safe_gltf_uri};
+    let scene = include_str!("../../../web/checks/fixtures/multi/scene.gltf");
+    let bin = include_bytes!("../../../web/checks/fixtures/multi/scene.bin");
+    let png = include_bytes!("../../../web/checks/fixtures/multi/albedo.png");
+    let mut seen = Vec::new();
+    let kind = parse_gltf_with_loader(scene, None, |uri| {
+        seen.push(uri.to_string());
+        match uri {
+            "scene.bin" => Ok(bin.to_vec()),
+            "albedo.png" => Ok(png.to_vec()),
+            other => Err(terrane_core::TerraneError::Invalid(format!(
+                "missing {other}"
+            ))),
+        }
+    })
+    .unwrap();
+    assert_eq!(
+        seen,
+        vec!["albedo.png".to_string(), "scene.bin".to_string()]
+    );
+    match kind {
+        MeshObjectKind::Gltf {
+            vertices,
+            triangles,
+        } => {
+            assert_eq!(vertices.len(), 3);
+            assert_eq!(triangles.len(), 1);
+        }
+        other => panic!("expected gltf, got {other:?}"),
+    }
+    // Missing external image is a clear error.
+    let missing = include_str!("../../../web/checks/fixtures/multi-missing-image.gltf");
+    let err = parse_gltf_with_loader(missing, None, |uri| match uri {
+        "scene.bin" => Ok(bin.to_vec()),
+        other => Err(terrane_core::TerraneError::Invalid(format!(
+            "missing {other}"
+        ))),
+    })
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains("cannot read glTF image 0 'missing.png'"),
+        "{err}"
+    );
+    // Path traversal and absolute URIs are refused before lookup.
+    assert!(safe_gltf_uri("../outside.png").is_err());
+    assert!(safe_gltf_uri("/etc/passwd").is_err());
+    assert!(safe_gltf_uri("C:/tex.png").is_err());
+    assert_eq!(safe_gltf_uri("./scene.bin").unwrap(), "scene.bin");
+}

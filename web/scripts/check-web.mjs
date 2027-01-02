@@ -2457,6 +2457,21 @@ try {
       rawDl.name === "terrane-height-raw32.raw" && rawDl.buf.length === z0.gridW * z0.gridH * 4
         && /^RAW32 height exported/.test(rawMsg),
       `${rawDl.name}, ${rawDl.buf.length.toLocaleString("en-US")} bytes for ${z0.gridW}×${z0.gridH}, message "${rawMsg.slice(0, 56)}"`);
+    // RAW32 normal map (3 interleaved channels) and auxiliary map refusal without erosion.
+    await zp.selectOption("#export-map-kind", "normal");
+    const nrawDl = await grabDownload(zp, () => zp.click("#btn-export-raw32-map"), 120000);
+    const nrawMsg = (await zStatus()).message;
+    ok("RAW32 normal export writes interleaved R,G,B float32 at 3 channels per cell",
+      nrawDl.name === "terrane-normal-raw32.raw" && nrawDl.buf.length === z0.gridW * z0.gridH * 3 * 4
+        && /^RAW32 normal exported \(3 interleaved float32 channels\)/.test(nrawMsg),
+      `${nrawDl.name}, ${nrawDl.buf.length.toLocaleString("en-US")} bytes for ${z0.gridW}×${z0.gridH}, message "${nrawMsg.slice(0, 70)}"`);
+    await zp.selectOption("#export-map-kind", "flow");
+    await zp.click("#btn-export-raw32-map");
+    await zp.waitForFunction(() => /run hydraulic erosion first/.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 30000 });
+    ok("RAW32 auxiliary map export is refused clearly when erosion maps do not exist yet",
+      /run hydraulic erosion first/.test((await zStatus()).message),
+      `message "${(await zStatus()).message.slice(0, 100)}"`);
+    await zp.selectOption("#export-map-kind", "shaded");
     // One-action texture set ZIP with manifest.json (height, normal, AO, splat).
     await zp.click('.tw-rail-btn[data-panel="masks"]');
     await zp.waitForFunction(() => !!document.getElementById("btn-splat-init"), null, { timeout: 15000 });
@@ -2536,12 +2551,39 @@ try {
       /^Imported GLB mesh 'triangle2?': 1 triangles, 3 vertices/.test(zs.message) && zs.stats.objectCount === 2,
       `message "${zs.message}", objects ${zs.stats.objectNames.join(", ")}`);
     zs = await meshImport("external-buffer.gltf");
-    ok("glTF with an external .bin buffer is refused with a clear browser message and objects stay",
-      /^mesh import failed: .*browser glTF import supports self-contained/i.test(zs.message) && zs.stats.objectCount === 2,
+    ok("glTF with an external .bin buffer and no picked files is refused clearly and objects stay",
+      /^mesh import failed: .*is not in the picked folder or ZIP/i.test(zs.message) && zs.stats.objectCount === 2,
       `message "${zs.message.slice(0, 130)}"`);
+    // Picked folder: multi/scene.gltf + scene.bin + albedo.png.
+    await zp.setInputFiles("#file-mesh-folder", fx("multi"));
+    await zp.waitForFunction(() => /^Imported /i.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 30000 });
+    await zp.waitForTimeout(150);
+    zs = await zStatus();
+    ok("picked folder imports multi-file glTF with external buffer and external PNG image",
+      /^Imported GLTF mesh 'scene': 1 triangles, 3 vertices/.test(zs.message) && zs.stats.objectCount === 3,
+      `message "${zs.message}", objects ${zs.stats.objectNames.join(", ")}`);
+    // Picked ZIP: same scene with a folder prefix, stored entries.
+    const zipImport = async (fixture) => {
+      await zp.setInputFiles("#file-mesh-zip", fx(fixture));
+      await zp.waitForFunction(() => /^(Imported |mesh import failed)/i.test(window.__terrane.status().message) && !window.__terrane.status().busy, null, { timeout: 30000 });
+      await zp.waitForTimeout(150);
+      return zStatus();
+    };
+    zs = await zipImport("multi-gltf.zip");
+    ok("picked ZIP imports multi-file glTF with external buffer and external image",
+      /^Imported GLTF mesh 'scene2?': 1 triangles, 3 vertices/.test(zs.message) && zs.stats.objectCount === 4,
+      `message "${zs.message}", objects ${zs.stats.objectNames.join(", ")}`);
+    zs = await zipImport("multi-missing.zip");
+    ok("ZIP multi-file glTF with a missing external image is refused and objects stay",
+      /^mesh import failed: .*cannot read glTF image 0 'missing.png'/i.test(zs.message) && zs.stats.objectCount === 4,
+      `message "${zs.message.slice(0, 140)}"`);
+    zs = await meshImport("multi-traversal.gltf");
+    ok("glTF URI with path traversal is refused before any file lookup",
+      /^mesh import failed: .*path traversal/i.test(zs.message) && zs.stats.objectCount === 4,
+      `message "${zs.message.slice(0, 120)}"`);
     zs = await meshImport("bad.gltf");
     ok("malformed glTF with no meshes is refused and the object list stays",
-      /^mesh import failed:/i.test(zs.message) && zs.stats.objectCount === 2,
+      /^mesh import failed:/i.test(zs.message) && zs.stats.objectCount === 4,
       `message "${zs.message.slice(0, 100)}"`);
     await zp.screenshot({ path: path.join(CHECKS, "desktop-interchange-v172-1440.png") });
     ok("interchange part two page has no console errors", zErrors.length === 0, zErrors.join(" | ").slice(0, 220));
@@ -2549,12 +2591,18 @@ try {
       tiff32: { name: t32Dl.name, bytes: t32Dl.buf.length, width: t32[256].val, height: t32[257].val, bits: t32[258].val, sampleFormat: t32[339].val },
       geotiff32: { name: g32Dl.name, bytes: g32Dl.buf.length, bits: g32[258].val, geokeyCount: g32[34735].count },
       raw32: { name: rawDl.name, bytes: rawDl.buf.length, cells: z0.gridW * z0.gridH },
+      raw32Normal: { name: nrawDl.name, bytes: nrawDl.buf.length, channels: 3 },
       roundTrip: { raw32SumDelta: Number(Math.abs(zRawBack - zSum0).toFixed(6)), tiff32SumDelta: Number(Math.abs(zTiffBack - zSum0).toFixed(6)) },
       fixtures: {
         triangleGltf: fs.statSync(fx("triangle.gltf")).size,
         triangleGlb: fs.statSync(fx("triangle.glb")).size,
         externalBufferGltf: fs.statSync(fx("external-buffer.gltf")).size,
         badGltf: fs.statSync(fx("bad.gltf")).size,
+        multiSceneGltf: fs.statSync(fx("multi/scene.gltf")).size,
+        multiSceneBin: fs.statSync(fx("multi/scene.bin")).size,
+        multiAlbedoPng: fs.statSync(fx("multi/albedo.png")).size,
+        multiZip: fs.statSync(fx("multi-gltf.zip")).size,
+        missingZip: fs.statSync(fx("multi-missing.zip")).size,
       },
     };
     await zCtx.close();

@@ -222,3 +222,43 @@ external files, BIN chunks or embedded GLB data, honours accessor byte strides
 animations are ignored. Limits: static scene only (no cameras, lights, skins
 or animations); imported meshes share the 200,000 vertex / 400,000 triangle
 cap of OBJ/STL.
+
+
+### Browser RAW32 maps and multi-file glTF (v1.9.0)
+
+- The browser Export panel `Download RAW32 map` exports the map layer picked
+  in the PNG section as headerless little-endian float32 samples. `height` and
+  the scalar auxiliary maps (`flow`, `erosion`, `deposition`, `wetness`,
+  `sediment`) write one channel per cell; `normal`, `shaded` and `colour` write
+  three interleaved channels R,G,B per cell (normal/shaded/colour values are
+  the shared core map values scaled to `0..1`, the same as PNG/EXR). Height
+  RAW32 is unchanged. Auxiliary maps without erosion maps are refused with
+  "run hydraulic erosion first". The export is priced against the 1,024 MiB
+  resident plan before allocation.
+- Multi-file glTF import reads external buffers and external images (PNG,
+  JPEG or WebP) in the browser from a picked folder (`Import glTF folder`, one
+  `.gltf` plus files under its folder) or a picked ZIP (`Import glTF ZIP`).
+  `terrane-core::gltf::parse_gltf_with_loader` and `parse_glb_with_loader`
+  share the parsing path with desktop; desktop `parse_gltf`/`load_gltf_file`
+  keep reading from the file's directory and now also validate external and
+  embedded images. Browser folder paths and ZIP names are relative to the main
+  `.gltf`; external image data is read and checked for PNG/JPEG/WebP magic and
+  optional `mimeType`, then materials stay ignored (meshes only). Imported
+  images and buffers count toward the 64 MiB total import limit.
+- Clear refusals for multi-file glTF:
+  - missing external buffer or image: `cannot read glTF buffer/image N 'uri': file 'uri' is not in the picked folder or ZIP` (objects stay as they were);
+  - image bytes that are not PNG/JPEG/WebP, or do not match `mimeType`;
+  - absolute paths, drive/scheme URIs, backslashes and `..` path traversal in a
+    glTF URI or ZIP entry name: `must be a relative path...` or `contains path
+    traversal ('..') and is refused`;
+  - malformed data URI or bad base64; glTF buffer truncated or over 256 MiB;
+    image over 64 MiB;
+  - ZIP with no `.gltf` (or read error): `no .gltf file was found...`;
+    encrypted entry (`is encrypted and cannot be read`); ZIP64 archive/entry
+    (`not supported`); unsupported compression method other than stored or
+    deflate; deflate without `DecompressionStream`; CRC32 mismatch; entry over
+    64 MiB or archive expanding over 64 MiB; ZIP over 64 MiB; damaged central
+    directory/local header; truncated archive; missing main `.gltf`.
+  - single-file `.gltf`/`.glb` import stays unchanged, and a single external
+    reference without picked files is refused with the same clear missing-file
+    message. OBJ/STL stays unchanged.
