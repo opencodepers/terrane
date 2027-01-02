@@ -242,6 +242,28 @@ export async function loadEngine(url) {
       call(ex.tw_graph());
       return JSON.parse(outputText());
     },
+    // Albedo colour layer stack, PNG textures and baked material channels.
+    albedo(payload) {
+      writeInput(JSON.stringify(payload));
+      call(ex.tw_albedo());
+      const meta = JSON.parse(outputText());
+      if (meta.preview) {
+        const raster = new Uint8Array(memory(), ex.tw_raster_ptr(), ex.tw_raster_len()).slice();
+        return { ...meta, raster };
+      }
+      return meta;
+    },
+    // PNG texture import: packed 4-byte LE JSON header, JSON spec, PNG bytes.
+    albedoImport(bytes, spec) {
+      const header = encoder.encode(JSON.stringify(spec || {}));
+      const packed = new Uint8Array(4 + header.length + bytes.length);
+      new DataView(packed.buffer).setUint32(0, header.length, true);
+      packed.set(header, 4);
+      packed.set(bytes, 4 + header.length);
+      writeInput(packed);
+      call(ex.tw_albedo());
+      return JSON.parse(outputText());
+    },
     // Material layers: shared core MaterialLayer stack and auto_weights; a
     // preview action also fills the raster buffer with a downsampled RGBA map.
     materials(payload) {

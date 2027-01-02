@@ -6,7 +6,7 @@
 //! the stack into grid-resolution albedo, roughness and normal maps.
 
 use crate::heightfield::Heightfield;
-use crate::maps::{load_png_rgba, write_gray8, write_rgb8};
+use crate::maps::{load_png_rgba, load_png_rgba_bytes, write_gray8, write_rgb8};
 use crate::mask::{MaskLayer, SplatMap};
 use crate::noise::{fbm2, smoothstep};
 use crate::{Result, TerraneError};
@@ -62,6 +62,30 @@ impl Texture {
             ));
         }
         let (width, height, pixels) = load_png_rgba(path)?;
+        let tex = Texture {
+            name,
+            kind,
+            width,
+            height,
+            pixels,
+        };
+        tex.validate()?;
+        Ok(tex)
+    }
+
+    /// Load PNG bytes as a stored texture (browser and in-memory imports).
+    pub fn from_png_bytes(
+        bytes: &[u8],
+        name: impl Into<String>,
+        kind: TextureKind,
+    ) -> Result<Texture> {
+        let name = name.into();
+        if name.is_empty() || name.contains(':') {
+            return Err(TerraneError::Invalid(
+                "texture name must be non-empty and must not contain ':'".to_string(),
+            ));
+        }
+        let (width, height, pixels) = load_png_rgba_bytes(bytes)?;
         let tex = Texture {
             name,
             kind,

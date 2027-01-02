@@ -311,3 +311,24 @@ phone check was done here (software rendering only).
 - Measurement filenames: round-3 records now live at
   `docs/measurements/v1.8.0-round3-item{1..6}.md`; round-4 records at
   `docs/measurements/v1.8.0-item{1..7}.md`.
+
+
+## Round 5, v1.9.0 item 2: colour and textures panel
+
+- Browser left-rail `Colour and textures` panel added on the S2 list, picker,
+  slider, number field, switch and button primitives: stack rows with
+  opacity/blend/enabled controls, add-layer kind picker (colour, slope, height,
+  noise, splat mask, texture), PNG texture import with kind/name, mapping
+  fields for tiling/scale/rotation/triplanar, channel selects and channel
+  preview buttons.
+- Workbench case `colour-stack` added to `web/src/workbench.js` (all four
+  panes) and `node web/scripts/check-spectrum2.mjs` passes.
+- Fresh captures: `docs/measurements/colour-panel-1440-dark.png`,
+  `colour-panel-1440-light.png`, `colour-panel-390-dark.png`,
+  `colour-panel-390-light.png`. The 390 captures scroll the panel into view;
+  a layout scan at 390 px is part of `check-web.mjs`.
+- Defect found while capturing: the theme toggle tooltip stayed open over the
+  status line in early screenshots; captures now move the pointer away before
+  the shot. No product UI change was needed.
+- Desktop UI code did not change in this item; desktop workbench goldens remain
+  current and CI checks them. No hardware-GPU visual check was done here.
