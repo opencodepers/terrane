@@ -496,12 +496,12 @@ ceiling; 8192×8192 stays closed.
 ## What is missing against the desktop app
 
 Plainly: this browser build does not do the desktop's wgpu offscreen renderer
-and tile farm, node graph editor, material layers, colour stacks, textures,
-plugins, GPU erosion, 32-bit TIFF/GeoTIFF and RAW raster export, glTF import,
-native file dialogs, prompt plans, CLI or MCP server, grids above 4096×4096
-(8192×8192 is refused by the memory plan), wasm threads in the stable channel (available in the optional COOP/COEP preview), or local saves synced
-between browsers or devices (named slots with folders and tags, and `.tses`
-export/import files with library metadata exist in this browser only).
+and tile farm, GPU erosion, native file dialogs, prompt plans, CLI or MCP
+server, grids above 4096×4096 (8192×8192 is refused by the memory plan), wasm
+threads in the stable channel (available in the optional COOP/COEP preview), or
+local saves synced between browsers or devices (named slots with folders and
+tags, and `.tses` export/import files with library metadata exist in this
+browser only).
 
 - The wgpu offscreen renderer (colour render with materials and objects) and
   the tile render farm.
@@ -895,9 +895,10 @@ terrain drawn at 1440×900).
   up to 2048×2048 and 1
   at 4096×4096. No sync between browsers or devices.
 - Project files hold the heightfield, erosion maps, rivers, roads, carved
-  masks, browser mask layers, splat weights, pads and embedded mesh objects;
-  materials, colour stacks, textures and the node graph are not saved (they
-  are desktop only).
+  masks, browser mask layers, splat weights, material layers, colour stacks
+  and stored textures, the node graph, pads and embedded mesh objects. Plugin
+  bytes are session-only: a plugin node keeps its label, and the file must be
+  picked again after reload before evaluation works.
 
 ## Files
 
