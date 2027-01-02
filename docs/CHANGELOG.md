@@ -50,6 +50,14 @@ this round; details are in `docs/measurements/v1.9.0-item{2..5}.md`.
   DESIGN_AUDIT, `docs/PARITY.md`, the four measurement files and these notes;
   tag `v1.9.0` with the same archive set as v1.8.0.
 
+### Fixed
+
+- **Session import and worker recycle race:** main CI on `17255c7` failed at
+  `check-web.mjs:1077` when the worker recycle scheduled after an old v1
+  session import raced the next invalid/truncated import. `importSession` now
+  cancels a pending recycle timer and waits for a running recycle before it
+  validates the picked file. No timeout or threshold changed.
+
 ## [Unreleased]
 
 ### Added (2027-01-01, v1.8.0 round 4)
