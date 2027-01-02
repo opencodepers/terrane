@@ -11,6 +11,15 @@
 
 ## Try it in your browser
 
+**Round 5 (v1.9.0) additions:** browser colour layer stack and PNG textures
+with albedo, roughness and normal channel previews and core bake; RAW32
+normal/auxiliary map export; multi-file glTF import from a picked folder or
+ZIP; browser plugin nodes through the shared `terrane-core` sandbox; an
+optional COOP/COEP threaded wasm erosion preview with automatic single-thread
+fallback (stable Pages stays single-threaded). Measured figures and limits are
+in `docs/measurements/v1.9.0-item{2..5}.md` and
+[docs/releases/v1.9.0.md](docs/releases/v1.9.0.md).
+
 **Round 4 (v1.8.0) additions:** browser node graph exposes every shared-core
 node kind except plugin; material layers gain per-layer blend modes, a weight
 brush and `.terrane` round trip; one-action game-engine texture set ZIP
@@ -59,10 +68,14 @@ comfortable and compact) is `web/workbench.html` on web and
 [web/checks/](web/checks/report.json). See
 [docs/releases/web-1.3.0-web.1.md](docs/releases/web-1.3.0-web.1.md) for the
 numbers from this machine. The browser build has no feature parity with the
-desktop app: the wgpu renderer, colour stacks, textures, GPU erosion, native
-file dialogs, CLI and MCP server are missing and listed in the app's Status
-dialog; node graph, material layers, 32-bit TIFF/GeoTIFF/RAW export, glTF
-import and the texture set ZIP are present (`docs/measurements/v1.8.0-item{2,4,5}.md`). The browser build has masks and splat maps saved in `.terrane`
+desktop app: the wgpu renderer, GPU erosion, native OS dialogs, CLI and MCP
+server are missing and listed in the app's Status dialog; node graph and plugin
+nodes, material layers, colour/albedo stacks and textures, 32-bit
+TIFF/GeoTIFF/RAW and RAW32 normal/auxiliary map export, single/multi-file glTF
+import and the texture set ZIP are present (`docs/measurements/v1.8.0-item{2,4,5}.md`,
+`docs/measurements/v1.9.0-item{2,3,4}.md`). The stable channel runs wasm on one
+thread; an optional COOP/COEP preview runs erosion on 4 wasm threads with a
+clean single-thread fallback (`docs/measurements/v1.9.0-item5.md`). The browser build has masks and splat maps saved in `.terrane`
 and local slots, rivers, roads and pads with carved masks and pad flattening
 saved in `.terrane`, mesh objects with terrain and mesh CSG saved in
 `.terrane`/`.tses`, stratification hardness in thermal erosion through core

@@ -15,11 +15,12 @@ the stable Pages deploy untouched; see `docs/DEPLOYMENT.md`.
   PNG/OBJ/STL writers and the project file reader/writer). It exposes a plain C
   ABI (`tw_new`, `tw_erode`, `tw_brush`, `tw_map`, `tw_export`, `tw_save`,
   `tw_load`, `tw_erode_begin`/`tw_erode_step`/`tw_erode_finish`,
-  `tw_session_save`/`tw_session_load`, …) and needs no wasm-bindgen. The local
-  release build is 1,270,518 bytes (1,241 KB), SHA-256
-  `b71986451903d460b915856162d922e137df72fedafb3f5abbef36f38be645`; the live Pages build is 1,399,483 bytes (SHA-256
-  `5f4c081af3db3be59dfd0c2bf67156d594141722a462c640bc9f92237a28f415`; the CI Pages toolchain builds a larger wasm than this local release
-  build).
+  `tw_session_save`/`tw_session_load`, …) and needs no wasm-bindgen. The
+  stable release build measured in v1.9.0 is 2,516,608 bytes, SHA-256
+  `11d6c8aafec04db452f11d8be77cb30d7f66db016f76c7e63561ddfded0249ae`
+  (`docs/measurements/v1.9.0-item5.md`); the optional threaded preview module
+  is 2,198,429 bytes (SHA-256
+  `743ff0f1bf551257b9ecc4377090cede536b54308b85b7e9f225e26137bb287d`).
 - **Worker:** `web/src/engine-worker.js` owns the wasm module and runs every
   `terrane-core` call off the main thread; `web/src/engine-client.js` is the
   Promise-based client the page awaits. The page keeps rendering and taking
@@ -97,6 +98,7 @@ the stable Pages deploy untouched; see `docs/DEPLOYMENT.md`.
   `.terrane` (envelope 7) and `.tses` (version 3) files and in local save slots.
   Over-budget mask or splat operations are refused before allocation against
   the 1,024 MiB resident plan.
+- **Colour stacks and textures:** the left-rail Colour and textures panel exposes the shared core colour layer stack: colour, slope, height, noise, splat-mask and texture layers with opacity, blend and enabled controls; PNG import for albedo, roughness and normal textures; texture mapping with tiling, scale, rotation and triplanar projection; roughness and normal channel settings; and Map view previews for albedo, roughness and normal. Bake and previews run through `terrane_core::color::bake_color` in the worker, priced against the 1,024 MiB plan including texture pixels and bake allocation, and `.terrane` save/open keeps layers, mapping and textures (`docs/measurements/v1.9.0-item2.md`). Previews are 2D map rasters, not 3D PBR shading.
 - **Rivers and roads:** polyline paths edited on the viewport (click adds a
   point, drag moves a point, select and delete a point, delete the path).
   Rivers take width, depth, bed slope, meander noise, meander frequency and
@@ -134,7 +136,15 @@ the stable Pages deploy untouched; see `docs/DEPLOYMENT.md`.
   the resident-memory breakdown, not only in the status line.
 - **Views:** lit 3D terrain mesh, 3D wireframe mesh, and 2D map layers (shaded
   relief, height, normal, colour, flow, sediment, erosion, deposition,
-  wetness) in the Map view.
+  wetness) in the Map view. The colour panel previews baked albedo, roughness
+  and normal maps in the same Map view.
+- **Node graph and plugins:** the shared core node graph runs in the worker and
+  accepts every core node kind. The Node graph panel picks a `.wasm` or `.wat`
+  plugin file, validates it through the shared core sandbox (wasmi ABI v1) and
+  runs it as one undo step; broken bytes and wrong ABI versions are refused
+  with readable messages. Plugin bytes stay in browser session state only; a
+  saved project keeps the node and label and refuses clearly until the file is
+  picked again (`docs/measurements/v1.9.0-item4.md`).
 - **Export:** PNG map (encoded by `terrane-core` from the current grid), PNG
   viewport snapshot, 16-bit grayscale PNG and uncompressed half-float OpenEXR
   of the height and erosion maps (also flow, deposition, wetness, sediment and
@@ -153,7 +163,13 @@ the stable Pages deploy untouched; see `docs/DEPLOYMENT.md`.
   (`docs/measurements/v1.7.1-item5.md`). Import OBJ or STL reads a mesh file
   through core `parse_obj` / `parse_stl` and `validate_objects` (64 MiB cap,
   one undo step, unique name from the file stem) and refuses other formats
-  clearly.
+  clearly. RAW32 map export writes little-endian float32 for the height,
+  normal, shaded and colour maps and the scalar auxiliary maps (flow, erosion,
+  deposition, wetness, sediment), refusing unavailable maps clearly. Multi-file
+  glTF import reads external buffers and images from a picked folder
+  (`Import glTF folder`) or ZIP (`Import glTF ZIP`) through the shared core
+  loaders; missing files, path traversal and unsupported ZIP entries are
+  refused and listed in `docs/INTERCHANGE.md` (`docs/measurements/v1.9.0-item3.md`).
 - **Import heightmap:** the Generate panel imports a heightfield through the
   shared `terrane-core::interchange` readers: 16-bit or 8-bit grayscale PNG
   (samples 0–65535 map to 0–1), uncompressed single-channel OpenEXR (half or
@@ -489,22 +505,24 @@ export/import files with library metadata exist in this browser only).
 
 - The wgpu offscreen renderer (colour render with materials and objects) and
   the tile render farm.
-- The node graph editor; material layers, colour/albedo stack and textures.
-  Masks, splat maps, mesh objects and pads are saved in `.terrane` (envelope 7),
-  `.tses` (version 3) and local slots; carved-river, road and pad protect
-  paths persist in `.terrane`.
-- GPU erosion and WASM plugins (stratification hardness and extended processes
-  fluvial, coastal, wind, glacial, snow and debris run in the browser with
-  mask layers and protect masks; `docs/measurements/v1.7.1-item2.md`,
+- Material channel previews are 2D Map view rasters, not 3D PBR shading in the
+  terrain viewport. Plugin bytes stay in browser session state and are not
+  written into `.terrane` or `.tses`; pick the plugin again after reload.
+  Masks, splat maps, mesh objects, pads, colour layers and textures are saved
+  in `.terrane` (envelope 7), `.tses` (version 3) and local slots;
+  carved-river, road and pad protect paths persist in `.terrane`.
+- GPU erosion. Stratification hardness, extended processes, the shared core
+  node graph and sandboxed plugin nodes run in the browser
+  (`docs/measurements/v1.9.0-item4.md`, `docs/measurements/v1.7.1-item2.md`,
   `docs/measurements/v1.7.0-item2.md`).
-- 32-bit TIFF/GeoTIFF and RAW raster export, still-image and multi-channel EXR
-  export; glTF import; native file dialogs; the prompt-to-heightmap plans; the
-  CLI and MCP server. The browser writes 16-bit grayscale PNG, uncompressed
-  half-float OpenEXR, TIFF16, GeoTIFF16, glTF and GLB, imports grayscale PNG
-  (8/16-bit), uncompressed single-channel EXR, uncompressed single-channel
-  TIFF/GeoTIFF and RAW (raw16/raw32 with width and height), and imports OBJ
-  and STL meshes as objects through the Generate panel's Import OBJ or STL
-  button.
+- Native OS save/save-as dialogs; the prompt-to-heightmap plans; the CLI and
+  MCP server. The browser writes 16-bit grayscale PNG, uncompressed half-float
+  OpenEXR, TIFF16, GeoTIFF16, RAW32 height/normal/colour/auxiliary maps, glTF,
+  GLB and the texture set ZIP; it imports grayscale PNG (8/16-bit), uncompressed
+  single-channel EXR, uncompressed single-channel TIFF/GeoTIFF, RAW
+  (raw16/raw32 with width and height), OBJ/STL meshes, single-file glTF/GLB
+  and multi-file glTF from a picked folder or ZIP (external buffers and
+  images).
 - Grids larger than 4096×4096 (the desktop app handles 8192×8192). The memory
   plan above prices 8192×8192 at 3,200 MiB resident (above the 1,024 MiB
   ceiling) and refuses it before allocation; 4096×4096 fits with 1 undo step

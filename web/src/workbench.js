@@ -318,6 +318,22 @@ function pane(mode, density) {
         </div>
       </div>
     </div>
+    <div class="wb-sec" data-wb-case="interchange-maps"><h3 class="wb-sec-title">Interchange: RAW32 map picker and download, glTF folder and ZIP file fields, import buttons, imported and refused alerts</h3>
+      <div class="wb-grid">
+        <div class="wb-col">
+          <div class="wb-field"><label class="s2-Field-label" for="im-map-${id}">RAW32 map</label><div class="s2-Picker"><select class="s2-Picker-input" id="im-map-${id}" aria-label="RAW32 map"><option selected>normal</option><option>shaded</option><option>colour</option><option>flow</option></select></div></div>
+          <div class="wb-row"><button class="s2-Button s2-Button--secondary s2-Button--S" type="button">${icon("download", 16)}Download RAW32 map</button></div>
+          <p class="s2-Section-note">RAW32 writes little-endian float32: height keeps its existing layout; normal, shaded and colour write 3 channels; flow, erosion, deposition, wetness and sediment write 1 channel; a missing erosion map is refused clearly.</p>
+        </div>
+        <div class="wb-col">
+          <div class="wb-field"><label class="s2-Field-label" for="im-folder-${id}">glTF folder</label><input class="s2-TextField" id="im-folder-${id}" type="file" aria-label="glTF folder" webkitdirectory multiple></div>
+          <div class="wb-field"><label class="s2-Field-label" for="im-zip-${id}">glTF ZIP</label><input class="s2-TextField" id="im-zip-${id}" type="file" aria-label="glTF ZIP"></div>
+          <div class="wb-row"><button class="s2-Button s2-Button--secondary s2-Button--S" type="button">${icon("upload", 16)}Import glTF folder</button><button class="s2-Button s2-Button--secondary s2-Button--S" type="button">${icon("upload", 16)}Import glTF ZIP</button></div>
+          <div class="s2-InlineAlert">Imported GLTF mesh 'scene': 1 triangles, 3 vertices</div>
+          <div class="s2-InlineAlert" role="alert">Refused: cannot read glTF image 0 'missing.png': file is not in the picked folder or ZIP</div>
+        </div>
+      </div>
+    </div>
     <div class="wb-sec" data-wb-case="brush-erode"><h3 class="wb-sec-title">Erosion brush: Erode (simulation) selected in the Brush panel, radius and strength fields, Undo/Redo, last-dab report with the map layers</h3>
       <div class="wb-grid">
         <div class="wb-col">
